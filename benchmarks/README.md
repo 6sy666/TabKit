@@ -5,7 +5,7 @@ Benchmark the same [estimators](../docs/inference.md) you use for prediction. Ch
 | Suite | Data and evaluation | Get started |
 |---|---|---|
 | TabArena v0.1 Lite | 51 datasets, eight validation folds and full refit. Compare Elo and time per 1,000 rows. | [Run TabArena-Lite](tabarena/README.md#run-a-benchmark) · [Results](tabarena/README.md#tabarena-lite-results) |
-| BeyondArena | Random, temporal and grouped splits with task-specific validation. Quickstart covers 40 random or grouped splits. | [Choose a subset](tabarena/README.md#beyondarena) · [Quickstart results](tabarena/README.md#beyondarena-quickstart-results) |
+| BeyondArena | Random, temporal and grouped splits with task-specific validation. Quickstart covers 40 random or grouped splits. | [Run Quickstart](tabarena/README.md#beyondarena-quickstart) · [Results](tabarena/README.md#beyondarena-quickstart-results) · [Other subsets](tabarena/README.md#beyondarena) |
 | TALENT | Fixed training, validation and test sets. Rank binary classification, multiclass classification and regression separately. | [Run the examples](talent/README.md#run-the-examples) · [Compare models](talent/README.md#compare-models) |
 
 For learning curves during training, the [pretraining evaluation](../docs/develop-a-model.md#compare-against-random-forest) compares current weights to Random Forest using five-fold cross-validation on subsampled OpenML tasks. It reports ROC AUC or regression metrics. Use the suite commands above for leaderboard results.

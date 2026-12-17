@@ -140,6 +140,17 @@ Each pair shows **upstream → TabKit**. Times are median seconds per 1,000 rows
 
 </details>
 
+<details>
+<summary><strong>BeyondArena Quickstart results · Inference Pareto fronts on 40 splits</strong></summary>
+
+[![BeyondArena Quickstart inference time and Improvability for published methods and TabKit variants. Lower values are better on both axes.](benchmarks/tabarena/results/beyondarena-quickstart/inference.svg)](benchmarks/tabarena/README.md#beyondarena-quickstart-results)
+
+Quickstart covers 36 random and four grouped splits. Improvability measures the average percentage by which each model's error could fall if it matched the best method on each split. The published methods and TabKit runs used different environments.
+
+[Run Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart) · [See the method pool, fit times and end-to-end results](benchmarks/tabarena/README.md#beyondarena-quickstart-results)
+
+</details>
+
 ### Build on shared PyTorch components
 
 Use [row embeddings and member predictions](docs/predictions.md) as inputs to another method. For experiments inside a model, [differentiate predictions with respect to input features](docs/pytorch.md#input-gradients) or run a task head on [several tables at once](examples/batched_forward.py).
@@ -208,7 +219,9 @@ The [research examples](examples/README.md#research-examples) show how to study 
 
 ## Contributing
 
-Start with the [pretraining example](examples/pretrain.py) to design a new network, [register an external model](examples/add_model.py) or [reuse an existing family](docs/native-model-adaptation.md#reuse-a-family). See [Contributing](CONTRIBUTING.md) for tests, benchmarks and pull requests.
+To develop a new architecture, open an [Original Model issue](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=original-model.yml) and try the [pretraining example](examples/pretrain.py). You can also [register an external model](examples/add_model.py) or [reuse an existing family](docs/native-model-adaptation.md#reuse-a-family).
+
+See [Contributing](CONTRIBUTING.md) for tests and pull requests, including the [model card](docs/model-cards/TEMPLATE.md) and [both benchmark reports](CONTRIBUTING.md#add-a-model).
 
 ## Licenses
 

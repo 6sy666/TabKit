@@ -5,7 +5,9 @@ labels: ["model-adaptation"]
 body:
   - type: markdown
     attributes:
-      value: Check the model catalog and open issues first. Preserve upstream license notices and include runnable tests in the pull request.
+      value: |
+        Check the model catalog and open issues first. Preserve upstream license notices and include runnable tests in the pull request.
+        Developing a new architecture in TabKit? Use [Original model](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=original-model.yml).
   - type: input
     id: model
     attributes:
@@ -24,6 +26,6 @@ body:
     id: verification
     attributes:
       label: How will you check the implementation?
-      description: Give an Auto API command for a released checkpoint. List supported tasks, sizes and applicable TabArena-Lite splits. Report paired Elo, Fit s/1k and Infer s/1k in the pull request when an upstream adapter is available.
+      description: Give an Auto API command for a released checkpoint. List supported tasks, sizes and applicable splits on TabArena-Lite and BeyondArena Quickstart. Identify available upstream adapters for paired comparisons.
     validations:
       required: true

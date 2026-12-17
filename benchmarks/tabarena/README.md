@@ -115,7 +115,7 @@ Keep a separate directory for each run. Check [scores and parameters](../README.
 
 ## BeyondArena
 
-Select `--arena beyondarena` to use [BeyondArena's tasks, preprocessing and validation](https://github.com/autogluon/tabarena/tree/main/examples/beyondarena). Choose a subset and set `CACHE_ROOT` as [above](#run-a-benchmark).
+Select `--arena beyondarena` to use [BeyondArena's tasks, preprocessing and validation](https://github.com/autogluon/tabarena/tree/main/examples/beyondarena). For model PRs, run [BeyondArena Quickstart](#beyondarena-quickstart) alongside TabArena-Lite.
 
 | `--subset` | Datasets | Outer splits | Coverage |
 |---|---:|---:|---|
@@ -126,9 +126,40 @@ Select `--arena beyondarena` to use [BeyondArena's tasks, preprocessing and vali
 
 Counts follow [TabArena b43f4990](https://github.com/autogluon/tabarena/blob/b43f4990856110825842ad238f8f0274f456ef21/examples/beyondarena/README.md). Lite has 103 random, 21 temporal and 18 grouped splits. Smaller tasks usually run five folds repeated five times. Others usually run eight folds once. The official protocol adapts validation to groups, time and class counts, then refits. The default fit budget is four hours per outer split.
 
+### BeyondArena Quickstart
+
+Run from the repository root with the [benchmark prerequisites](#run-a-benchmark). Replace `Kumo-Small` throughout with your registered name. Select `quickstart` explicitly because the default is `lite`. Preview the supported splits before downloading the data.
+
 ```bash
 python -m pip install --upgrade pip
 python -m pip install --all-releases autogluon.core,autogluon.tabular,data-foundry -e '.[beyondarena-benchmark]'
+CACHE_ROOT="$HOME/.cache/tabarena"
+python -m benchmarks.tabarena.main --arena beyondarena --subset quickstart \
+    --model Kumo-Small --list-datasets
+python -m benchmarks.tabarena.main --arena beyondarena --subset quickstart \
+    --model Kumo-Small --backend native --all-datasets \
+    --cache-root "$CACHE_ROOT" --output results/quickstart-native
+python -m benchmarks.tabarena.evaluate results/quickstart-native --cache-root "$CACHE_ROOT"
+```
+
+Check for an upstream adapter with `python -m benchmarks.tabarena.main --arena beyondarena --list-official-adapters Kumo-Small`. If available, install its dependencies and run the following commands on the same hardware with the same checkpoint. Otherwise, report the native run alone.
+
+```bash
+python -m benchmarks.tabarena.main --arena beyondarena --subset quickstart \
+    --model Kumo-Small --backend official --all-datasets \
+    --cache-root "$CACHE_ROOT" --output results/quickstart-upstream
+python -m benchmarks.tabarena.evaluate results/quickstart-upstream --cache-root "$CACHE_ROOT"
+python -m benchmarks.tabarena.compare results/quickstart-native results/quickstart-upstream \
+    --output results/quickstart-paired.csv
+```
+
+Fill in the [Quickstart results table](../../.github/PULL_REQUEST_TEMPLATE/beyondarena-quickstart.md) from the local method row in each `leaderboard.csv`. Use `100 × improvability` for the percentage, `elo` for Elo and `median_time_train_s_per_1K` and `median_time_infer_s_per_1K` for timing. Record the baseline snapshot and method pool. A new run can have a different pool from the [published plots](#beyondarena-quickstart-results). Label results covering fewer than 40 splits.
+
+### Other BeyondArena subsets
+
+Use the same installation and cache settings to explore the broader Lite subset, including temporal splits.
+
+```bash
 python -m benchmarks.tabarena.main --arena beyondarena --subset lite --list-datasets
 python -m benchmarks.tabarena.main --arena beyondarena --subset lite --filter temporal --list-datasets
 
@@ -150,7 +181,7 @@ The first run downloads Data Foundry tasks as needed. Text tasks use the officia
 python -m benchmarks.tabarena.evaluate results/kumo-native --cache-root "$CACHE_ROOT"
 ```
 
-**Compare two runs against a fixed snapshot.** Pair the splits, then replace the variant's default errors in the snapshot. Single-run scoring adds a method, so Elo can differ. Set `PAGES_SQLITE` and `LEADERBOARD_CSV` to the two files linked in [TabArena-Lite results](#tabarena-lite-results).
+**Compare two TabArena-Lite runs against a fixed snapshot.** For a variant in the snapshot, pair the splits, then replace the variant's default errors. Single-run scoring adds a method, so Elo can differ. Set `PAGES_SQLITE` and `LEADERBOARD_CSV` to the two files linked in [TabArena-Lite results](#tabarena-lite-results).
 
 ```bash
 python -m benchmarks.tabarena.compare results/kumo-native results/kumo-upstream \

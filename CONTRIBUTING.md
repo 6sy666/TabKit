@@ -1,6 +1,12 @@
 # Contributing to TabKit
 
-For bugs and proposals, search existing issues or [open an issue](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=project-proposal.yml). For an [original architecture](docs/develop-a-model.md), describe the training recipe and validation plan. For a [model adaptation](#add-a-model), include the upstream revision, checkpoint, supported tasks and terms in the [model form](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml).
+Search [existing issues](https://github.com/LAMDA-Tabular/TabKit/issues) and the [model catalog](docs/models.md) first. Choose the form that fits your contribution.
+
+| Open an issue | What to include |
+|---|---|
+| [Original model](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=original-model.yml) | Explain the architecture, training data or prior, budget and validation plan. You can propose an idea before training the first checkpoint. |
+| [Model integration](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml) | Identify the upstream implementation, revision, checkpoint, supported tasks and license terms. |
+| [Bug report or proposal](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=project-proposal.yml) | Share a minimal reproduction or proposed change and how to verify it. |
 
 ## Local checks
 
@@ -21,7 +27,7 @@ Reinstall after moving the checkout or changing package metadata. CI runs the CP
 
 ## Pull requests
 
-- Describe the change, link the issue and give a minimal reproduction.
+- Fill in the [PR template](.github/PULL_REQUEST_TEMPLATE.md). Describe the change, link the issue and give a minimal reproduction. Omit the model section for other changes.
 - Report tests and any skips. For timings, match hardware, precision, workload, warmup and timing boundaries. Include quality metrics.
 - Write documentation and comments in English. Update relevant examples. For an extension, add a runnable guide with inputs, outputs and limitations to the [extension index](docs/extensions/README.md).
 - Exclude private data, weights, credentials, snapshots and local paths. Review logs before sharing.
@@ -32,7 +38,14 @@ Original contributions to TabKit use the [Apache License 2.0](LICENSE). When ada
 
 ## Add a model
 
-1. Check the [catalog](docs/models.md) and follow the [development guide](docs/develop-a-model.md) or the [integration guide](docs/native-model-adaptation.md). Implement the network in PyTorch and reuse shared components.
-2. [Verify each supported task and size](docs/native-model-adaptation.md#verify-a-model) with released weights.
-3. Run [TabArena-Lite](docs/native-model-adaptation.md#run-paired-tabarena-lite-evaluations) and the upstream adapter where available. Report **Elo, Fit s/1k, Infer s/1k** and coverage in the [results template](.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md). Label incomplete runs.
-4. Include registry entries, tests, usage notes and catalog updates in the same PR.
+1. For an [original architecture](docs/develop-a-model.md), include a reproducible training recipe and [check training and reload](docs/develop-a-model.md#check-an-original-model). For an [adaptation](docs/native-model-adaptation.md), implement the network in PyTorch and check predictions against the upstream release where possible.
+2. Register the model and [verify each supported task and size](docs/native-model-adaptation.md#verify-a-model) with the checkpoint you plan to ship. Include tests and usage notes.
+3. Copy the [model card template](docs/model-cards/TEMPLATE.md) to `docs/model-cards/<family>.md`, or extend the existing family card. Link the card from the [catalog](docs/models.md) and update the [README model list](README.md#supported-models).
+4. Run both suites below on all applicable splits. Include the completed results tables or link them in the PR. Report median fit and inference seconds per 1,000 rows separately.
+
+| Suite | Protocol and coverage | PR results |
+|---|---|---|
+| [TabArena-Lite](benchmarks/tabarena/README.md#run-a-benchmark) | 51 `r0f0` splits, eight validation folds and full refit. Report Elo only for 51/51. | [Lite table](.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md) |
+| [BeyondArena Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart) | 40 splits, task-specific validation and refit. Report Improvability (%), Elo and the baseline pool. | [Quickstart table](.github/PULL_REQUEST_TEMPLATE/beyondarena-quickstart.md) |
+
+Run TabKit (`native`) for both suites. Where an upstream adapter (`official`) exists, [pair the runs](docs/native-model-adaptation.md#evaluate-a-model) on matching hardware, checkpoints and splits. If no adapter exists, report native results and mark upstream N/A. Label partial runs, list failed or excluded splits and share split errors and timings. Keep each suite's scores separate.

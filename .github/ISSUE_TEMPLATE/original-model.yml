@@ -1,0 +1,51 @@
+name: Original Model
+description: Propose a new tabular foundation model to develop and train in TabKit.
+title: "[Original Model] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Start here even if you have no paper, upstream repository or trained weights yet.
+        Check the [catalog](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/models.md) and
+        [development guide](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/develop-a-model.md).
+        To port an existing implementation, use [Model integration](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml).
+  - type: input
+    id: model
+    attributes:
+      label: Working name and target tasks
+      placeholder: Model name, classification and/or regression, expected table sizes
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: What idea will you test?
+      description: Describe the architecture, how it uses labeled rows to predict query rows, and which TabKit components you plan to reuse or extend.
+    validations:
+      required: true
+  - type: textarea
+    id: training
+    attributes:
+      label: How will you train the first checkpoint?
+      description: Give the data source or synthetic prior, objective, approximate model size and training budget. Explain how you will keep evaluation data separate.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: How will you validate the model?
+      description: Outline a small training test, checkpoint reload and prediction checks, baselines and applicable tasks on TabArena-Lite and BeyondArena Quickstart. Flag any limits on coverage.
+    validations:
+      required: true
+  - type: textarea
+    id: release
+    attributes:
+      label: What will you release?
+      description: Describe the code, recipe, model card and checkpoint plans. Mention any data, code or weight restrictions. Mark undecided items as pending.
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: References and related work
+      description: Link any public drafts, prototypes, issues or related papers. Leave out private data, credentials and weight files.

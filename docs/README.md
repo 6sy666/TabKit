@@ -32,4 +32,5 @@ For in-context learning, `fit(X, y)` prepares the labeled rows (the **support se
 
 - [Inspect inference](runtime.md) to see which batches, caches and kernels a request used.
 - [Run benchmarks](../benchmarks/README.md) on TabArena, BeyondArena or TALENT.
-- [Add a model](native-model-adaptation.md) using the [architecture guide](architecture.md) and [offline example](../examples/add_model.py). See [Contributing](../CONTRIBUTING.md) for tests and pull requests.
+- [Add a model](native-model-adaptation.md) using the [architecture guide](architecture.md) and [offline example](../examples/add_model.py).
+- Prepare a [model card](model-cards/TEMPLATE.md) and follow the [contribution checklist](../CONTRIBUTING.md#add-a-model) for tests, TabArena-Lite and BeyondArena Quickstart results.
