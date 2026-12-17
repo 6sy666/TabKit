@@ -4,10 +4,11 @@ Evaluate TabKit models on fixed training, validation and test sets. [TALENT](htt
 
 ## Run the examples
 
-Install the benchmark extra from the TabKit repository root. Preview the three example datasets offline.
+Install the TALENT dependency group and the Kumo extra from the TabKit repository root. Preview the three example datasets offline.
 
 ```bash
-python -m pip install -e '.[talent-benchmark]'
+python -m pip install --upgrade pip
+python -m pip install -e '.[kumo]' --group talent-benchmark
 python -m benchmarks.talent.main --list-datasets
 ```
 

@@ -6,7 +6,7 @@ from ._imports import lazy_exports
 from .models.registry import EXPORTS as _MODEL_EXPORTS
 
 try:
-    __version__ = version("tabkit")
+    __version__ = version("tfmkit")
 except PackageNotFoundError:
     __version__ = "0+unknown"
 

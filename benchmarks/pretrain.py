@@ -46,7 +46,7 @@ def datasets(task, suite):
     try:
         import openml
     except ImportError as exc:
-        raise ImportError("Install 'tabkit[pretrain]' to evaluate on OpenML") from exc
+        raise ImportError("Install 'tfmkit[pretrain]' to evaluate on OpenML") from exc
     for task_id in TASKS[task]:
         spec = openml.tasks.get_task(task_id, download_splits=False)
         dataset = spec.get_dataset(download_data=False)

@@ -289,7 +289,7 @@ def _model_info(name):
     if family and not family.catalog_name:
         return {**info, "tasks": native["tasks"], "estimator": None}
     cls = model_class(name)
-    package = f".[{cls.extra}]" if cls.extra else "."
+    package = f"tfmkit[{cls.extra}]" if cls.extra else "tfmkit"
     return {
         **info,
         "module": cls.__module__,

@@ -154,7 +154,7 @@ def main(argv=None):
     except ModuleNotFoundError as error:
         if error.name != "TALENT":
             raise
-        parser.error("Install the talent-benchmark extra or your local TALENT checkout")
+        parser.error("Install the talent-benchmark dependency group or your local TALENT checkout")
     import torch
 
     from tabkit import resolve_inference_profile

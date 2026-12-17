@@ -32,6 +32,14 @@ Reinstall after moving the checkout or changing package metadata. CI runs the CP
 - Write documentation and comments in English. Update relevant examples. For an extension, add a runnable guide with inputs, outputs and limitations to the [extension index](docs/extensions/README.md).
 - Exclude private data, weights, credentials, snapshots and local paths. Review logs before sharing.
 
+## Publish a release
+
+TabKit ships on PyPI as `tfmkit` and imports as `tabkit`. Keep Git dependencies in `[dependency-groups]` so Python package indexes can accept the release metadata.
+
+1. Before the first release, create the GitHub environment `pypi` and [add a pending publisher on PyPI](https://pypi.org/manage/account/publishing/). Use project `tfmkit`, owner `LAMDA-Tabular`, repository `TabKit`, workflow `publish.yml` and environment `pypi`.
+2. Run [Publish to PyPI](.github/workflows/publish.yml) manually to build and test the distributions without uploading to PyPI. To check locally, install `build` and `twine`, run `python -m build` in a clean checkout and run `python -m twine check --strict dist/*`.
+3. Publish a GitHub Release at the tested commit with a tag such as `v0.1.0`. `setuptools-scm` derives the package version from the tag. The workflow checks the version, tests the installed wheel and uploads the tested wheel and source distribution through PyPI Trusted Publishing. Drafts, pre-releases and tag pushes alone do not publish packages.
+
 ## Licensing and attribution
 
 Original contributions to TabKit use the [Apache License 2.0](LICENSE). When adapting external code, identify the upstream source and revision, retain its copyright and license notices, and describe the changes in the modified files. Keep license texts and notices alongside the relevant model or shared component. Update the [third-party index](THIRD_PARTY_LICENSES.md) and check that the `license-files` patterns in [pyproject.toml](pyproject.toml) include them in both the source distribution and the wheel. Document separate checkpoint terms on their own.

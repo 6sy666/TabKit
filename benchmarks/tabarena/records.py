@@ -89,7 +89,7 @@ def describe_run(args, ctx, scope, model, count, default_limit, time_limits):
     if beyond:
         env.update(predicates=scope.subset, data_foundry=optional_version("data-foundry"))
         if env["data_foundry"] is None:
-            raise ValueError("Install the beyondarena-benchmark extra to run BeyondArena")
+            raise ValueError("Install the beyondarena-benchmark dependency group to run BeyondArena")
     if args.strict_attention:
         env["strict_attention"] = True
     if args.kv_cache_dtype is not None and args.kv_cache_dtype != config.get("kv_cache_dtype"):

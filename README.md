@@ -167,7 +167,13 @@ Trainer supports [mixed precision, gradient accumulation and distributed trainin
 
 ## 🚀 Quickstart
 
-Use Python 3.12+ and PyTorch 2.9+. Install the extras for Kumo-Small and Lattice-tiny.
+Use Python 3.12+ and PyTorch 2.9+. The PyPI distribution is `tfmkit` and the Python import is `tabkit`. For a published release, install the [extras](docs/models.md) for Kumo-Small and Lattice-tiny together.
+
+```bash
+python -m pip install 'tfmkit[kumo,lattice]'
+```
+
+For development or to run the [examples](examples/README.md) and [benchmarks](benchmarks/README.md), install from source.
 
 ```bash
 git clone https://github.com/LAMDA-Tabular/TabKit.git
@@ -197,7 +203,7 @@ for name in ("Kumo-Small", "Lattice-tiny"):
 Use `model.predict_proba(X_val)` for probabilities in `model.classes_` order. For [regression](examples/regression.py), choose `task="regression"` and pass a numerical target to `fit`.
 
 > [!TIP]
-> To try TabKit without downloading weights, run `python -m examples.add_model` after installation. It builds a small network and runs classification, regression and input gradients on CPU.
+> To try TabKit without downloading weights, run `python -m examples.add_model` from the repository root after installing from source. It builds a small network and runs classification, regression and input gradients on CPU.
 
 <a id="applications"></a>
 

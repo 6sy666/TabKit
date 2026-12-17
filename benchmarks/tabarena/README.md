@@ -74,11 +74,11 @@ python -m benchmarks.tabarena.results.plot_pareto --suite beyondarena-quickstart
 
 ## Run a benchmark
 
-Run from the repository root with Python 3.12+ and PyTorch 2.13.0+ for your device. The benchmark extra includes Kumo and tracks TabArena `main`. Record the revisions you use. Install [additional model extras](../../docs/models.md) as needed.
+Run from the repository root with Python 3.12 or 3.13 and PyTorch 2.13.0+ for your device. The benchmark dependency group tracks TabArena `main`. Record the revisions you use. The command below installs Kumo. Add [other model extras](../../docs/models.md) as needed.
 
 ```bash
 python -m pip install --upgrade pip
-python -m pip install --all-releases autogluon.core,autogluon.tabular -e '.[tabarena-benchmark]'
+python -m pip install --all-releases autogluon.core,autogluon.tabular -e '.[kumo]' --group tabarena-benchmark
 python -m benchmarks.tabarena.main --list-datasets
 python -m benchmarks.tabarena.main --list-official-adapters Kumo-Small
 ```
@@ -132,7 +132,7 @@ Run from the repository root with the [benchmark prerequisites](#run-a-benchmark
 
 ```bash
 python -m pip install --upgrade pip
-python -m pip install --all-releases autogluon.core,autogluon.tabular,data-foundry -e '.[beyondarena-benchmark]'
+python -m pip install --all-releases autogluon.core,autogluon.tabular,data-foundry -e '.[kumo]' --group beyondarena-benchmark
 CACHE_ROOT="$HOME/.cache/tabarena"
 python -m benchmarks.tabarena.main --arena beyondarena --subset quickstart \
     --model Kumo-Small --list-datasets
@@ -256,4 +256,4 @@ done
 
 ## CPU integration tests
 
-Install `.[test,tabarena-benchmark]` and run `python -m pytest -q -m tabarena_cpu`. The [CPU suite](../../.github/workflows/tabarena.yml) exercises the adapter, timing records, resumption and split matching. See the [model catalog](../../docs/models.md#checkpoint-notes) for weights and the [integration guide](../../docs/native-model-adaptation.md#run-paired-tabarena-lite-evaluations) for benchmark reporting.
+Use the [benchmark installation command](#run-a-benchmark) with `-e '.[test,kumo]'` and run `python -m pytest -q -m tabarena_cpu`. The [CPU suite](../../.github/workflows/tabarena.yml) exercises the adapter, timing records, resumption and split matching. See the [model catalog](../../docs/models.md#checkpoint-notes) for weights and the [integration guide](../../docs/native-model-adaptation.md#run-paired-tabarena-lite-evaluations) for benchmark reporting.

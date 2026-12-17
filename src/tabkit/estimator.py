@@ -229,9 +229,7 @@ class TableModel(BaseEstimator):
             )
         except ImportError as exc:
             if self.extra:
-                exc.add_note(
-                    f"From the TabKit source directory, run: python -m pip install '.[{self.extra}]'"
-                )
+                exc.add_note(f"Install the model dependencies with python -m pip install 'tfmkit[{self.extra}]'")
             raise
         self.backend_, self.schema_, self.classes_ = backend, schema, classes
         self._internal = internal

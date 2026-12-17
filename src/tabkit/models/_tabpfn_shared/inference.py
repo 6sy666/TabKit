@@ -45,7 +45,7 @@ def resolve_checkpoint(task, root, version, name):
             raise
         raise RuntimeError(
             "Pass model_path (TabArena: --weights-dir) for a local TabPFN "
-            "checkpoint, or install tabkit[tabpfn] for authorized downloads."
+            "checkpoint, or install tfmkit[tabpfn] for authorized downloads."
         ) from exc
 
     path = Path(prepend_cache_path(name))

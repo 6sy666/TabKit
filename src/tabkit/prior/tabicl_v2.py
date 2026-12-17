@@ -16,7 +16,7 @@ from ._base import OnlinePrior, bounds
 
 @dataclass(kw_only=True)
 class TabICLV2Prior(OnlinePrior):
-    """Stream CPU episodes from TabICLv2's graph_scm. Install tabkit[tabiclv2-prior].
+    """Stream CPU episodes from TabICLv2's graph_scm. Install tfmkit[tabiclv2-prior].
 
     Defaults follow the first stage of TabICLv2 pretraining. A pair of row
     counts uses log-uniform sampling. A group shares its row count, split
@@ -46,7 +46,7 @@ class TabICLV2Prior(OnlinePrior):
                 from tabicl.prior import PriorDataset
                 from tabicl.prior.graph_lib._config import PriorConfig
             except ImportError as exc:
-                raise ImportError("Install 'tabkit[tabiclv2-prior]' to use TabICLV2Prior") from exc
+                raise ImportError("Install 'tfmkit[tabiclv2-prior]' to use TabICLV2Prior") from exc
 
             rows, max_rows = bounds(self.num_rows)
             columns, max_columns = bounds(self.num_columns)

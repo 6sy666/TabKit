@@ -15,7 +15,7 @@ import tabkit as tk
 def test_tabicl_prior_dependency_is_optional(monkeypatch):
     monkeypatch.setitem(sys.modules, "tabicl.prior", None)
     prior = tk.TabICLV2Prior()
-    with pytest.raises(ImportError, match=r"tabkit\[tabiclv2-prior\]"):
+    with pytest.raises(ImportError, match=r"tfmkit\[tabiclv2-prior\]"):
         iter(prior)
 
 

@@ -51,7 +51,7 @@ def register_talent_method() -> str:
         num_policy="none",
         supports_hpo=False,
         fit_role="context_setup",
-        backend_distribution="tabkit",
+        backend_distribution="tfmkit",
     )
     if METHOD_REGISTRY.setdefault(spec.name, spec) != spec:
         raise RuntimeError(f"TALENT already has a different method named {spec.name!r}")

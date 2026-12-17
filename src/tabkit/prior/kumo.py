@@ -9,7 +9,7 @@ from ._base import OnlinePrior, bounds
 
 @dataclass(kw_only=True)
 class KumoPrior(OnlinePrior):
-    """Infinite stream of Kumo SCM episodes. Install tabkit[kumo-prior].
+    """Infinite stream of Kumo SCM episodes. Install tfmkit[kumo-prior].
 
     A scalar fixes a dimension, a (low, high) pair samples it. num_classes
     defaults to (2, 10) for classification. group_size successive tables
@@ -46,5 +46,5 @@ class KumoPrior(OnlinePrior):
         try:
             from ._kumo_loader import episodes
         except ImportError as exc:
-            raise ImportError("Install 'tabkit[kumo-prior]' to use KumoPrior") from exc
+            raise ImportError("Install 'tfmkit[kumo-prior]' to use KumoPrior") from exc
         return episodes(self)

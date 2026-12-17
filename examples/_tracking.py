@@ -20,7 +20,7 @@ def tracking_run(args, **config):
         import trackio
     except ImportError as exc:
         raise SystemExit(
-            "Install 'tabkit[trackio]' for local logging or pass --no-trackio"
+            "Install 'tfmkit[trackio]' for local logging or pass --no-trackio"
         ) from exc
 
     settings = {key: str(v) if isinstance(v, Path) else v for key, v in vars(args).items()}

@@ -231,6 +231,8 @@ def test_each_documented_model_has_its_own_package():
             if info["extra"]:
                 assert info["extra"] in extras, name
                 assert info["extra"] in install_extras, name
+                package = f"{project['name']}[{info['extra']}]"
+                assert info["install"] == f"python -m pip install '{package}'"
             assert set(info["variants"]) == set(names)
             model_type = info["native"]["model_type"]
             assert f"../src/tabkit/models/{model_type}/modeling_{model_type}.py)" in modeling_cell
