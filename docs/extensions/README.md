@@ -1,0 +1,31 @@
+# Extensions
+
+Choose an application below. Each guide includes a runnable example and explains which data and model outputs it needs.
+
+## Prediction and uncertainty
+
+| Goal | Guide | Start with |
+|---|---|---|
+| Construct prediction sets or intervals | [Conformal prediction](conformal-prediction.md) | A fitted model and separate calibration rows |
+| Adjust a binary decision threshold | [Binary classification](binary-decision-threshold.md) | A fitted classifier and a fixed cutoff or validation labels |
+| Predict more classes than a model supports | [Many-class classification](many-class.md) | A cloneable classifier with `predict_proba` |
+| Predict one column given others | [Conditional prediction](conditional-prediction.md) | A reference table and the names of the observed columns |
+
+## Interpretation and data generation
+
+| Goal | Guide | Start with |
+|---|---|---|
+| Select features or explain predictions | [Interpretability](interpretability.md) | Development data or a fitted estimator and background rows |
+| Measure reliance on related features | [Grouped permutation importance](grouped-permutation-importance.md) | Feature groups and labeled evaluation rows |
+| Impute values, rank outliers or generate mixed data | [Unsupervised learning](unsupervised.md) | A reference table and column predictors |
+| Generate numerical rows for each class | [TabEBM](tabebm.md) | A classifier with differentiable binary logits |
+
+## Model ensembles
+
+Combine [fitted classifiers or regressors](fitted-ensemble.md) for the same task. Use a separate validation set to [learn the weights](ensemble-weights.md). At prediction time, [measure disagreement](ensemble-disagreement.md) or [run additional models on selected rows](adaptive-ensemble.md).
+
+## Run the examples
+
+From the repository root, install the [model extras](../models.md) named in each guide. For the Kumo CPU examples, run `python -m pip install -e '.[kumo]'`. Weights download on first use unless you supply [local files](../inference.md#weights-and-inputs). The [ensemble examples](fitted-ensemble.md#run-the-examples) use the Quickstart installation.
+
+To build a new extension, start with [query embeddings](../predictions.md#query-embeddings), [member scores](../predictions.md#inspect-ensemble-members) or [predictive distributions](../predictions.md#regression-distributions).

@@ -1,0 +1,167 @@
+# Adapted from Lexsi-Labs/TabTune 0.1.18 (MIT). See LICENSE and NOTICE.
+"""Orion-MSP v1.5 column embedding, sparse row interaction, and ICL."""
+
+import torch
+
+from ...modeling_outputs import FeatureSite
+from ...context import PreparedContext
+from ...modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from .configuration_orionmsp import OrionMSPConfig
+from .inference import checkpoint_path
+from .layers.embedding import ColEmbedding
+from .layers.inference_config import InferenceConfig
+from .layers.interaction import RowInteraction
+from .layers.learning import ICLearning
+
+
+class OrionMSPBackbone(TabFoundationModel):
+    supports_input_grad = True
+    feature_embedding_site = FeatureSite("col_embedder", prefix_tokens=True)
+    row_embedding_site = ("icl_predictor.decoder", 0)
+    icl_layer_path = "icl_predictor.tf_icl.blocks"
+
+    config_class = OrionMSPConfig
+
+    def __init__(self, config):
+        super().__init__(config)
+        arch = config.network_config()
+        width = arch.embed_dim
+        icl_width = width * arch.row_num_cls
+        self.max_classes = arch.max_classes
+        self.embed_dim = width
+        options = {
+            "dropout": arch.dropout,
+            "activation": arch.activation,
+            "norm_first": arch.norm_first,
+        }
+        self.col_embedder = ColEmbedding(
+            embed_dim=width,
+            num_blocks=arch.col_num_blocks,
+            nhead=arch.col_nhead,
+            num_inds=arch.col_num_inds,
+            dim_feedforward=width * arch.ff_factor,
+            reserve_cls_tokens=arch.row_num_cls + arch.row_num_global,
+            feature_pos_emb=arch.feature_pos_emb,
+            **options,
+        )
+        self.row_interactor = RowInteraction(
+            embed_dim=width,
+            num_blocks=arch.row_num_blocks,
+            nhead=arch.row_nhead,
+            dim_feedforward=width * arch.ff_factor,
+            num_cls=arch.row_num_cls,
+            num_global=arch.row_num_global,
+            rope_base=arch.row_rope_base,
+            features_per_group=arch.features_per_group,
+            scales=arch.row_scales,
+            window=arch.row_window,
+            num_random=arch.row_num_random,
+            group_mode=arch.row_group_mode.lower(),
+            scale_combine_method=arch.scale_combine_method,
+            **options,
+        )
+        self.row_interactor.inference_mask_seed = config.seed
+        self.icl_predictor = ICLearning(
+            max_classes=arch.max_classes,
+            d_model=icl_width,
+            num_blocks=arch.icl_num_blocks,
+            nhead=arch.icl_nhead,
+            dim_feedforward=icl_width * arch.ff_factor,
+            perc_num_latents=arch.perc_num_latents,
+            perc_layers=arch.perc_layers,
+            num_thinking_tokens=arch.num_thinking_tokens,
+            num_memory_heads=arch.num_memory_heads,
+            use_memory_gating=arch.use_memory_gating,
+            **options,
+        )
+
+    @classmethod
+    def from_native_checkpoint(
+        cls, path=None, *, allow_auto_download=True, **config_overrides
+    ):
+        path = checkpoint_path(path, allow_auto_download=allow_auto_download)
+        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+        if not isinstance(checkpoint, dict) or not all(
+            isinstance(checkpoint.get(key), dict) for key in ("config", "state_dict")
+        ):
+            raise ValueError("Expected an Orion-MSP config and state_dict checkpoint")
+        config = cls.config_class(architecture=checkpoint["config"], **config_overrides)
+        model = cls(config)
+        model.load_state_dict(checkpoint["state_dict"], strict=True)
+        return model.eval()
+
+    def forward(
+        self,
+        x,
+        y_context,
+        *,
+        feature_counts=None,
+        feature_shuffles=None,
+        embed_with_test=False,
+        return_logits=True,
+        softmax_temperature=0.9,
+        inference_config=None,
+    ):
+        support_rows = y_context.shape[1]
+        if not 0 < support_rows < x.shape[1]:
+            raise ValueError("Orion-MSP requires both context and query rows")
+        train_size = None if embed_with_test else support_rows
+        if self.training:
+            if feature_counts is not None and (
+                feature_counts.numel() == 1 or (feature_counts == x.shape[-1]).all()
+            ):
+                feature_counts = None
+            embeddings = self.col_embedder(x, d=feature_counts, train_size=train_size)
+            rows = self.row_interactor(embeddings, d=feature_counts)
+            return self.icl_predictor(rows, y_train=y_context)
+
+        config = inference_config
+        if config is None:
+            config = InferenceConfig()
+            config.update_from_dict(
+                {
+                    stage: {"device": x.device}
+                    for stage in ("COL_CONFIG", "ROW_CONFIG", "ICL_CONFIG")
+                }
+            )
+        # Each manager controls AMP for its own stage. In particular, the
+        # column position projection runs outside AMP, as in TabArena.
+        with torch.autocast(x.device.type, enabled=False):
+            embeddings = self.col_embedder(
+                x,
+                train_size=train_size,
+                feature_shuffles=feature_shuffles,
+                mgr_config=config.COL_CONFIG,
+            )
+            rows = self.row_interactor(embeddings, mgr_config=config.ROW_CONFIG)
+            return self.icl_predictor(
+                rows,
+                y_train=y_context,
+                return_logits=return_logits,
+                softmax_temperature=softmax_temperature,
+                mgr_config=config.ICL_CONFIG,
+            )
+
+
+class OrionMSPForTabularClassification(SupportSetPredictionMixin, OrionMSPBackbone):
+    tensor_query_requires = {}
+    task = "classification"
+    classification_output = "logits"
+
+    def prepare_support(
+        self, x_context, y_context, *, categorical_columns=None, **options
+    ):
+        from .processing_orionmsp import OrionMSPSupport
+
+        state = OrionMSPSupport(
+            self, x_context, y_context, categorical_columns, **options
+        )
+        return PreparedContext(state, kind="support", rows=len(x_context), owner=self)
+
+    supports_member_cache = True
+
+    @torch.no_grad()
+    def prepare_context(self, x_context, y_context, *, categorical_columns=None, stream_from_cpu=False, **options):
+        fitted = self.prepare_support(x_context, y_context, categorical_columns=categorical_columns, **options)
+        fitted.kind = fitted._state.build_cache(stream_from_cpu)
+        return fitted

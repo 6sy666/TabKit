@@ -1,0 +1,4 @@
+Adapted from nums-ai/causilo v1.0 and v1.5 at commit 8b290ca (Apache License 2.0).
+Source: https://github.com/nums-ai/causilo
+Changes: native model registration, weight loading, fitted-table prediction and grouped host cache staging in TabKit.
+Checkpoints are downloaded separately and are subject to the terms in their respective model repositories.

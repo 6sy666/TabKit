@@ -1,0 +1,15 @@
+from ...estimator import NativeTableModel
+
+
+class InprioraModel(NativeTableModel):
+    model_name = "Inpriora"
+    supports_distribution = True
+    extra = "inpriora"
+    context_keys = (
+        "norm_methods",
+        "feature_shuffle",
+        "class_shuffle",
+        "outlier_threshold",
+        "target_transforms",
+    )
+    option_aliases = {"cache": "cache_context"}

@@ -1,0 +1,43 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import torch
+from torch import Tensor
+
+from ....modeling_utils import input_grad_enabled
+from .memory import Stage
+
+
+def supports_bf16(device: torch.device) -> bool:
+    """Check native BF16 support on the selected CUDA device."""
+    if device.type != "cuda":
+        return False
+    with torch.cuda.device(device):
+        return torch.cuda.is_bf16_supported(including_emulation=False)
+
+
+def stage_dtype(stage: Stage, device: torch.device) -> torch.dtype:
+    """Choose the autocast dtype for a neural stage."""
+    if device.type == "cuda" and stage is not Stage.FEATURE_EMBEDDING:
+        return torch.float16
+    return torch.float32
+
+
+def run_inference(
+    device: torch.device,
+    forward_fn: Callable[..., Tensor],
+    *args,
+    stage: Stage,
+) -> Tensor:
+    """Apply the stage precision without modifying checkpoint parameters."""
+    # Differentiable forwards follow the caller's precision and use live parameters.
+    if input_grad_enabled():
+        return forward_fn(*args)
+    with (
+        torch.no_grad(),
+        torch.autocast(
+            device_type=device.type, dtype=torch.float16, enabled=stage_dtype(stage, device) == torch.float16,
+        ),
+    ):
+        return forward_fn(*args)

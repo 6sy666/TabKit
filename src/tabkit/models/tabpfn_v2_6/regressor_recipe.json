@@ -1,0 +1,62 @@
+{
+  "PREPROCESS_TRANSFORMS": [
+    {
+      "name": "quantile_uni",
+      "categorical_name": "numeric",
+      "append_original": false,
+      "max_features_per_estimator": 680,
+      "global_transformer_name": null,
+      "max_onehot_cardinality": null,
+      "differentiable": false,
+      "random_sign_flip_numericals": false
+    },
+    {
+      "name": "quantile_uni",
+      "categorical_name": "ordinal_very_common_categories_shuffled",
+      "append_original": "auto",
+      "max_features_per_estimator": 500,
+      "global_transformer_name": "svd_quarter_components",
+      "max_onehot_cardinality": null,
+      "differentiable": false,
+      "random_sign_flip_numericals": false
+    }
+  ],
+  "MAX_UNIQUE_FOR_CATEGORICAL_FEATURES": 30,
+  "MIN_UNIQUE_FOR_NUMERICAL_FEATURES": 4,
+  "MIN_NUMBER_SAMPLES_FOR_CATEGORICAL_INFERENCE": 100,
+  "MIN_CARDINALITY_FOR_TEXT": 30,
+  "SOFTMAX_TEMPERATURE": 0.9,
+  "N_ESTIMATORS": "auto",
+  "AVERAGE_BEFORE_SOFTMAX": false,
+  "APPEND_GROUP_AGGREGATES": false,
+  "POOL_GROUP_PREDICTIONS": null,
+  "TRANSFORM_DATES": false,
+  "TRANSFORM_TEXT": false,
+  "TEXT_N_COMPONENTS": 30,
+  "OUTLIER_REMOVAL_STD": null,
+  "FEATURE_SHIFT_METHOD": "shuffle",
+  "CLASS_SHIFT_METHOD": "shuffle",
+  "FINGERPRINT_FEATURE": true,
+  "POLYNOMIAL_FEATURES": 10,
+  "SUBSAMPLE_SAMPLES": null,
+  "SAMPLE_SUBSAMPLING_METHOD": "auto",
+  "ENABLE_GPU_PREPROCESSING": false,
+  "FEATURE_SUBSAMPLING_METHOD": "balanced",
+  "FEATURE_SUBSAMPLING_CONSTANT_FEATURE_COUNT": 50,
+  "FEATURE_SUBSAMPLING_IMPORTANCE_TOP_K_COUNT": "auto",
+  "REGRESSION_Y_PREPROCESS_TRANSFORMS": [
+    "none"
+  ],
+  "REGRESSION_TARGET_SIGN_FLIP": false,
+  "REGRESSION_READOUT": "default",
+  "USE_SKLEARN_16_DECIMAL_PRECISION": false,
+  "MAX_NUMBER_OF_CLASSES": 10,
+  "MAX_NUMBER_OF_FEATURES": 2000,
+  "MAX_NUMBER_OF_SAMPLES": 100000,
+  "MAX_CPU_SAMPLES": 1000,
+  "FIX_NAN_BORDERS_AFTER_TARGET_TRANSFORM": true,
+  "PASSTHROUGH_INF": false,
+  "SAMPLE_WEIGHT_MODE": null,
+  "_REGRESSION_DEFAULT_OUTLIER_REMOVAL_STD": null,
+  "_CLASSIFICATION_DEFAULT_OUTLIER_REMOVAL_STD": 12.0
+}

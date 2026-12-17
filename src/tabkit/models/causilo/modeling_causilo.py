@@ -1,0 +1,55 @@
+"""Causilo 1.0 column, row and prediction transformer."""
+
+from ...modeling_outputs import FeatureSite
+from .._causilo.modeling import CausiloTaskHead
+from .configuration_causilo import CausiloConfig
+from .execution.runner import ModelRunner
+from .model import Model, ModelConfig
+from .processing_causilo import CausiloContext
+
+
+class CausiloBackbone(CausiloTaskHead):
+    feature_embedding_site = FeatureSite("network.feature_embedding", grouped=True)
+
+    row_embedding_site = ("network.head", 0)
+    icl_layer_path = "network.prediction.layers"
+    explicit_query_layers = True
+    version = "1.0"
+    config_class = CausiloConfig
+    table_type = CausiloContext
+
+    def __init__(self, config):
+        super().__init__(config)
+        architecture = config.network or dict(
+            task=config.task,
+            width=128,
+            expansion=2,
+            group_size=3,
+            frequencies=16,
+            column_latents=128,
+            column_heads=4,
+            column_depths=(3, 3),
+            row_heads=8,
+            row_latents=4,
+            row_depths=(3, 3),
+            prediction_heads=4,
+            prediction_depth=12,
+            outputs=10 if config.task == "classification" else 999,
+        )
+        if architecture["task"] != config.task:
+            raise ValueError("Causilo network task and configuration disagree")
+        self.network = Model(ModelConfig(**architecture))
+        self._configure_prediction_attention()
+
+    def forward(self, x, y_context):
+        return ModelRunner(self.network).predict(x.float(), y_context.float())
+
+
+class CausiloForClassification(CausiloBackbone):
+    task = "classification"
+    classification_output = "logits"
+
+
+class CausiloForRegression(CausiloBackbone):
+    task = "regression"
+    regression_output = "quantiles"

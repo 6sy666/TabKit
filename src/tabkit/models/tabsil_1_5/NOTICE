@@ -1,0 +1,26 @@
+Modified for TabKit. TabSil 1.5 inference.
+Adapted from https://github.com/Aiden-Jeon/tabsil under Apache-2.0.
+
+TabSil
+Copyright 2026 Aiden-Jeon
+
+This product includes software adapted from TabPFN
+(https://github.com/PriorLabs/TabPFN), Copyright (c) 2026 Prior Labs GmbH, licensed under the
+Apache License 2.0:
+- src/tabsil/inference/preprocessing.py `balanced_feature_subsets`: adapted from
+  src/tabpfn/preprocessing/ensemble.py `_subsample_features_balanced` and `_draw_balanced_from_pool`
+- src/tabsil/models/column_row_transformer.py `_retrieve`: adapted from
+  src/tabpfn/architectures/tabpfn_v3_5.py `_class_attention`
+
+This product includes software adapted from NVIDIA structured-data-models
+(https://github.com/NVIDIA/structured-data-models), Copyright (c) 2026 NVIDIA CORPORATION &
+AFFILIATES, licensed under the Apache License 2.0:
+- src/tabsil/models/column_row_transformer.py `LogScale`: adapted from sdm/nn/scaling.py
+  `LogScale` and `GatedLogScale` (that file states that portions of it are derived from TabICLv2;
+  see below)
+
+This product includes software derived from TabICLv2 (https://github.com/soda-inria/tabicl),
+Copyright (c) 2025, Soda team @ Inria, licensed under the BSD 3-Clause License
+(TabICL-BSD-3-Clause.txt):
+- src/tabsil/models/column_row_transformer.py `LogScale`: the query gate of `gated_logscale`
+  follows TabICLv2's QASSMax query MLP (tabicl/_model/ssmax.py `QASSMaxMLP`)

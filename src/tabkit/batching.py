@@ -1,0 +1,344 @@
+"""Workspace estimates and batch plans shared by table inference and benchmarks."""
+
+import os
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from typing import Literal
+
+import torch
+
+
+def chunk_memory_limit(device):
+    """CUDA workspace budget per operation in the Kumo and Seldon recipes."""
+    return int(
+        torch.cuda.get_device_properties(device).total_memory
+        * torch.cuda.get_per_process_memory_fraction(device)
+        * float(os.environ.get("SDM_CHUNK_MEMORY_FRACTION", "0.05"))
+    )
+
+
+BatchSize = int | Literal["auto"]
+
+
+# A family that owns the inner query loop reads this only during one prediction.
+_request_batch_rows = ContextVar("request_batch_rows", default=None)
+
+
+@contextmanager
+def query_batch_limit(rows):
+    if type(rows) is not int or rows < 1:
+        raise ValueError("query_batch_size must be a positive integer")
+    token = _request_batch_rows.set(rows)
+    try:
+        yield
+    finally:
+        _request_batch_rows.reset(token)
+
+
+def request_batch_rows():
+    return _request_batch_rows.get()
+
+
+def query_window_size(batch_rows, bytes_per_row, *, max_bytes):
+    """Fit whole query batches in the temporary workspace for member-first traversal."""
+    return batch_rows * max(1, max_bytes // (batch_rows * bytes_per_row))
+
+
+@dataclass(frozen=True, slots=True)
+class QueryWindow:
+    """A bounded set of query batches served by one pass over the member groups."""
+
+    start: int
+    stop: int
+    batch_rows: int
+
+    @property
+    def span(self):
+        return slice(self.start, self.stop)
+
+    def __len__(self):
+        return len(range(self.start, self.stop, self.batch_rows))
+
+    def __iter__(self):
+        """Absolute slices keep the last partial batch in its original position."""
+        for start in range(self.start, self.stop, self.batch_rows):
+            yield slice(start, min(start + self.batch_rows, self.stop))
+
+
+def query_windows(rows, batch_rows, *, bytes_per_row, max_bytes, member_first=True):
+    """Group whole batches without changing network batch shapes or query order.
+
+    A zero spill estimate means a single group consumes its inputs immediately.
+    Query-first execution always finishes a batch before encoding the next one.
+    """
+    if type(batch_rows) is not int or batch_rows < 1:
+        raise ValueError("query_batch_size must be a positive integer")
+    width = batch_rows
+    if member_first and rows > batch_rows:
+        width = (
+            query_window_size(batch_rows, bytes_per_row, max_bytes=max_bytes)
+            if bytes_per_row
+            else rows
+        )
+    for start in range(0, rows, width):
+        yield QueryWindow(start, min(start + width, rows), batch_rows)
+
+
+@dataclass(frozen=True)
+class BatchMemory:
+    """Estimated compute-device bytes after loading weights.
+
+    Context work is temporary storage for a whole training table. KV is the
+    reusable storage for that table. Both are per member. Query work is per
+    member per row, while query output includes all members per row.
+    """
+
+    context_work_per_member: int
+    kv_per_member: int
+    query_work_per_member: int
+    query_output: int
+    query_fixed_per_member: int = 0  # E.g. a single layer of decoded KV.
+
+
+@dataclass(frozen=True)
+class ServingBatchSizing:
+    """Per-member fit bytes and per-query-row costs for the SDM serving budget."""
+
+    fit_per_member: int
+    query_per_member_row: int
+    query_output_per_row: int
+    query_fixed_per_member: int = 0
+
+    # Some heads decode several target transforms in one indivisible forward.
+    minimum_group_size: int = 1
+    max_query_rows: int | None = None
+
+    @classmethod
+    def transformer(
+        cls, rows, members, *, elements_per_row, outputs, max_query_rows=None
+    ):
+        """Estimate one live block, independently of how many layers share the workspace.
+
+        Reserve a residual and Q/K/V at FP32 width, plus logits and a reduction
+        buffer for the entire ensemble. Cache staging is accounted for after fit.
+        This is a planning heuristic, not an upper bound on allocated memory.
+        """
+        workspace = 4 * 4 * elements_per_row
+        return cls(
+            fit_per_member=max(1, rows * workspace),
+            query_per_member_row=workspace,
+            query_output_per_row=2 * 4 * members * max(1, outputs),
+            max_query_rows=max_query_rows,
+        )
+
+    @classmethod
+    def row_encoder(
+        cls,
+        shape,
+        members,
+        outputs,
+        device,
+        *,
+        cell_width,
+        row_width,
+        readouts,
+        inducing_points,
+        column_layers,
+        icl_layers,
+        max_query_rows=None,
+    ):
+        """Budget column attention, row readout and ICL using the checkpoint dimensions.
+
+        Count full-width K/V at fit even if the cache later keeps just the
+        representations or a subset of heads. Charge measured staging at predict.
+        """
+        rows, columns = shape
+        size = 2 if device.type == "cuda" else 4
+        # Reserve the live cell block and FFN scratch for the row-level ICL block.
+        workspace = size * (
+            4 * (columns + readouts) * cell_width + (15 if size == 2 else 8) * row_width
+        )
+        kv = (
+            2
+            * size
+            * (
+                columns * inducing_points * column_layers * cell_width
+                + rows * icl_layers * row_width
+            )
+        )
+        return cls(
+            fit_per_member=rows * workspace + kv,
+            query_per_member_row=workspace,
+            query_output_per_row=8 * members * (columns + max(1, outputs)),
+            max_query_rows=max_query_rows,
+        )
+
+    def fit_plan(self, total, requested, family_default, query_limit, device, cap):
+        """Bound the release group during fit; automatic query rows use the fitted cache later."""
+        budget = (
+            workspace_budget(device, cap)
+            if device.type == "cuda" or cap is not None
+            else None
+        )
+        if requested == "auto":
+            group = self.members(total, budget)
+        elif requested is None and budget is not None:
+            group = min(family_default, self.members(total, budget))
+        else:
+            group = family_default
+        if group < self.minimum_group_size:
+            if isinstance(requested, int):
+                raise ValueError(
+                    f"This task requires at least {self.minimum_group_size} members per group"
+                )
+            if (
+                budget is not None
+                and self.minimum_group_size * self.fit_per_member > budget
+            ):
+                raise MemoryError(
+                    "The minimum member group exceeds the estimated workspace budget"
+                )
+            group = self.minimum_group_size
+        if cap is not None and group * self.fit_per_member > budget:
+            raise MemoryError(
+                "Requested member group exceeds the estimated workspace budget"
+            )
+        return BatchPlan(group, None if query_limit == "auto" else query_limit, budget)
+
+    @staticmethod
+    def query_budget(device, cap, staging_group_bytes=0, *, staging_buffer_bytes=None):
+        if device.type != "cuda":
+            return cap
+        if staging_buffer_bytes is None:
+            staging_buffer_bytes = 2 * staging_group_bytes
+        # workspace_budget has already halved available device memory.
+        available = max(
+            0, workspace_budget(device, None) - (staging_buffer_bytes + 1) // 2
+        )
+        budget = min(available, chunk_memory_limit(device))
+        if cap is not None:
+            # The explicit budget covers both prefetch slots as well as the query workspace.
+            remaining = cap - staging_buffer_bytes
+            if remaining <= 0:
+                raise MemoryError(
+                    "CPU cache staging buffers exhaust the query workspace budget"
+                )
+            budget = min(budget, remaining)
+        return budget
+
+    def members(self, total, budget):
+        return (
+            1 if budget is None else max(1, min(total, budget // self.fit_per_member))
+        )
+
+    def queries(self, members, budget):
+        if budget is None:
+            return self.max_query_rows
+        available = budget - members * self.query_fixed_per_member
+        per_row = members * self.query_per_member_row + self.query_output_per_row
+        rows = max(1, available // max(1, per_row))
+        return rows if self.max_query_rows is None else min(rows, self.max_query_rows)
+
+
+@dataclass(frozen=True)
+class BatchPlan:
+    """Fit member cap, forward row cap and the two widths resolved from fitted state."""
+
+    member_batch_size: int
+    query_batch_size: int | None
+    budget_bytes: int | None
+    # Members budgeted together in a query forward, resolved after fitting.
+    query_group_size: int | None = None
+    # Largest fitted group staged together from CPU, when known before prediction.
+    transfer_group_size: int | None = None
+
+
+def query_batch_plan(
+    plan,
+    cost,
+    device,
+    cap,
+    cache_device,
+    context,
+    staging_bytes,
+    *,
+    auto_query_rows=True,
+):
+    """Resolve fitted transfer width, forward width and query rows independently."""
+    streaming = (
+        context is not None and device.type == "cuda" and cache_device == "cpu_members"
+    )
+    transfer = context.max_transfer_group_size if streaming else None
+    forward = context.max_query_group_size if context is not None else None
+    forward = forward or plan.member_batch_size
+    rows = plan.query_batch_size
+    if cost is not None and auto_query_rows:
+        if staging_bytes is None and streaming:
+            staging_bytes = context.staging_buffer_bytes
+        budget = cost.query_budget(device, cap, staging_buffer_bytes=staging_bytes or 0)
+        rows = cost.queries(forward, budget)
+    return replace(
+        plan,
+        transfer_group_size=transfer,
+        query_group_size=forward,
+        query_batch_size=rows,
+    ), staging_bytes
+
+
+def plan_batches(
+    *, total_members, members, queries, cache_device, cached, memory=None, budget=None
+):
+    """Prefer the largest allowed member group, then the largest affordable query batch."""
+    if type(total_members) is not int or total_members < 1:
+        raise ValueError("num_estimators must be a positive integer")
+    for size in (members, queries):
+        if size not in (None, "auto") and (type(size) is not int or size < 1):
+            raise ValueError("batch size must be a positive integer or 'auto'")
+    if members is None:
+        members = 1
+    if members != "auto":
+        members = min(members, total_members)
+    if memory is None:
+        if "auto" in (members, queries) or budget is not None:
+            raise ValueError(
+                "Automatic or budget-constrained batching needs a family memory estimate"
+            )
+        return BatchPlan(members, queries, None)
+    if budget is None or budget < 1:
+        raise ValueError("Memory planning requires a positive workspace budget")
+    groups = range(total_members, 0, -1) if members == "auto" else [members]
+    for group in groups:
+        # A resident or whole-offloaded fit accumulates all prior groups' KV.
+        retained = total_members if cached and cache_device != "cpu_members" else group
+        fit = group * memory.context_work_per_member + retained * memory.kv_per_member
+        if cached:
+            staged = (
+                min(total_members, 2 * group)
+                if cache_device == "cpu_members"
+                else total_members
+            )
+            base = staged * memory.kv_per_member + group * memory.query_fixed_per_member
+        else:
+            base = fit  # stateless forward also encodes the support rows
+        row = group * memory.query_work_per_member + memory.query_output
+        limit = (budget - base) // max(1, row)
+        minimum = queries if isinstance(queries, int) else 1
+        if fit <= budget and limit >= minimum:
+            return BatchPlan(group, limit if queries == "auto" else queries, budget)
+    raise MemoryError("No allowed batch fits the estimated workspace budget")
+
+
+def workspace_budget(device, cap):
+    if cap is not None and (type(cap) is not int or cap <= 0):
+        raise ValueError("memory_budget_bytes must be a positive integer")
+    if device.type != "cuda":
+        if cap is None:
+            raise ValueError("Set memory_budget_bytes for automatic batching on CPU")
+        return cap
+    free, total = torch.cuda.mem_get_info(device)
+    allocated = torch.cuda.memory_allocated(device)
+    reusable = torch.cuda.memory_reserved(device) - allocated
+    allowed = total * torch.cuda.get_per_process_memory_fraction(device) - allocated
+    available = int(min(free + reusable, allowed)) // 2
+    return available if cap is None else min(cap, available)

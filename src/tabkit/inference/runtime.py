@@ -1,0 +1,433 @@
+"""Execution shared by named inference profiles and TabArena fold/refit jobs."""
+
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+import torch
+
+from ..batching import BatchPlan, ServingBatchSizing, query_batch_plan
+from ..callbacks import emit, forward_phase
+from ..compilation import compile_execution, compile_request, is_warmup
+from ..context import PreparedContext, offload_after_prediction, predict_with_context, prepare_table_context
+from ..diagnostics import fitted_inference_settings, record_prediction_batch
+from ..fit_offload import fit_offload
+from ..modeling_outputs import capture_fitted_rows
+from ..nn._attention_trace import attention_phase
+from ..postprocessing import transform_prediction
+from ..prepared_query import PreparedQuery
+from ..preprocessing.columns import encode_category_codes, fit_categories
+from ..preprocessing.features import FittedFeatures, fit_features
+from ..preprocessing.targets import FittedTarget, fit_target
+from ..selection import resolve_selector, select_context
+from ..task import TableSchema
+from ..table_tensor import TableTensor, record_table_fallback
+from .loading import LoadedHead
+from .presets import resolve_preset
+from .threads import prediction_threads
+
+
+@dataclass
+class ProfileInputs:
+    frame: pd.DataFrame | TableTensor
+    targets: object
+    categorical: tuple | None
+    vocabularies: dict
+    target: FittedTarget | None
+    features: FittedFeatures | None
+    positions: np.ndarray | None
+    summary: dict
+
+
+def _family_frame(frame):
+    """Apply the host fallback only to columns left after table-level processing."""
+    if isinstance(frame, TableTensor) and not frame.supports_numeric_encoding:
+        record_table_fallback("unsupported_columns_after_processing")
+        return frame.to_pandas()
+    return frame
+
+
+def prepare_profile_inputs(name, task, frame, y, params, seed):
+    """Fit explicit steps on selected support rows and preserve default release ordering."""
+    name, preset = resolve_preset(name) if name else (None, None)
+    rows, input_features = frame.shape
+    selection = params.get("context_selector")
+    positions = None
+    source = "all"
+    if selection is not None:
+        selector = resolve_selector(selection)
+        frame, y, positions = select_context(selector, frame, y, task=task, seed=seed)
+        source = (
+            selection["kind"] if isinstance(selection, dict)
+            else getattr(selector, "__name__", type(selector).__name__)
+        )
+    policy = params["column_types"]
+    steps = params.get("feature_transform")
+    # Unmodified releases can define levels before subsampling. Explicit table
+    # steps must see the actual labels before the family's category coding.
+    vocabularies = fit_categories(frame) if policy == "category_codes" and not steps else {}
+    frame = encode_category_codes(frame, vocabularies)
+    if (
+        selection is None
+        and preset
+        and preset.context_selector
+        and params.get("family_context_sampling", True)
+    ):
+        frame, y, positions = select_context(
+            preset.context_selector, frame, y, task=task, seed=seed, family=True
+        )
+        if positions is not None:
+            source = "family"
+    frame, features = fit_features(frame, steps)
+    if features is not None:
+        frame = _family_frame(frame)
+        if policy == "category_codes":
+            vocabularies = fit_categories(frame)
+            frame = encode_category_codes(frame, vocabularies)
+    if policy == "model" and preset and preset.categorical_columns:
+        categorical = preset.categorical_columns(frame)
+    elif policy in ("model", "dtype"):
+        categorical = TableSchema.fit(frame, preserve_tensor=True)[0].categorical
+    elif policy == "category_codes":
+        categorical = tuple(col for col in vocabularies if col in frame.columns)
+    elif policy == "category":
+        # An absent declaration lets the family infer low-cardinality columns.
+        columns = (
+            frame.category_columns if isinstance(frame, TableTensor)
+            else tuple(frame.select_dtypes(include=["category"]))
+        )
+        categorical = columns or None
+    else:
+        raise ValueError(
+            "column_types must be model, dtype, category or category_codes"
+        )
+    # A mixed TabArena run shares one profile across tasks. Only regression
+    # folds fit the target transform, after the family selects its support rows.
+    target = None
+    if task == "regression":
+        y, target = fit_target(y, len(frame), params.get("target_transform"))
+    emit("context", (frame, y), phase="fit")
+    summary = dict(
+        model_name=name,
+        task=task,
+        context_input=type(frame).__name__,
+        input_rows=rows,
+        input_features=input_features,
+        context_selection=source,
+        context_rows=len(frame),
+        context_features=frame.shape[1],
+        independent_queries=preset.independent_queries if preset else None,
+    )
+    return ProfileInputs(frame, y, categorical, vocabularies, target, features, positions, summary)
+
+
+@dataclass
+class FittedTable:
+    """One fitted table owns its context, query plan and prediction diagnostics.
+
+    The caller controls the outer query loop. The fitted table decides which
+    inner batches share a staged cache and runs each batch through the same
+    decoding and output transform for estimators and TabArena.
+    """
+
+    head: torch.nn.Module
+    context: PreparedContext | None
+    support: tuple | None
+    categorical: tuple | None
+    vocabularies: dict
+    target: FittedTarget | None
+    cache_device: str
+    threads: int | None
+    seed: int
+    positions: np.ndarray | None
+    summary: dict
+    plan: BatchPlan | None
+    sizing: ServingBatchSizing | None
+    auto_query_rows: bool
+    memory_budget_bytes: int | None
+    staging_buffer_bytes: int | None = None
+    last_compilation: dict | None = None
+    features: FittedFeatures | None = None
+    query_binding: object = field(default_factory=object, repr=False, compare=False)
+
+    @classmethod
+    def fit(
+        cls,
+        loaded: LoadedHead | torch.nn.Module,
+        inputs: ProfileInputs,
+        params,
+        cache_device,
+        threads,
+        *,
+        seed,
+        borrowed_fold=False,
+        fit_phase="fit",
+    ):
+        # A custom benchmark loader can supply a bare head and own the batch limit.
+        if isinstance(loaded, torch.nn.Module):
+            loaded = LoadedHead(loaded)
+        head = loaded.head
+        frame, y, categorical = inputs.frame, inputs.targets, inputs.categorical
+        mode = "raw" if params.get("defer_preprocessing") else "support"
+        offload = params.get("offload")
+        with attention_phase(fit_phase), fit_offload(
+            offload, next(head.parameters()).device if offload else None, params.get("memory_budget_bytes")
+        ) as workspace:
+            context = prepare_table_context(
+                head.eval(),
+                frame,
+                y,
+                categorical,
+                mode="cache" if params["cache_context"] else mode,
+                options=params.get("context_options", {}),
+                cache_device=cache_device,
+                prefer_exclusive_support=True,
+                execution=inference_mode(head, params, threads),
+                borrowed_fold=borrowed_fold,
+            )
+        support = (frame, y) if context is None else None
+        widths = context.member_features if context is not None else None
+        return cls(
+            head=head,
+            context=context,
+            support=support,
+            categorical=categorical,
+            vocabularies=inputs.vocabularies,
+            target=inputs.target,
+            features=inputs.features,
+            cache_device=cache_device,
+            threads=threads,
+            seed=seed,
+            positions=inputs.positions,
+            summary={
+                **inputs.summary,
+                **workspace,
+                "member_features": widths,
+                "effective_members": len(widths) if widths is not None else None,
+            },
+            plan=loaded.plan,
+            sizing=loaded.sizing,
+            auto_query_rows=loaded.auto_query_rows,
+            memory_budget_bytes=params.get("memory_budget_bytes"),
+        )
+
+    def context_indices(self):
+        if self.positions is None:
+            return np.arange(self.summary["input_rows"])
+        return self.positions.copy()
+
+    def query_limit(self):
+        """Recheck available memory after refit, reload or a change of device."""
+        if self.plan is None:
+            return None
+        self.plan, self.staging_buffer_bytes = query_batch_plan(
+            self.plan,
+            self.sizing,
+            next(self.head.parameters()).device,
+            self.memory_budget_bytes,
+            self.cache_device,
+            self.context,
+            self.staging_buffer_bytes,
+            auto_query_rows=self.auto_query_rows,
+        )
+        return self.plan.query_batch_size
+
+    def info(self):
+        settings = fitted_inference_settings(
+            self.head, self.context, self.cache_device, self.plan
+        )
+        settings.update(self.summary)
+        settings["query_stages"] = (
+            ("table", "members") if self.context is not None and self.context.supports_member_inputs
+            else ("table",)
+        )
+        settings["target_transform"] = (
+            self.target.name if self.target is not None else None
+        )
+        if self.last_compilation is not None:
+            settings["compilation"] = self.last_compilation
+        if self.features:
+            settings["feature_transform"] = tuple(
+                name for name, _ in self.features.steps
+            )
+        return settings
+
+    def _record_batch(self, frame, phase, query_batch_size=None):
+        return record_prediction_batch(
+            self.head,
+            self.plan,
+            self.context,
+            phase=phase,
+            seed=self.seed,
+            summary=self.summary,
+            query_input=type(frame).__name__,
+            query_rows=len(frame),
+            cache_device=self.cache_device,
+            internal_query_batch_size=query_batch_size,
+        )
+
+    def prepare_query(self, frame):
+        if isinstance(frame, PreparedQuery):
+            return frame if frame.stage == "members" else frame.values
+        if self.features is not None:
+            frame = _family_frame(self.features.transform(frame))
+        return encode_category_codes(frame, self.vocabularies)
+
+    def prepare_inputs(self, frame, params, stage):
+        if not len(frame):
+            raise ValueError("Provide at least one query row")
+        if stage == "table":
+            return PreparedQuery(self.prepare_query(frame), self.query_binding)
+        if stage != "members":
+            raise ValueError("stage must be 'table' or 'members'")
+        if self.context is None or not params["cache_context"]:
+            raise ValueError("Member inputs require a cached fit")
+        query = self.prepare_query(frame)
+        with inference_mode(self.head, params, self.threads, tensor=True):
+            members = self.context.prepare_members(query)
+        return PreparedQuery._from_members(members, self.query_binding)
+
+    def embedding_batch(self, frame, params, *, layer, return_members):
+        """Observe one eager query on the fitted network, without final calibration."""
+        networks = self.context._embedding_networks() if self.context is not None else nullcontext(())
+        with (
+            networks as copies,
+            capture_fitted_rows(
+                self.head, copies or (self.head,), layer, len(frame), return_members=return_members
+            ) as trace,
+        ):
+            self.predict_batch(
+                frame,
+                {**params, "compile_config": None, "output_transform": None},
+                phase="embeddings",
+                point=self.head.task == "regression",
+                query_batch_size=None,
+            )
+        return trace.result(self.summary.get("effective_members"))
+
+    @contextmanager
+    def _query_input(self, frame, phase):
+        prefetch = (
+            self.context.prefetch_query()
+            if self.cache_device == "cpu_members" and self.context is not None and len(frame)
+            else nullcontext()
+        )
+        with prefetch:
+            query = self.prepare_query(frame)
+            emit("query", query, phase=phase)
+            yield query
+
+    def predict_batch(
+        self,
+        frame,
+        params,
+        *,
+        phase,
+        point,
+        query_batch_size,
+        levels=None,
+        validation=False,
+    ):
+        """Apply one fitted recipe to ordinary, benchmark and differentiable queries."""
+        tensor = phase == "tensor"
+        if tensor:
+            if self.context is None or not params["cache_context"]:
+                raise ValueError("predict_tensor requires a cached fit")
+            if not isinstance(frame, (TableTensor, PreparedQuery)):
+                raise NotImplementedError("This processing recipe requires a DataFrame")
+        elif is_warmup():
+            phase = "warmup"
+        compile_config = None if tensor else params.get("compile_config")
+        with (
+            self._query_input(frame, phase) as query,
+            attention_phase(
+                "warmup" if phase == "warmup" else "validation" if validation else "predict",
+                compiled=compile_config is not None,
+            ),
+            forward_phase(phase, head=self.head, target=self.target),
+            inference_mode(self.head, params, self.threads, tensor=tensor),
+            compile_execution(compile_config, phase=phase, family=type(self.head).__module__) as report,
+        ):
+            record = self._record_batch(query, phase, query_batch_size)
+            if tensor:
+                with offload_after_prediction(self.context, self.cache_device):
+                    result = self.context.predict_tensor(query)
+            else:
+                result = predict_with_context(
+                    self.head, self.context, self.support, self.categorical, query,
+                    self.cache_device, point=point, query_batch_size=query_batch_size, levels=levels,
+                )
+
+        if not tensor:
+            self.last_compilation = report
+        if record is not None and report is not None:
+            record["compilation"] = report
+        emit("forward", result, phase=phase)
+        if self.target is not None:
+            result = self.target.decode(result)
+        transform = params.get("output_transform")
+        if transform is not None:
+            result = transform_prediction(result, transform)
+        emit("output", result, phase=phase)
+        return result
+
+    @contextmanager
+    def query_batches(self, limit, rows):
+        """Share the same request policy with the estimator and the benchmark."""
+        batches = nullcontext(None)
+        if self.context is not None:
+            config = self.head.config
+            batches = self.context.query_batches(
+                limit,
+                rows,
+                traversal=getattr(config, "cache_traversal", None),
+                member_limit=(
+                    config.query_chunk_size
+                    if getattr(self.head, "batches_queries_within_member", False)
+                    else None
+                ),
+            )
+        with batches as size, compile_request() as summary:
+            yield size
+            self.last_compilation = summary or None
+
+
+def profile_threads(params, allocated):
+    policy = params.get("torch_threads", "allocated")
+    if policy not in ("allocated", "inherit"):
+        raise ValueError("torch_threads must be 'allocated' or 'inherit'")
+    return allocated if policy == "allocated" else None
+
+
+@contextmanager
+def inference_mode(head, params, threads, *, tensor=False):
+    parameter = next(head.parameters())
+    device = parameter.device
+    use_amp = params.get("cuda_autocast", True)
+    default_amp = "bfloat16" if parameter.dtype == torch.bfloat16 else "float16"
+    amp_dtype = {"float16": torch.float16, "bfloat16": torch.bfloat16}[
+        params.get("cuda_autocast_dtype", default_amp)
+    ]
+    # FP32 TabFM checkpoints can overflow FP16 in the ICL MLP.
+    if (
+        device.type == "cuda"
+        and amp_dtype == torch.bfloat16
+        and parameter.dtype == torch.float32
+    ):
+        with torch.cuda.device(device):
+            use_amp = use_amp and torch.cuda.is_bf16_supported()
+    if not use_amp and parameter.dtype != torch.float32:
+        raise ValueError("FP32 inference requires FP32 checkpoint parameters")
+    with (
+        prediction_threads(threads),
+        nullcontext() if tensor else torch.no_grad(),
+        torch.autocast(
+            device.type,
+            dtype=amp_dtype,
+            enabled=device.type == "cuda"
+            and use_amp
+            and not getattr(head, "manages_autocast", False),
+        ),
+    ):
+        yield

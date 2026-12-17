@@ -1,0 +1,20 @@
+TabDPT inference code (vendored)
+================================
+
+Source: https://github.com/layer6ai-labs/TabDPT-inference
+PyPI releases: tabdpt==1.1.14, tabdpt==1.2.0, tabdpt==1.3.2
+Checkpoints: Layer6/TabDPT / tabdpt1_1.safetensors, tabdpt1_2.safetensors,
+             tabdpt1_3.safetensors
+License: Apache-2.0 (see LICENSE)
+Copyright 2024-2026 The Toronto-Dominion Bank and/or its affiliates.
+
+Local modifications for this library:
+  * estimator.py: share preprocessing, label alignment and retrieval across
+    releases and consume an already-loaded native network.
+  * utils.py: rank direct L2 distances or inner products with torch topk. Resolve
+    tied scores using the ordering of the release's FAISS flat indexes.
+  * classifier.py: use torch softmax for NumPy ensemble logits.
+  * The 1.1 classifier and regressor reuse retrieved neighbors within an ensemble.
+  * Shared stacked-context layers call the library RMSNorm and SDPA helpers.
+  * Stacked-context FlashAttention autocast is scoped to the network forward.
+  * The 1.3 distribution API uses the library's finite uniform bar statistics.

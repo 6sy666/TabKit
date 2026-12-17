@@ -1,0 +1,59 @@
+"""Fine-tune on a local sklearn dataset and evaluate once on held-out rows."""
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+import torch
+from sklearn.datasets import load_diabetes, load_wine
+from sklearn.model_selection import train_test_split
+
+import tabkit as tk
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", default="Kumo-Small")
+    parser.add_argument(
+        "--task", choices=("classification", "regression"), default="classification"
+    )
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--max-rows", type=int, default=256)
+    parser.add_argument("--output", type=Path, help="Optional save_pretrained directory")
+    args = parser.parse_args()
+    classification = args.task == "classification"
+    factory = (
+        tk.AutoModelForTabularClassification if classification else tk.AutoModelForTabularRegression
+    )
+    if classification:
+        x, y = load_wine(return_X_y=True, as_frame=True)
+    else:
+        x, y = load_diabetes(return_X_y=True, as_frame=True, scaled=False)
+
+    def split(x, y, fraction):
+        return train_test_split(
+            x, y, test_size=fraction, random_state=42, stratify=y if classification else None
+        )
+
+    x, test_x, y, test_y = split(x, y, 0.2)
+    x, val_x, y, val_y = split(x, y, 0.25)
+    torch.manual_seed(42)
+    head = factory.from_native_checkpoint(args.model, device=args.device)
+    result = head.finetune(
+        x, y, epochs=args.epochs, max_rows=args.max_rows, validation_data=(val_x, val_y), seed=42
+    )
+    print(result)
+    with torch.no_grad():
+        prediction = head.predict(tk.TabularTask(x, y, test_x))
+    if classification:
+        score = np.mean(prediction.labels == test_y.to_numpy())
+    else:
+        score = np.sqrt(np.mean((prediction.mean - test_y.to_numpy()) ** 2))
+    print(f"Test {result.metric} = {score:.4f}")
+    if args.output:
+        head.save_pretrained(args.output)
+
+
+if __name__ == "__main__":
+    main()

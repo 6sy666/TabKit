@@ -1,0 +1,35 @@
+"""Four-channel lane groups and warp shuffles for ATen-style normalization."""
+
+import triton
+import triton.language as tl
+
+
+@triton.jit
+def four_values(x, R: tl.constexpr, D: tl.constexpr):
+    even, odd = tl.split(tl.reshape(x, (R, D // 2, 2)))
+    a, c = tl.split(tl.reshape(even, (R, D // 4, 2)))
+    b, d = tl.split(tl.reshape(odd, (R, D // 4, 2)))
+    return a, b, c, d
+
+
+@triton.jit
+def peer(value, offset: tl.constexpr, R: tl.constexpr, groups: tl.constexpr):
+    index = tl.broadcast_to((tl.arange(0, groups) ^ offset)[None, :], (R, groups))
+    return tl.gather(value, index, axis=1)
+
+
+@triton.jit
+def split_channels(x, rows: tl.constexpr, width: tl.constexpr):
+    return tl.split(tl.permute(tl.reshape(x, (rows, 2, width // 2)), (0, 2, 1)))
+
+
+@triton.jit
+def lane_squares(value, rows: tl.constexpr, width: tl.constexpr):
+    a, b, c, d = four_values(value, rows, width)
+    return tl.fma(d, d, tl.fma(c, c, tl.fma(b, b, a * a)))
+
+
+@triton.jit
+def inverse_rms(value, width: tl.constexpr, eps):
+    """FP32 row reduction for non-affine and fused residual normalization."""
+    return tl.rsqrt(tl.sum(value * value, axis=1) / width + eps)

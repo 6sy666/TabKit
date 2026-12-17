@@ -1,0 +1,30 @@
+from ...estimator import NativeTableModel
+
+
+class LatticeModel(NativeTableModel):
+    model_name = "Lattice"
+    supports_distribution = True
+    extra = "lattice"
+    size = "default"
+    context_keys = ("use_amp", "use_fa3")
+    config_keys = ("lattice_views",)
+
+    def __init__(self, **options):
+        if isinstance(options.get("preprocessing"), str):
+            # A release transform name belongs to the release encoder.
+            context = dict(options.get("context_options", {}))
+            if "preprocessing" in context:
+                raise ValueError("Pass preprocessing only once")
+            context["preprocessing"] = options.pop("preprocessing")
+            options["context_options"] = context
+        super().__init__(**options)
+        if self.options.get("lattice_views"):
+            context = self.options.get("context_options", {})
+            recipe = self.options.get("recipe", context.get("recipe", "official"))
+            if recipe != "official" or self.options.get("preprocessing") is not None or context.get("preprocessing") == "legacy":
+                raise ValueError("lattice_views requires the native Lattice preprocessing pipeline")
+
+
+class LatticeTinyModel(LatticeModel):
+    model_name = "Lattice-tiny"
+    size = "tiny"

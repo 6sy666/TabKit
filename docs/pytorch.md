@@ -1,0 +1,193 @@
+# PyTorch interface
+
+Use a [table estimator](inference.md) for preprocessing, ensembling and predictions in original units. A PyTorch **task head** gives you direct access to a network and its task-specific outputs.
+
+| Goal | API |
+|---|---|
+| Run encoded tables through one ensemble member | [`forward_tables`](#run-a-single-member) |
+| Process tasks with different shapes | [`forward_batch`](#batch-independent-tables) |
+| Inspect hidden states or feature embeddings | [`TabularModelOutput`](#structured-outputs) |
+| Differentiate through a query or its context | [Input gradients](#input-gradients) |
+| Update network weights | [Fine-tuning](finetuning.md) |
+
+## Load a task head
+
+`from_native_checkpoint` reads the publisher's weights. Use `save_pretrained` and `from_pretrained` to save and reload a TabKit task head. Install the [Kumo and TabICLv2 extras](models.md) for this guide.
+
+```python
+from tempfile import TemporaryDirectory
+from sklearn.datasets import load_diabetes
+import tabkit as tk
+
+X, y = load_diabetes(return_X_y=True, as_frame=True)
+
+head = tk.AutoModelForTabularRegression.from_native_checkpoint("Kumo-Small", num_estimators=1)
+with TemporaryDirectory() as directory:
+    head.save_pretrained(directory)
+    restored = tk.AutoModelForTabularRegression.from_pretrained(directory)
+with restored.prepare_context(X.iloc[:-10], y.iloc[:-10]) as context:
+    print(context.kind, context.rows, context.cache_bytes)
+    print(context.predict_point(X.iloc[-10:]))
+```
+
+One frozen network can serve independent tables. Each `prepare_context` handle owns its table state. Release it with `with` or `close()`. Rebuild contexts after changing devices, precision or weights.
+
+## Run a single member
+
+`forward_tables(x, y_context, categorical_mask=None)` expects encoded data shaped `[batch, rows, columns]`. Put support rows first, then query rows. Supply labels for the support prefix only. Use zero-based classes or regression targets on the scale expected by the model. Move the input and network to the same device.
+
+```python
+import torch
+import tabkit as tk
+
+x = torch.randn(2, 19, 5)                 # Two tables with 16 support and 3 query rows each
+y_context = torch.arange(16).repeat(2, 1) % 3
+with torch.no_grad():
+    for name in ("Kumo-Small", "TabICLv2"):
+        head = tk.AutoModelForTabularClassification.from_native_checkpoint(name, device="cpu")
+        scores = head.forward_tables(x, y_context)
+        print(name, scores.shape)          # Leading axes are [2, 3]
+```
+
+Outputs can be class scores, bucket scores or quantiles. Inspect `tk.model_info(name)["native"]` to check the contract.
+
+- `dense_tables` indicates support for this input layout. SAP-RPT-OSS uses column names and text. Use its estimator or native `model(data)` interface.
+- `categorical_mask` indicates whether the network consumes a Boolean mask shaped `[batch, columns]`. Omitting it treats columns as numerical. Other networks consume encoded features.
+- `input_gradients` describes differentiation through encoded floats in evaluation mode. For weight updates check `trainable` and see [fine-tuning](finetuning.md).
+
+## Batch independent tables
+
+For tables with the same shape and device, use `head.forward_tables([table_a, table_b], y_context)`. `TableTensor.stack` encodes each table's vocabulary and mask independently. The second axis of `y_context` gives the support length.
+
+For different shapes, create one `tk.TabularTask(X_train, y_train, X_query)` per table. Call `tk.TabularBatch.from_tasks(tasks, task="classification")` or select `"regression"`. `head.forward_batch(batch, return_dict=True)` groups tasks by shape, then restores input order for scores and labels. Floating tensors retain their computation graph. See the [batched forward example](../examples/batched_forward.py).
+
+## Table tensors and representations
+
+Build `TableTensor` from a two-dimensional tensor or DataFrame. Here only the first four rows define the vocabulary. Missing and unseen categories map to −1. Use `table[:4]` to slice rows and `table.select_columns(names)` to select or reorder columns.
+
+```python
+import pandas as pd
+import torch
+import tabkit as tk
+
+frame = pd.DataFrame({"age": [21, 37, 45, 29, 34], "city": ["A", "B", "A", "B", "C"]})
+table = tk.TableTensor.from_pandas(frame, support_rows=4)
+head = tk.AutoModelForTabularClassification.from_native_checkpoint("Kumo-Small", device="cpu")
+with torch.no_grad():
+    out = head.forward_tables(
+        table, torch.tensor([0, 1, 1, 0]),
+        output_row_embeddings=True, output_hidden_states=True,
+        output_feature_embeddings=True,
+    )
+print(out.kind, out.scores.shape, out.row_embeddings.shape)
+print(len(out.row_hidden_states), out.feature_axis, out.feature_embeddings.shape)
+```
+
+Both `fit` and `predict` accept `TableTensor`. Check `tk.model_info(name)["native"]["tensor_input"]` for the default input path.
+
+| Value | Meaning |
+|---|---|
+| `True` | The family encoder accepts mixed tensors. It may still decode columns or build arrays on CPU. |
+| `"numeric"` | A custom model accepts numerical tensors. Mixed tables convert to DataFrames. |
+| `False` | LimiX-2-1016 processes support and query jointly. SAP-RPT-OSS encodes names and text. Both convert to DataFrames. |
+
+TabKit can run common transforms and categorical encoding directly on `TableTensor`. Kumo and Seldon align categorical vocabularies. Cached numerical queries in LightPFN, LightPFN-2, Causilo and TabSil-1.5 can stay on CUDA for point predictions and probabilities. Auxiliary classifiers, dates, frequency encoding and distribution requests may still use the CPU.
+
+Check `model.inference_info()["table_io"]` for conversions during the last successful fit and query. The reasons `feature_transform` and `family_input` identify pandas fallback at the table interface. Counts exclude copies inside models and processors. Encode dates, text and identifiers before calling `forward_tables` on dense inputs.
+
+### Structured outputs
+
+`return_dict=True` or any representation request yields `TabularModelOutput`. `scores` preserves native values. Check `native["output_kinds"]` for the task. These optional fields contain query rows only.
+
+| Field | Shape or content |
+|---|---|
+| `row_embeddings` | `[batch, queries, width]` at the prediction head |
+| `row_hidden_states` | Tuple of `[batch, queries, width]` tensors in ICL layer order |
+| `feature_embeddings` | `[batch, queries, features or groups, width]`. Read `feature_axis` before attributing a vector to one column. |
+
+`native["feature_axis_by_task"].get(task)` returns `columns`, `groups` or `None` for unavailable features. To capture raw tensors, select names from `head.named_modules()` with `hidden_layers=("network.head.0",)`. `hidden_states` preserves each call's layout and order. Requesting multiple layers or per-feature representations increases memory usage.
+
+## Input gradients
+
+### Differentiate an ensemble prediction
+
+Use `predict_tensor` for a query with a fixed support set, fitted processors and cached context. Check `tensor_query_requires` before fitting. The example differentiates the first query's probability for the first class.
+
+```python
+import torch
+import tabkit as tk
+
+name, task = "Kumo-Small", "classification"
+info = tk.model_info(name)
+assert "tensor_query" in info["capabilities_by_task"][task]
+options = info["native"]["tensor_query_requires"].get(task, {})
+model = tk.AutoModel.from_name(name, task=task, device="cpu", **options)
+model.fit(torch.randn(32, 5), torch.arange(32) % 3)
+query = torch.randn(4, 5, requires_grad=True)
+result = model.predict_tensor(
+    query, return_logits=True, return_members=True, return_embeddings=True
+)
+print(result.member_kind, result.member_scores.shape, result.row_embeddings.shape)
+grad, = torch.autograd.grad(result.probabilities[0, 0], query)
+```
+
+All three flags default to false. Requesting them together observes the same forward, including across query batches. The returned tensors keep their connection to the query.
+
+| Option | Additional fields |
+|---|---|
+| `return_logits=True` | Classification `logits` in fitted class order, averaged before temperature scaling. `predict_logits_tensor(query)` returns this tensor directly. |
+| `return_members=True` | `member_scores` with axes `[members, queries, ...]`, `member_kind` and regression `member_metadata`. Add `return_logits=True` for aligned `member_logits`. |
+| `return_embeddings=True` | Mean query `row_embeddings` over members, shaped `[queries, width]`. |
+
+The final probabilities can differ from the softmax of the mean logits. Some recipes pool probabilities or calibrate the output. Missing classes get zero probability and negative-infinity logits. Paths that cannot expose the requested observation raise an error. For example, a hierarchical classifier may have no single raw logit axis.
+
+Supply floating queries shaped `[queries, columns]` in training order or use `table.with_numeric_columns({"x": x})` for mixed inputs. Keep `cache_context=True`. You can also call `ctx.predict_tensor(query)` inside `with model.prepare_context(X, y) as ctx`. Compare with ordinary predictions on the **same fit**.
+
+| Constraint | What to check |
+|---|---|
+| Model settings | TabFM needs `forward_numerics="sdm"`. TabPFN and Lattice require shared PyTorch preprocessing. |
+| Native classes | LightPFN and Causilo need a native class head. LightPFN-2 includes auxiliary binary predictions for 3–10 classes but reports members from the primary ensemble. |
+| Discrete operations | Gradients cover continuous features. Category codes, retrieval and sort indices can interrupt them. TabSil-1.5 holds its row identifier fixed. |
+| Reusable context | Inpriora needs nonconstant support. EXAONE may recompute support for constant columns. Hierarchies or entirely missing query columns can prevent differentiation. |
+| Custom transforms | Register output transforms with `tensor_input=True`. Custom targets need `inverse_tensor(column)` on `[rows, 1]`. Preserve shape, device and the computation graph. |
+
+### Differentiate support and query rows
+
+Use a fresh episode to differentiate through the support. The task head runs a single member with the same support-only encoding as `TabularBatch`. Regression targets are standardized. The output stays in the model's coordinates. Query labels are ignored.
+
+```python
+import torch
+import tabkit as tk
+
+head = tk.AutoModelForTabularRegression.from_native_checkpoint("Kumo-Small", device="cpu")
+head.eval().requires_grad_(False)
+support = torch.randn(24, 5, requires_grad=True)
+labels = torch.randn(24, requires_grad=True)
+query = torch.randn(3, 5, requires_grad=True)
+out = head.forward_episode(tk.TabularTask(support, labels, query))
+dx, dy, dq = torch.autograd.grad(out.scores[0, 0], (support, labels, query))
+```
+
+Continuous target gradients depend on the head's label embedding. Discrete class IDs have no gradient. Use `forward_tables` for your own encoding or `forward_batch` for multiple episodes.
+
+### Differentiate a raw score
+
+Freeze the task head in evaluation mode and differentiate a single member's class-zero score.
+
+```python
+import torch
+import tabkit as tk
+
+head = tk.AutoModelForTabularClassification.from_native_checkpoint("TabICLv2")
+head.eval().requires_grad_(False)
+param = next(head.parameters())
+support = torch.randn(1, 16, 5, device=param.device, dtype=param.dtype)
+query = torch.randn_like(support[:, :3]).requires_grad_()
+y = (torch.arange(16, device=support.device) % 3)[None]
+scores = head.forward_tables(torch.cat([support, query], dim=1), y)
+grad, = torch.autograd.grad(scores[0, 0, 0], query)
+```
+
+Keep gradients enabled. `predict` and `predict_proba` return NumPy arrays and are appropriate for timing. Autograd retains activations, can increase transfers and may select different kernels. For small perturbations, compare with `cuda_autocast=False` and, for Seldon, `amp=False`.
+
+[Input gradient example](../examples/input_gradients.py) · [TabularBatch](../src/tabkit/batch.py) · [Model integration](native-model-adaptation.md)

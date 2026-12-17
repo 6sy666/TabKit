@@ -1,0 +1,138 @@
+# Add a model
+
+Choose the smallest integration that fits your model. All four options use the same public interface.
+
+| What you have | Where to start |
+|---|---|
+| A new checkpoint or settings for an existing model | [Register a variant](#reuse-a-family) |
+| A numerical PyTorch network | [Register a family](#register-a-numerical-network) |
+| An integration distributed in another Python package | [Publish a plugin](#distribute-a-plugin) |
+| A new architecture for the TabKit catalog | [Add a built-in family](#add-a-built-in-family) and [verify it](#verify-a-model) |
+
+## Register a model outside the repository
+
+Run [`python -m examples.add_model`](../examples/add_model.py) offline on CPU. It registers a numerical model for both tasks, loads local weights and differentiates a query.
+
+### Reuse a family
+
+`register_variant` inherits the network, processing and caching from an existing model. Omit `checkpoint` to change only the recipe.
+
+```python
+import tabkit as tk
+
+tk.register_variant("MyKumo", base="Kumo-Small", aliases=("mk2",), num_estimators=2)
+```
+
+### Register a numerical network
+
+Extend `NumericalICLConfig` and set `model_type`. Point the network's `config_class` to it. Registration supplies an estimator and checkpoint loader.
+
+```python
+import tabkit as tk
+from tempfile import TemporaryDirectory
+from examples.add_model import SimilarityModel, SimilarityConfig
+
+tk.register_family(classification=SimilarityModel)
+with TemporaryDirectory() as weights:
+    SimilarityModel(SimilarityConfig()).save_pretrained(weights)
+    model = tk.AutoModel.from_name("similarity", weights=weights, device="cpu")
+    model.fit([[1., 0.], [0., 1.]], ["A", "B"])
+    print(model.predict_proba([[0.8, 0.1]]))
+```
+
+For both tasks, follow [`register()` and `main()`](../examples/add_model.py). Save separate weights under `classification/` and `regression/`, pass the parent directory as `weights` and select `task` in `from_name`.
+
+| Model behavior | Base class | Implement |
+|---|---|---|
+| Joint support and query forward | `NumericalICLModel` | `forward(x, y)` with support rows first |
+| Reusable support state | `CachedNumericalICLModel` | `encode_support(x, y)` and `decode_query(query, state)` |
+| Retrieval, dependent queries or specialized outputs | [Reusable context](architecture.md#choose-a-reusable-context) | Family-specific state, estimator and inference preset as needed |
+
+- **Shapes.** Inputs are `[members, rows, columns]` and support labels are `[members, support_rows]`. Return logits `[members, queries, classes]` or standardized means `[members, queries]`. Cached state can contain nested tensors.
+- **Defaults.** Shared code handles encoding, transforms, pooling, target restoration and batching. Set `profile={"num_estimators": 4}` for four members. The default is one.
+- **Weights.** Use a file, a directory with `model.safetensors` or a `checkpoint` mapping. For the Hub, use `tk.Checkpoint(..., repo_id="org/model")`. Override `from_native_checkpoint` for custom formats.
+- **Tensor-only registration.** Supply `backbone` and omit `catalog_name` and `estimator`.
+
+### Distribute a plugin
+
+Registration is process-local. Register again before loading saved models in a new process. To ship a plugin, wrap registration in a no-argument function and declare its entry point in the extension's `pyproject.toml`.
+
+```toml
+[project.entry-points."tabkit.plugins.v1"]
+my-kumo = "my_package:register"
+```
+
+Discover installed entries with `tk.list_plugins()`. Call `tk.load_plugin("my-kumo")` explicitly for trusted packages. Each entry runs once. A failed registration rolls back new names, aliases and recipes.
+
+## Add a built-in family
+
+Use `src/tabkit/models/<family>/`, where `<family>` equals `model_type`. Group sizes of one generation together, as in [Kumo](../src/tabkit/models/kumo). Use separate directories for distinct generations.
+
+| File | Responsibility |
+|---|---|
+| `configuration_<family>.py` | Network dimensions, size options, task constraints and backends. Inherit `ProcessingPFNConfig` when using shared processing. |
+| `modeling_<family>.py` | `TabFoundationModel` backbone, `config_class`, task heads, checkpoint mapping and native `forward`. |
+| `processing_<family>.py` | Family-specific encoding, member transforms, context construction and decoding. |
+| `inference.py` | `preset(...)` returns an `InferencePreset` defining checkpoints, revisions, cache capabilities and memory estimates. |
+| `estimator.py` | A `NativeTableModel` subclass declares names, tasks and special arguments. Inherit loading, `fit` and `predict`. |
+| `__init__.py` | Lazy exports through `family_exports`. See [Kumo](../src/tabkit/models/kumo/__init__.py). |
+
+1. Add classes, tasks and aliases to the [registry](../src/tabkit/models/registry.py). For a single size with both tasks, see `Architecture.standard` and [LightPFN-2](../src/tabkit/models/lightpfn_2).
+2. Declare defaults in [profiles.json](../src/tabkit/inference/profiles.json). Add dependencies and data files to [pyproject.toml](../pyproject.toml). Verify resources in an installed package.
+3. Keep the forward pass independent of upstream SDKs. Share code across generations in [a shared module](../src/tabkit/models/_lightpfn_shared/modeling.py) and follow the [attribution checklist](../CONTRIBUTING.md#licensing-and-attribution).
+
+## Forward contract
+
+The public tensor interface is [`forward_tables`](pytorch.md#run-a-single-member). Implement the network first, then expose only the capabilities you have verified.
+
+| Area | Contract |
+|---|---|
+| Forward pass | Use `model(x, y_context)`. Set `uses_categorical_mask = True` for a third mask argument. Call `self(...)` to preserve PyTorch hooks. |
+| Layout | Override `_forward_tables` to adapt batch-first inputs, as in [TabPFN](../src/tabkit/models/_tabpfn_shared/modeling.py) or [FTFM](../src/tabkit/models/ftfm/modeling_ftfm.py). Set `supports_dense_tables = False` for named tables only. |
+| Outputs | Declare `classification_output` and `regression_output`. Use `output_levels` for nondefault quantiles and `output_borders` for bucket edges. See [readouts](../src/tabkit/nn/readout.py). |
+| Representations | Set `row_embedding_site`, `icl_layer_path` and optional `icl_row_path` and `feature_embedding_site`. Exclude support rows, targets and prefixes. Record reassembled chunks with `record_query_features` and skipped blocks with `record_query_layer`. Use `embedding_networks()` for network copies. |
+| Gradients | Verify [input gradients](pytorch.md#input-gradients) with frozen parameters before enabling `supports_input_grad`. Respect `input_grad_enabled()` when reusing buffers. Set `tensor_query_requires` to the required options, `{}` for defaults or `None` if unsupported. |
+| Training | For [fine-tuning](finetuning.md), verify finite gradients and updates with `head.train().batch_loss(batch).backward()`. Return per-row losses from `_regression_loss`. Set `supports_training = False` when unsupported. |
+
+## Reuse shared components
+
+| Area | Integration point |
+|---|---|
+| Column encoding | [Group features](../src/tabkit/nn/embeddings.py), [induced attention](../src/tabkit/nn/set_transformer.py) and [TabICL-style label conditioning](../src/tabkit/models/_tabicl_shared/columns.py). |
+| Task heads | [MLPReadout](../src/tabkit/nn/readout.py) implements linear–GELU–linear with checkpoint keys `0` and `2`. Keep task decoding in the family. |
+| Processing | Set `processing_defaults`, `transform_option` and `InferencePreset.tensor_input`. Fit [encoders](../src/tabkit/preprocessing/sklearn.py) and [views](../src/tabkit/preprocessing/transforms.py) on support rows. Preserve query gradients in `transform_tensor`. |
+| Members | Declare `member_fields`, `member_choices` and `members_with_preprocessing()`. Preserve [member order](../src/tabkit/preprocessing/ensemble.py) and [column permutations](../src/tabkit/preprocessing/column_ops.py) across joint and cached calls. |
+| Pooling | Set `output_defaults()`, `fixed_native_outputs` and `reducer_requires_views`. Pass `member_reducer` to [postprocessing](../src/tabkit/postprocessing.py). Test output changes independently. |
+| Context | Use `predict` for joint inference, `prepare_support` for support data and `prepare_context` for [reusable state](architecture.md#choose-a-reusable-context). Cache only query-independent, repeatable results. |
+| Scheduling | Enable `independent_queries` only when safe. Declare `serving_batch_sizing` and reuse [batch planning](../src/tabkit/batching.py), [member transfers](../src/tabkit/member_cache.py) and [CPU scheduling](../src/tabkit/inference/threads.py). |
+
+### Reusable query inputs
+
+The estimator exposes [fitted table transforms](processing.md#reuse-fitted-inputs) automatically. Cached numerical heads also inherit member replay. For a custom fixed layout, implement `prepare_members(query)` on the fitted state. Yield `(values, column_order, categorical_mask)` in execution order, with one two-dimensional tensor per member and `None` for an unused mask. Pass `PreparedQuery.values` directly to the same forward and decoding paths. Check that replay matches raw prediction and that edits preserve gradients where supported.
+
+### Attention and KV formats
+
+Keep the family's projections, positional encoding and visibility rules. Mark replaceable sites with `AttentionSite` and use the [dispatcher](../src/tabkit/nn/attention.py) and [KV codecs](../src/tabkit/nn/kv_cache.py). Declare `attention_groups`, `fp8_attention_groups`, `kv_cache_dtypes` and constraints separately.
+
+- For row attention use `ICLRowConfigMixin` and `ICLRowAttention.from_config`. Quantize K/V once and share the resulting values between support encoding and cached prediction. Preserve scales with `prepare_context_kv` when reading only some heads.
+- Register new backends with `tk.register_attention_backend`. Declare directly readable `kv_formats` and optionally `preferred_kv_format` for explicit `auto`.
+- For FP8, choose `FP8ICLConfigMixin` or the compute-only `FP8AttentionConfigMixin`. Bind via `ICLRowAttention.from_config` or `configure_attention_layer` and `attend_context_heads`. For per-head tuples use `calibrated_kv` and `replay`. Calibrate on normalized and scaled support queries. On prediction pass `calibration_rows=0` and reuse saved scales.
+
+Check declared support using `tk.model_info` and actual calls, packed reads and fallback with `tk.record_inference()`. Keep backend selection outside compiled tensor regions so strict checks see every dispatch. Exercise KV and representation caches, skipped final-layer computation, grouped transfers and reload.
+
+## Verify a model
+
+1. Run the [CPU suite](../CONTRIBUTING.md#local-checks). Cover mixed columns, missing values, unseen categories and reordered columns.
+2. Exercise each task and size with released weights. Check label order, normalized probabilities, original target units and ordered quantiles where supported.
+3. Compare joint and cached predictions, repeated queries, batches, save/reload and traces. Test input gradients where supported. Set `TABKIT_CHECK_MODELS` to comma-separated names or `all`.
+4. Update the [catalog](models.md) and request review from a maintainer or another coding agent.
+
+```bash
+TABKIT_CHECK_MODELS=Kumo-Small python -m pytest tests/test_inference_contracts.py
+```
+
+## Run paired TabArena-Lite evaluations
+
+Run the library defaults and upstream adapter sequentially on the same GPU. Cover all applicable `r0f0` splits with matched warmup, eight validation folds and full refit. Follow the [run and scoring guide](../benchmarks/tabarena/README.md#run-a-benchmark).
+
+Use the [PR results table](../.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md) to report **Elo, Fit s/1k, Infer s/1k** and paired coverage. Include the leaderboard snapshot, hardware, environment, weights and actual settings. Attach `scores.csv`, `experiments.yaml`, `run.json` and paired results. Label subset results and list failures, exclusions and reproduction steps. If TabArena has no upstream adapter, report the native run and mark the upstream entry as unavailable.

@@ -1,0 +1,7 @@
+Built with StableAI LimiX
+Copyright © 2026 Stable AI Technology Co., Ltd. and its alternative legal names as given in LICENSE.
+Source: https://github.com/limix-ldm-ai/LimiX at a917fa052eb637db98318b65712def280055ec34.
+TabKit implements the LimiX-2-1016 prediction architecture and checkpoint conversion in PyTorch.
+Weights are distributed separately by the publisher.
+
+The native no-retrieval recipe uses feature transforms and member configurations adapted from this release. Large-table selection follows AutoGluon TabArena (Apache-2.0). The ECOC implementation follows the legacy-rest codebook and masked log-likelihood average of Prior Labs tabpfn-extensions 0.6.3 (Apache-2.0). See LICENSE-Apache-2.0.

@@ -1,0 +1,49 @@
+"""Release weights and benchmark entry points for both Lattice sizes."""
+
+from functools import partial
+from pathlib import Path
+
+from ...batching import ServingBatchSizing
+from ...inference import InferencePreset
+from ...weights import HubWeights, release_file
+
+
+def checkpoint(task, root=None, *, size):
+    filename = "cls.ckpt" if task == "classification" else "reg.ckpt"
+    if root is not None and not isinstance(root, HubWeights):
+        nested = Path(root) / size
+        if nested.is_dir():
+            root = nested
+    repo = "hachure-ai/Lattice-tiny" if size == "tiny" else "hachure-ai/Lattice"
+    return release_file(root, repo, filename, "v1.0.1")
+
+
+def readonly_support_modules(options):
+    return ("network",) if options.get("recipe") == "official" else ()
+
+
+def serving_batch_sizing(head, shape, classes, device):
+    from .official_recipe.adaptive_batching import memory_terms
+
+    rows, columns = shape
+    net = head.network
+    # The release refines this estimate once it knows the encoded feature width.
+    work, kv, fixed = memory_terms(net, columns, 2 if device.type == "cuda" else 4)
+    work = (3 * work + 1) // 2  # Same activation margin as the release scheduler.
+    output = head.config.num_estimators * max(1, classes, net.num_quantiles) * 4
+    return ServingBatchSizing(rows * (work + 2 * kv) + 2 * fixed, work, output)
+
+
+def preset(size):
+    members = 4 if size == "tiny" else 8
+    return InferencePreset(
+        fit_offload=True,
+        tensor_input=True,
+        checkpoint=partial(checkpoint, size=size),
+        readonly_support_modules=readonly_support_modules,
+        num_estimators=members,
+        member_batch_size=members,
+        independent_queries=True,
+        serving_batch_sizing=serving_batch_sizing,
+        cache_devices=("device", "cpu", "cpu_members"),
+    )

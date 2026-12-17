@@ -1,0 +1,5 @@
+The TabSwift row projection, gated attention, inference and processing recipe
+are adapted from LAMDA-Tabular/TabSwift (MIT, see LICENSE), upstream commit
+97cb58525355eb8cad9cf320f94b94ca04917ccb, and the TabArena inference port at
+9a0eeadcf0c8e247ddf2f6ef276f8fce57b93239 (see its vendoring notes).
+The separately distributed swift.ckpt is licensed Apache-2.0.

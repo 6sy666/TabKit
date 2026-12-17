@@ -1,0 +1,6 @@
+TabPFN
+Copyright (c) 2026 Prior Labs GmbH
+
+Third-party attribution notices are provided in THIRD-PARTY-NOTICES.md.
+
+TabKit adapts the v3.5 table transforms and regression grid operations from PriorLabs/TabPFN at e1a3550654df04bf8428fd1a2c4e8ebe2d805796. The ensemble scheduler and checkpoint execution are maintained here.

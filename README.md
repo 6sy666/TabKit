@@ -1,0 +1,229 @@
+<h1 align="center">
+  <img src="docs/assets/tabkit-logo.svg" width="201" alt="TabKit">
+</h1>
+
+<h3 align="center">A unified toolkit for tabular foundation models (TFMs)</h3>
+
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#supported-models">Models</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#applications">Applications</a> ·
+  <a href="docs/README.md">Documentation</a> ·
+  <a href="examples/README.md">Examples</a> ·
+  <a href="benchmarks/README.md">Benchmarks</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="#licenses">Licenses</a> ·
+  <a href="#citation">Citation</a>
+</p>
+
+**TabKit** is an open-source PyTorch library for [tabular foundation models](docs/models.md). It unifies how TFMs are defined, loaded and used, so you can develop new methods, evaluate them across model families and apply them in different domains.
+
+<p align="center">
+  <a href="docs/assets/tabkit-animation.mp4"><img src="docs/assets/tabkit-animation.webp" width="500" alt="Thirteen model logos come together to form the TabKit icon"></a>
+</p>
+
+<a id="news"></a>
+
+## 📢 News
+
+- **Dec 16, 2026** — Compare quality and runtime for 14 variants on [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results) and [BeyondArena Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart-results).
+- **Dec 15, 2026** — New [extensions](docs/extensions/README.md) cover model interpretation, unsupervised learning, many-class classification and TabEBM.
+
+<a id="introduction"></a>
+
+## 📖 Introduction
+
+**Tabular foundation models (TFMs)** are neural networks pretrained across many tabular prediction tasks to generalize to new datasets with different features and targets. TabKit focuses on TFMs such as [TabPFN](https://www.nature.com/articles/s41586-024-08328-6) and [TabICL](https://proceedings.mlr.press/v267/qu25d.html) that use **in-context learning (ICL)**. Given a new table, these models use labeled rows (the *support set*) to predict a class or a continuous value for each *query row* without updating their weights.
+
+**TabKit** implements each architecture as a [PyTorch module](docs/pytorch.md) and exposes it through a [scikit-learn-style interface](docs/inference.md) for classification and regression. To switch between TabPFN, TabICL, Kumo and Lattice, change the model name in `AutoModel.from_name`. You can also work directly with the network to [extract representations](docs/predictions.md#query-embeddings), modify layers or [fine-tune the model](docs/finetuning.md).
+
+TabKit separates the network from [preprocessing, ensembling and postprocessing](docs/processing.md). Researchers can implement a [context selection strategy](docs/inference.md#choose-support-per-query) once and study how it performs across model families under [distribution shift](examples/streaming_context.py). New architectures can reuse the same components for [weight loading, batching and caching](docs/architecture.md).
+
+The same [extensions](docs/extensions/README.md) work across disciplines. For example, [conformal prediction](docs/extensions/conformal-prediction.md) can provide prediction intervals for crop yields in agronomy or tensile strength in materials science.
+
+<a id="features"></a>
+
+## ✨ Features
+
+### Supported models
+
+TabKit supports **36 variants of 30 models**. The [model catalog](docs/models.md) groups them by how they represent rows and features during ICL. It lists supported tasks, installation extras and checkpoint requirements, with links to each PyTorch forward pass.
+
+<details>
+<summary><strong>Browse all models by architecture and release date</strong></summary>
+
+Each model name links to its official repository. Pass the name to `tk.AutoModel.from_name`. Each group lists the [newest releases first](docs/models.md#release-dates). Sizes of the same generation share a row.
+
+| Architecture | Introduced | Model |
+|---|---|---|
+| [Cell-level ICL](docs/models.md#cell-level-icl) | Nov 2026 | [LimiX-2-1016](https://github.com/limix-ldm-ai/LimiX) |
+|  | Oct 2026 | [FTFM](https://github.com/machinelearningnuremberg/ftfm-official) |
+|  | Jul 2026 | [EXAONE-Tabular](https://github.com/LGAI-Research/EXAONE-Tabular) |
+|  | Jun 2026 | [Nori](https://github.com/Synthefy/synthefy-nori), [Nori-30M](https://github.com/Synthefy/synthefy-nori) |
+|  | Mar 2026 | [TabPFN-2.6](https://github.com/PriorLabs/TabPFN) |
+|  | Nov 2025 | [RealTabPFN-2.5](https://github.com/PriorLabs/TabPFN) |
+|  | Jun 2025 | [SAP-RPT-OSS](https://github.com/SAP-samples/sap-rpt-1-oss) |
+|  | Jan 2025 | [TabPFNv2](https://github.com/PriorLabs/TabPFN) |
+| [Row-level ICL (single-stage)](docs/models.md#row-level-icl-single-stage) | Sep 2026 | [TabDPT-1.3](https://github.com/layer6ai-labs/TabDPT-inference) |
+|  | Jun 2026 | [TabDPT-Turbo](https://github.com/layer6ai-labs/TabDPT-inference) |
+|  | Jun 2026 | [TabSwift](https://github.com/LAMDA-Tabular/TabSwift) |
+|  | Oct 2024 | [TabDPT](https://github.com/layer6ai-labs/TabDPT-inference) |
+| [Row-level ICL (two-stage)](docs/models.md#row-level-icl-two-stage) | Dec 2026 | [LightPFN-2](https://github.com/GioOtto/LightPFN) |
+|  | Dec 2026 | [TabSil-1.5](https://github.com/Aiden-Jeon/tabsil) |
+|  | Nov 2026 | [Causilo-1.5](https://github.com/nums-ai/causilo) |
+|  | Nov 2026 | [Lattice](https://github.com/hachure-ai/Lattice), [Lattice-tiny](https://github.com/hachure-ai/Lattice) |
+|  | Nov 2026 | [Inpriora](https://github.com/ai-for-data/inpriora) |
+|  | Nov 2026 | [Seldon](https://github.com/Neuralk-AI/neuralk_oss), [Seldon-Mini](https://github.com/Neuralk-AI/neuralk_oss) |
+|  | Oct 2026 | [TabAbax](https://github.com/tababax-research/TabAbax) |
+|  | Oct 2026 | [LightPFN](https://github.com/GioOtto/LightPFN) |
+|  | Sep 2026 | [Kumo-Tabular-Small](https://github.com/NVIDIA/structured-data-models), [Kumo-Tabular-Medium](https://github.com/NVIDIA/structured-data-models), [Kumo-Tabular](https://github.com/NVIDIA/structured-data-models) |
+|  | Sep 2026 | [TabPFN-3.5](https://github.com/PriorLabs/TabPFN), [TabPFN-3.5-Fast](https://github.com/PriorLabs/TabPFN) |
+|  | Sep 2026 | [Causilo](https://github.com/nums-ai/causilo) |
+|  | Sep 2026 | [Xiaomi-TabLDM](https://github.com/xiaomi-research/xiaomi-tabldm) |
+|  | Jun 2026 | [TabFM](https://github.com/google-research/tabfm) |
+|  | Jun 2026 | [TabH2O](https://github.com/h2oai/h2ofm) |
+|  | May 2026 | [TabPFN-3](https://github.com/PriorLabs/TabPFN) |
+|  | Feb 2026 | [TabICLv2](https://github.com/soda-inria/tabicl) |
+|  | Nov 2025 | [OrionMSP](https://github.com/Lexsi-Labs/Orion-MSP) |
+|  | Feb 2025 | [TabICL](https://github.com/soda-inria/tabicl) |
+
+For Kumo, you can also use `Kumo-Small`, `Kumo-Medium` and `Kumo-Large`. The large model's registered name is `Kumo-Tabular`.
+
+</details>
+
+### Switch preprocessing and postprocessing
+
+Start with each model's defaults. To test a change across models, define a [`ProcessingRecipe`](docs/processing.md) once and pass `processing=recipe` to each compatible estimator.
+
+- **Inputs.** Select the labeled rows, impute missing values and apply different transforms to numerical and categorical columns. Each fit learns its statistics from the selected rows.
+- **Experiments.** [Inspect and edit transformed inputs](docs/processing.md#reuse-fitted-inputs) to see how a feature affects predictions. On supported models, you can change a single ensemble member's input and reuse the fitted context.
+- **Outputs.** Average logits or probabilities, adjust the temperature or [register an output transform](docs/processing.md#customize-pooling-and-final-outputs). For regression, transform the target before fitting and report predictions in the original units.
+
+### Choose attention backends and KV cache quantization
+
+Set `attention_backend` and `kv_cache_dtype` independently in `tk.AutoModel.from_name`. For example, you can keep PyTorch SDPA and quantize only the cached keys and values.
+
+| Component | Built-in options |
+|---|---|
+| Attention backend | `native` (model default), `sdpa` (PyTorch), `chunked_sdpa` (split queries into chunks), `fp8` (Triton) |
+| KV cache precision | `native` (unquantized) or `auto` (backend preference) |
+| Per-head quantization | `fp8_per_head` or `fp8_per_head_centered` (center keys before quantization) |
+| Per-member quantization | `int8_per_member` or `fp8_per_member` |
+| Mixed precision | `int8_key_fp8_value` (INT8 keys and FP8 values) |
+
+Support varies by model and layer. FP8 attention requires compatible CUDA hardware and falls back to SDPA for ineligible inputs. [Check model support and inspect which backend ran](docs/runtime.md#attention-compute-and-kv-storage).
+
+### Compare fit and inference times under the same protocol
+
+Two implementations of the same model can report different inference times simply because one moves cached data to the GPU before the timer starts. TabKit applies [the same timing rules](benchmarks/README.md#compare-models-under-one-protocol) across models. On TabArena-Lite, fit includes validation and full refit. Inference includes any CPU-to-GPU cache transfers needed to answer the test queries.
+
+We compared the upstream implementations and TabKit on the same RTX PRO 6000 across 51 datasets. All 14 TabKit variants scored **within one Elo point** of their upstream counterparts. TabKit had lower median inference time per 1,000 rows for **11 of 14** variants.
+
+<details>
+<summary><strong>TabArena-Lite results · Inference Pareto fronts, Elo and timings</strong></summary>
+
+[![TabArena-Lite inference Pareto fronts on RTX PRO 6000. Upstream implementations on the left and TabKit on the right. Lower and farther left is better.](benchmarks/tabarena/results/tabarena-lite/inference-comparison.svg)](benchmarks/tabarena/README.md#quality-versus-time)
+
+Both panels use the same scales. Farther left means faster inference. Lower points are closer to the best results on each dataset.
+
+Each pair shows **upstream → TabKit**. Times are median seconds per 1,000 rows, with the faster time in bold. **Inference speedup** = upstream inference time ÷ TabKit inference time.
+
+| Model | Elo ↑ | Fit (s/1k) ↓ | Infer (s/1k) ↓ | Inference speedup ↑ |
+|---|---:|---:|---:|---:|
+| Kumo-Large | 2059.55 → 2059.55 | 2.4681 → **2.0300** | 0.25402 → **0.17055** | 1.49× |
+| Seldon | 1943.34 → 1943.34 | 1.5511 → **1.0375** | 0.11464 → **0.07685** | 1.49× |
+| TabPFN-3.5 | 1867.61 → 1868.50 | **1.0222** → 1.1553 | 0.27638 → **0.13992** | 1.98× |
+| Lattice | 1834.25 → 1834.25 | 0.8915 → **0.8247** | 0.07741 → **0.05745** | 1.35× |
+
+[See all 14 variants and the timing protocol](benchmarks/tabarena/README.md#tabarena-lite-results)
+
+</details>
+
+### Build on shared PyTorch components
+
+Use [row embeddings and member predictions](docs/predictions.md) as inputs to another method. For experiments inside a model, [differentiate predictions with respect to input features](docs/pytorch.md#input-gradients) or run a task head on [several tables at once](examples/batched_forward.py). When [adding a new model](docs/native-model-adaptation.md), reuse TabKit's weight loading, preprocessing, batching and cache management.
+
+<a id="quickstart"></a>
+
+## 🚀 Quickstart
+
+Use Python 3.12+ and PyTorch 2.9+. Install the extras for Kumo-Small and Lattice-tiny.
+
+```bash
+git clone https://github.com/LAMDA-Tabular/TabKit.git tabkit
+cd tabkit
+python -m pip install -e '.[kumo,lattice]'
+```
+
+Compare two classifiers on the same Iris split. Both accept a pandas DataFrame and return the original class labels. TabKit downloads the weights on first use unless you supply [local checkpoints](docs/inference.md#weights-and-inputs).
+
+```python
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
+
+import tabkit as tk
+
+iris = load_iris(as_frame=True)
+X, y = iris.data, iris.target_names[iris.target]
+X_train, X_val, y_train, y_val = train_test_split(X, y, stratify=y, random_state=42)
+
+for name in ("Kumo-Small", "Lattice-tiny"):
+    model = tk.AutoModel.from_name(name, task="classification")
+    model.fit(X_train, y_train)
+    labels = model.predict(X_val)
+    print(name, f"{(labels == y_val).mean():.1%} accuracy")
+```
+
+Use `model.predict_proba(X_val)` for probabilities in `model.classes_` order. For [regression](examples/regression.py), choose `task="regression"` and pass a numerical target to `fit`.
+
+> [!TIP]
+> To try TabKit without downloading weights, run `python -m examples.add_model` after installation. It builds a small network and runs classification, regression and input gradients on CPU.
+
+<a id="applications"></a>
+
+## 🧩 Applications
+
+TabKit's [extensions](docs/extensions/README.md) use the same estimator interface across model families. Each guide includes a runnable example and lists what you need to get started.
+
+| Application | What you can do |
+|---|---|
+| [Conformal prediction](docs/extensions/conformal-prediction.md) | Use held-out data to calibrate prediction sets for classification or prediction intervals for regression. |
+| [Interpretability](docs/extensions/interpretability.md) | Explain individual predictions with Shapley values or measure [feature group importance](docs/extensions/grouped-permutation-importance.md). |
+| [Unsupervised learning](docs/extensions/unsupervised.md) | Impute missing values, detect outliers and sample new rows from mixed numerical and categorical data. |
+| [Synthetic data generation](docs/extensions/tabebm.md) | Generate numerical samples for each class with TabEBM. |
+| [Many-class classification](docs/extensions/many-class.md) | Split a task that exceeds a model's class limit into smaller classification problems. |
+| [Ensembling](docs/extensions/fitted-ensemble.md) | Combine fitted models from different families and [learn their weights](docs/extensions/ensemble-weights.md) on validation data. |
+| [Adaptive inference](docs/extensions/adaptive-ensemble.md) | Run additional models only on rows where the first models disagree most. |
+
+The [research examples](examples/README.md#research-examples) show how to study distribution shift, adversarial robustness, semi-supervised learning and streaming data. [Filter models by capability](docs/models.md#find-a-model) before downloading weights.
+
+## Contributing
+
+Start with the [single-file model example](examples/add_model.py) or [register a variant](docs/native-model-adaptation.md#reuse-a-family) in your own package. See [Contributing](CONTRIBUTING.md) for tests, benchmarks and pull requests.
+
+## Licenses
+
+TabKit's original code is licensed under [Apache 2.0](LICENSE). [Third-party code and assets](THIRD_PARTY_LICENSES.md) retain their own licenses and attribution notices. Pretrained weights are distributed separately under each publisher's terms.
+
+## Acknowledgements
+
+We thank the maintainers and contributors of four projects that helped shape TabKit.
+
+- [Hugging Face Transformers](https://github.com/huggingface/transformers) inspired our unified model interface and the way we organize model families.
+- [NVIDIA Structured Data Models](https://github.com/NVIDIA/structured-data-models) provided the basis for parts of our attention and KV caching code.
+- [TabPFN Extensions](https://github.com/PriorLabs/tabpfn-extensions) provided interpretability and unsupervised learning tools that we adapted for multiple model families.
+- [Lattice](https://github.com/hachure-ai/Lattice) contributed methods we adapted for ensemble weighting, permutation importance and decision thresholds.
+
+## Citation
+
+If you use TabKit in your research, please cite the software using the following BibTeX entry.
+
+```bibtex
+@misc{tabkit2026,
+  author = {{TabKit Team}},
+  title  = {{TabKit}: A Unified Toolkit for Tabular Foundation Models},
+  year   = {2026},
+  url    = {https://github.com/LAMDA-Tabular/TabKit.git}
+}
+```

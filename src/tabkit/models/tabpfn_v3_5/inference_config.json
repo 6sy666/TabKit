@@ -1,0 +1,45 @@
+{
+  "CLASS_SHIFT_METHOD": "shuffle",
+  "ENABLE_GPU_PREPROCESSING": true,
+  "FEATURE_SHIFT_METHOD": "shuffle",
+  "FEATURE_SUBSAMPLING_CONSTANT_FEATURE_COUNT": 50,
+  "FEATURE_SUBSAMPLING_IMPORTANCE_TOP_K_COUNT": 150,
+  "FEATURE_SUBSAMPLING_METHOD": "balanced",
+  "FINGERPRINT_FEATURE": true,
+  "FIX_NAN_BORDERS_AFTER_TARGET_TRANSFORM": true,
+  "MAX_CPU_SAMPLES": 5000,
+  "MAX_NUMBER_OF_CLASSES": 160,
+  "MAX_NUMBER_OF_FEATURES": 20000,
+  "MAX_NUMBER_OF_SAMPLES": 1000000,
+  "MAX_UNIQUE_FOR_CATEGORICAL_FEATURES": 1000000,
+  "MIN_CARDINALITY_FOR_TEXT": 30,
+  "MIN_NUMBER_SAMPLES_FOR_CATEGORICAL_INFERENCE": 100,
+  "MIN_UNIQUE_FOR_NUMERICAL_FEATURES": 4,
+  "N_ESTIMATORS": 8,
+  "OUTLIER_REMOVAL_STD": 12.0,
+  "PASSTHROUGH_INF": false,
+  "POLYNOMIAL_FEATURES": "no",
+  "PREPROCESS_TRANSFORMS": [
+    {
+      "append_original": false,
+      "categorical_name": "ordinal_shuffled",
+      "differentiable": false,
+      "global_transformer_name": null,
+      "max_features_per_estimator": 768,
+      "max_onehot_cardinality": null,
+      "name": "none"
+    }
+  ],
+  "REGRESSION_Y_PREPROCESS_TRANSFORMS": [
+    null,
+    "safepower"
+  ],
+  "SOFTMAX_TEMPERATURE": 1.0,
+  "SUBSAMPLE_SAMPLES": null,
+  "TEXT_N_COMPONENTS": 30,
+  "TRANSFORM_DATES": true,
+  "TRANSFORM_TEXT": true,
+  "USE_SKLEARN_16_DECIMAL_PRECISION": false,
+  "_CLASSIFICATION_DEFAULT_OUTLIER_REMOVAL_STD": 12.0,
+  "_REGRESSION_DEFAULT_OUTLIER_REMOVAL_STD": null
+}

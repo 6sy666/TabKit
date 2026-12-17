@@ -1,0 +1,71 @@
+Lattice
+Developed by Hachure-AI & Nanjing University.
+Copyright 2026 Hachure-AI
+
+The grouped permutation importance utility in tabkit/explain/inspection.py
+is adapted from https://github.com/hachure-ai/Lattice/blob/main/src/lattice/explain/inspection.py.
+
+The fitted ensembles and checks in tabkit/ensemble/fitted.py
+and tabkit/ensemble/_validation.py are adapted from
+https://github.com/hachure-ai/Lattice/blob/d14fd7981e04546da50b53a1909b747dc80945a5/src/lattice/ensemble/ensembles.py.
+
+The validation weight optimizer in tabkit/ensemble/weights.py adapts
+https://github.com/hachure-ai/Lattice/blob/d14fd7981e04546da50b53a1909b747dc80945a5/src/lattice/ensemble/ensemble_weights.py.
+
+The binary decision threshold in tabkit/decisions/threshold.py adapts
+https://github.com/hachure-ai/Lattice/blob/d14fd7981e04546da50b53a1909b747dc80945a5/src/lattice/decisions/decision.py.
+
+Third-party notices:
+
+TabICLv2
+  Source: https://github.com/soda-inria/tabicl
+  Copyright (c) 2025, Soda team @ Inria. License: BSD 3-Clause.
+  Full terms: src/lattice/_model/LICENSE.
+
+TabPFN
+  Source: https://github.com/PriorLabs/TabPFN
+  Copyright (c) 2026 Prior Labs GmbH. License: Apache License 2.0.
+  The ECDF-rank metadata channel in src/lattice/_model/embedding.py and
+  src/lattice/_model_fourier_hybrid/embedding.py follows the TabPFN v3.5
+  design: per-cell midranks clamped to the train extremes, lifted to
+  half-period sin/cos features and added through a bias-free linear.
+
+NVIDIA structured-data-models
+  Source: https://github.com/NVIDIA/structured-data-models
+  Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+  License: Apache License 2.0.
+  Numerical transform kernels, permutation formulas and the vectorized
+  Yeo-Johnson search. Full terms and the description of changes are in
+  src/lattice/_sklearn/lattice_preprocessing/LICENSE and NOTICE, with SPDX
+  headers in numerical.py and _kernels.py in that directory.
+
+scikit-learn
+  Source: https://github.com/scikit-learn/scikit-learn
+  Copyright (c) 2007-2026 The scikit-learn developers. License: BSD 3-Clause.
+  src/lattice/_sklearn/sklearn_utils.py is adapted from
+  sklearn/utils/validation.py.
+
+TabR (yandex-research/tabular-dl-tabr)
+  Source: https://github.com/yandex-research/tabular-dl-tabr
+  Copyright (c) 2023 Authors of "TabR: Unlocking the Power of
+  Retrieval-Augmented Tabular Deep Learning". License: MIT.
+  The quantile transform in src/lattice/_sklearn/preprocessing.py is adapted
+  from lib/data.py of that project.
+
+rotary-embedding-torch
+  Source: https://github.com/lucidrains/rotary-embedding-torch
+  Copyright (c) 2021 Phil Wang. License: MIT.
+  src/lattice/_model/rope.py states that its implementation is copied from
+  this project.
+
+This NOTICE is for attribution purposes only and does not alter the terms of
+any license listed above.
+
+TabKit integration
+Source: https://github.com/hachure-ai/Lattice/tree/002f9f489e51c97ca0945a58fe6c09bd54e3fa60
+Paths above refer to the original Lattice repository. This package assembles the
+published network in modeling_lattice.py, with layers in layers/, optimized
+operators in kernels/, and the publisher's table processing in official_recipe/.
+The BSD 3-Clause terms are in layers/LICENSE. The NVIDIA terms and notice are
+in official_recipe/lattice_preprocessing/. The port connects the network to
+TabKit task heads, table contexts and shared activation storage.

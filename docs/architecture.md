@@ -1,0 +1,84 @@
+# Architecture
+
+A [model family](../src/tabkit/models/) defines its PyTorch network, weight mapping and prediction defaults. The [shared runtime](../src/tabkit/inference/) loads weights, prepares a table, schedules queries and assembles predictions. Estimators and [benchmark adapters](../src/tabkit/integrations/) use the same implementation.
+
+[Source map](#where-to-make-a-change) · [Context implementations](#choose-a-reusable-context) · [Add a model](native-model-adaptation.md)
+
+## Follow one prediction
+
+For `tk.AutoModel.from_name("Kumo-Small", task="classification")`, follow these steps in order.
+
+| Step | Responsibility | Source |
+|---|---|---|
+| Select a model | Resolve the name and task without loading weights. | [Registry](../src/tabkit/models/registry.py) · [Auto](../src/tabkit/auto.py) |
+| Fit a table | Validate columns and labels. Select support rows before fitting transforms. | [Estimator](../src/tabkit/estimator.py) · [TableInference](../src/tabkit/inference/table.py) · [Selectors](../src/tabkit/selection.py) |
+| Prepare the context | Load the task head, plan member groups and retain reusable support state. | [Loading](../src/tabkit/inference/loading.py) · [FittedTable](../src/tabkit/inference/runtime.py) |
+| Predict | Batch queries, run the network, pool members and restore class order or target units. | [Kumo](../src/tabkit/models/kumo/modeling_kumo.py) · [Pooling](../src/tabkit/postprocessing.py) |
+
+The [TabArena adapter](../src/tabkit/integrations/tabarena.py) adds validation, refit and AutoGluon output conventions. See [cache policies](../benchmarks/tabarena/README.md#default-refit-caches) for differences between stages.
+
+## Query interfaces
+
+| Operation | How results are assembled |
+|---|---|
+| [`prepare_query`, `predict_prepared`](processing.md#reuse-fitted-inputs) | Reuse a transformed table or edit individual member inputs while keeping the fitted context and output decoding. |
+| `predict`, `predict_proba`, `predict_distribution` | Pool members and restore target units. A point prediction can skip distribution construction. |
+| `predict_members` | Collect scores and coordinates in query order, including the final prediction from the same pass. |
+| `get_embeddings` | Read selected layers. Average by member unless individual representations were requested. |
+| `get_attention_readout` | Return decoder or final ICL attention together with the original support row positions. |
+| `predict_tensor` | Preserve each batch's computation graph and concatenate results on the model device. |
+
+Use [model metadata](models.md#find-a-model) to check declared capabilities. After fitting, [inspect the request](runtime.md#inspect-a-request) for actual member counts, feature widths and transfers.
+
+## Where to make a change
+
+| Responsibility | Source |
+|---|---|
+| Discovery and capability reporting | [Catalog](../src/tabkit/catalog.py), [model registry](../src/tabkit/models/registry.py), [plugins](../src/tabkit/plugins.py) |
+| Checkpoint sources, memory estimates and defaults | Family `inference.py`, [InferencePreset](../src/tabkit/inference/presets.py), [profiles](../src/tabkit/inference/profiles.json) and [resolution](../src/tabkit/inference/profiles.py) |
+| Inspectable experiment settings | [InferenceRecipe](../src/tabkit/inference/recipe.py) and family `processing_defaults` |
+| Inputs and structured outputs | [TableTensor](../src/tabkit/table_tensor.py), [PreparedQuery](../src/tabkit/prepared_query.py), [TabularModelOutput and OutputMetadata](../src/tabkit/modeling_outputs.py) |
+| Composable transformations | [Processor, Sequential, Dispatch and Choice](../src/tabkit/processors.py), [ProcessingRecipe](../src/tabkit/processing_config.py) |
+| Feature and target processing | [Table steps](../src/tabkit/preprocessing/features.py), [column encoding](../src/tabkit/preprocessing/columns.py), [target transforms](../src/tabkit/preprocessing/targets.py) |
+| Per-member views and order | [NumericalViews](../src/tabkit/preprocessing/transforms.py), [EnsembleMember and fit_feature_orders](../src/tabkit/preprocessing/ensemble.py), [gather_columns](../src/tabkit/preprocessing/column_ops.py) |
+| Prediction pooling and distributions | [Postprocessing](../src/tabkit/postprocessing.py), [task results](../src/tabkit/task.py), [predictive distributions](../src/tabkit/distributions.py) |
+| Observing member outputs | [Callbacks](../src/tabkit/callbacks.py), including `observe_members`, `grouped_members` and `member_block` |
+| Scheduling and transfers | [Batch sizing](../src/tabkit/batching.py), [contexts](../src/tabkit/context.py), [member caches](../src/tabkit/member_cache.py), [CPU thread limits](../src/tabkit/inference/threads.py) |
+| Encoder activation storage | [Fit workspaces](../src/tabkit/fit_offload.py) for cached fits and [ActivationManager](../src/tabkit/activation_offload.py) for staged encoders |
+| Transformer blocks | [Projections and residuals](../src/tabkit/nn/transformer.py), [RoPE](../src/tabkit/nn/rotary.py), [query scaling](../src/tabkit/nn/ssmax.py), [SwiGLU](../src/tabkit/nn/swiglu.py) |
+| Attention, KV formats and compilation | [Attention dispatcher](../src/tabkit/nn/attention.py), [KV codecs](../src/tabkit/nn/kv_cache.py), [compile regions](../src/tabkit/compilation.py) |
+| Fine-tuning and model selection | [Training](../src/tabkit/training.py) and [TabularBatch](../src/tabkit/batch.py) |
+| Checkpoints, fitted snapshots and Hub distribution | [Persistence](../src/tabkit/persistence.py) and [Hub](../src/tabkit/hub.py) |
+
+## Shared operators
+
+[PyTorch operators](../src/tabkit/nn/) handle shape checks, backend selection and fallback. Families declare supported operations and call `configure_operators(network, config)`. See [operator defaults](runtime.md#operator-backends).
+
+[Shared Triton kernels](../src/tabkit/kernels/triton/) cover FP8 attention, RMSNorm, LayerNorm, RoPE and SwiGLU. Families control projection order, precision and specialized fusions. Lattice packs gate and up weights. LightPFN-2 fuses normalization with a residual update.
+
+## Choose a reusable context
+
+For tensor-only work, implement the [forward contract](native-model-adaptation.md#forward-contract). To support table estimators, start with the closest input and caching pattern.
+
+| Model behavior | Shared implementation | Family supplies |
+|---|---|---|
+| Numerical classification logits or regression means | `NumericalICLConfig`, `NumericalICLModel` or `CachedNumericalICLModel` | `forward` for joint execution or `encode_support` and `decode_query` for cached execution. [Example](../examples/add_model.py) |
+| Numerical data with fixed support rows | [NumericalEnsembleSupport and CachedNumericalSupport](../src/tabkit/models/_numerical_support.py) | Output kind, optional `can_cache_support` and KV layout. See [TabDPT](../src/tabkit/models/_tabdpt_shared/context.py) and [TabPFN](../src/tabkit/models/_tabpfn_shared/processing.py). |
+| One member recipe for joint forward, prefill and cached queries | [MemberwiseKVContext](../src/tabkit/models/_member_icl.py) | Fitted recipe, group `_run` and `_pool`. See [Kumo](../src/tabkit/models/kumo/processing_kumo.py) and [TabFM](../src/tabkit/models/tabfm/processing_tabfm.py). |
+| Column encoder, row encoder, ICL and quantile head | [QuantileICLContext](../src/tabkit/models/_quantile_icl.py) | Stage settings and cache packing. See [TabICLv2](../src/tabkit/models/_tabicl_shared/processing.py) and [Lattice](../src/tabkit/models/lattice/processing_lattice.py). |
+| Numerical views with cyclic label shifts | [ShiftedMemberContext](../src/tabkit/models/_member_icl.py) | Label schedule, group forward and cache. See [TabSwift](../src/tabkit/models/tabswift/processing_tabswift.py) and [OrionMSP](../src/tabkit/models/orionmsp/processing_orionmsp.py). |
+| Specialized networks or retrieval | [MemberBatchContext](../src/tabkit/context.py) | Group state and query decoding. For query-dependent retrieval, cache only the reusable support rows or index. |
+
+### How cached execution works
+
+Kumo's [task head](../src/tabkit/models/kumo/modeling_kumo.py) uses one [recipe](../src/tabkit/models/kumo/recipe.py) for `predict` and `prepare_context`. A joint forward passes `state=None` to `_run`. Prefill supplies an empty dictionary. Cached prediction supplies the populated dictionary and `target=None`. The layers decide which tensors to store and read.
+
+- `fit_groups` exposes a cache once all groups succeed. Check placement with `resident_groups`.
+- Consume a staged group inside `replay_groups`. With member-first traversal, `iter_group_queries` reuses it across chunks of the same request.
+- For smaller encoder batches, mark destinations with `cache_outputs` and write slices with `store_batch`. Read and write batch sizes can differ.
+
+## Reuse boundaries
+
+- To change only final calibration, [`with_output_transform`](processing.md#customize-pooling-and-final-outputs) shares a network and fitted context. Each request still runs the forward pass.
+- Refit after changing features, targets, members or compute settings. These can change fitted statistics, row order or cached projections.
+- Use [`forward_tables`](pytorch.md#run-a-single-member) on encoded tensors to isolate the network from table preprocessing and ensembling.

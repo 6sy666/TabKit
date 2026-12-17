@@ -1,0 +1,4 @@
+TabPFN
+Copyright (c) 2026 Prior Labs GmbH
+
+TabKit adapts the TabPFN-3 network and release preprocessing from PriorLabs/TabPFN at e1a3550654df04bf8428fd1a2c4e8ebe2d805796. The squashing scaler attribution is included in the adjacent tabpfn_v3_5/THIRD-PARTY-NOTICES.md.

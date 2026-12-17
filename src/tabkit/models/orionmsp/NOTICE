@@ -1,0 +1,5 @@
+The Orion-MSP v1.5 network components are adapted from Lexsi-Labs/TabTune 0.1.18
+(https://github.com/Lexsi-Labs/TabTune/tree/6865fcff1b4c38bb3b531032e69ce7fe869a1753),
+Copyright (c) 2025 Lexsi.ai. See LICENSE for the MIT terms.
+
+The feature-position axis follows TabArena's OrionMSP adapter at 9a0eeadcf0c8e247ddf2f6ef276f8fce57b93239.

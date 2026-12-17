@@ -1,0 +1,567 @@
+"""Auto factories and local checkpoints. Family modules import their backends lazily."""
+
+import json
+from dataclasses import dataclass, replace
+from functools import cached_property, lru_cache
+from importlib import import_module
+from pathlib import Path
+
+from safetensors import safe_open
+
+from .catalog import canonical_name, model_class, register_catalog_aliases
+from .configuration import EstimatorConfig, PFNConfig
+from .hub import resolve_pretrained
+from .inference import InferencePreset, resolve_device
+from .modeling_utils import TabFoundationModel as TabFoundationModel
+from .models import registry
+from .models.registry import BY_MODEL_TYPE, BY_NAME, AttentionSite
+from .nn.attention import validate_attention_backend
+from .persistence import MANIFEST_NAME, verify_bundle
+
+
+@dataclass(frozen=True)
+class Family:
+    """A selected variant. Resolve network types only when the caller needs them."""
+
+    config: type[PFNConfig]
+    _backbone: type | str | None
+    _classification: type | str | None
+    _regression: type | str | None
+    catalog_name: str | None
+    attention_site: AttentionSite | None
+    context_kind: str | None
+    aliases: tuple[str, ...]
+    managed_cache: bool
+    config_defaults: dict
+    inference: InferencePreset | None = None
+
+    def _resolve(self, target):
+        if isinstance(target, str):
+            package = import_module(f".models.{self.config.model_type}", __package__)
+            return getattr(package, target)
+        return target
+
+    @cached_property
+    def backbone(self):
+        if self._backbone is None:
+            # The catalog uses the first head for shared architecture metadata.
+            return getattr(self, self.tasks[0])
+        cls = self._resolve(self._backbone)
+        if isinstance(self._backbone, str) and cls.config_class is not self.config:
+            raise ValueError(
+                f"{cls.__name__}.config_class must be {self.config.__name__}"
+            )
+        return cls
+
+    def role_for(self, role, task):
+        """A family made of task heads has no separate backbone to instantiate."""
+        if role != "backbone" or self._backbone is not None:
+            return role
+        if task is None:
+            return self.tasks[0]
+        if task not in self.tasks:
+            raise ValueError(f"{self.config.model_type} has no {task} head")
+        return task
+
+    @cached_property
+    def classification(self):
+        return self._resolve(self._classification)
+
+    @cached_property
+    def regression(self):
+        return self._resolve(self._regression)
+
+    @cached_property
+    def tasks(self):
+        """Inspect declared roles without importing network implementations."""
+        return tuple(
+            task for task in ("classification", "regression")
+            if getattr(self, "_" + task) is not None
+        )
+
+    def check_estimator(self, estimator):
+        if not self.tasks or set(estimator.tasks) != set(self.tasks):
+            raise ValueError(
+                f"{estimator.__name__}.tasks must match the registered task heads {self.tasks}"
+            )
+
+    def check_attention_backend(self, backend):
+        if backend == "native":
+            return
+        if self.attention_site is None:
+            raise ValueError(
+                f"{self.config.model_type} has no replaceable attention site"
+            )
+        validate_attention_backend(
+            backend, self.config.attention_groups, self.config.fp8_attention_groups
+        )
+
+    def bind_config(self, name, options):
+        if name == self.config.model_type:
+            return options
+        for key, value in self.config_defaults.items():
+            if key in options and options[key] != value:
+                raise ValueError(f"{name!r} requires {key}={value!r}")
+        return {**self.config_defaults, **options}
+
+
+_families = {}
+
+
+@lru_cache(maxsize=None)
+def _builtin_family(name):
+    spec, variant = BY_NAME[name]
+    package = import_module(f".models.{spec.module}", __package__)
+    config = getattr(package, spec.config)
+    if config.model_type != spec.module:
+        raise ValueError(f"{spec.config}.model_type must match {spec.module!r}")
+    if variant.defaults:
+        config(**variant.defaults)
+    module = spec.inference_module or spec.module
+    inference = import_module(f".models.{module}.inference", __package__)
+    options = (
+        variant.defaults if variant.preset_kwargs is None else variant.preset_kwargs
+    )
+    family = Family(
+        config=config,
+        _backbone=spec.backbone,
+        _classification=spec.classification,
+        _regression=spec.regression,
+        catalog_name=name,
+        attention_site=spec.attention_site,
+        context_kind=spec.context_kind,
+        aliases=spec.aliases_for(variant),
+        managed_cache=spec.managed_cache,
+        config_defaults=dict(variant.defaults),
+        inference=inference.preset(**options),
+    )
+    family.check_estimator(model_class(name))
+    return family
+
+
+def _architecture(model_type):
+    if model_type in BY_MODEL_TYPE:
+        return _builtin_family(BY_MODEL_TYPE[model_type].variants[0].name)
+    return _families.get(model_type)
+
+
+def _publish_external(family):
+    """Link a new architecture or variant to its catalog entry and aliases."""
+    name = family.catalog_name
+    if name is not None:
+        if name in BY_NAME or name in registry.EXTRA_NATIVE:
+            raise ValueError(f"Catalog name already associated with a family: {name}")
+        family.check_estimator(model_class(name))
+        register_catalog_aliases(name, family.aliases)
+    elif len(family.aliases) > 1:
+        raise ValueError("Catalog aliases require an associated catalog_name")
+    registry.EXTRA_NATIVE[name or family.config.model_type] = family
+
+
+def _resolve_heads(config, backbone, classification, regression, inference):
+    """Infer the shared contract from the backbone or the first task head."""
+    primary = backbone or classification or regression
+    if primary is None:
+        raise ValueError("Provide a backbone, classification head or regression head")
+    config = config or getattr(primary, "config_class", None)
+    if config is None:
+        raise ValueError("Specify config or declare config_class on the network")
+    if classification is None and regression is None:
+        task = getattr(primary, "task", None)
+        if task == "classification":
+            classification = primary
+        elif task == "regression":
+            regression = primary
+    for role, head in (("classification", classification), ("regression", regression)):
+        if head is not None and getattr(head, "task", role) != role:
+            raise ValueError(f"Registered task heads must match their role, expected {role}")
+    for network in (backbone, classification, regression):
+        declared = getattr(network, "config_class", None)
+        if declared is not None and declared is not config:
+            raise ValueError(f"{network.__name__}.config_class must be {config.__name__}")
+    if backbone is None and classification and regression and classification is not regression:
+        shared = ("context_kind", "managed_cache", "supports_dense_tables", "uses_categorical_mask")
+        if inference is None:
+            shared += ("inference_preset",)
+        for attr in shared:
+            if getattr(classification, attr, None) != getattr(regression, attr, None):
+                raise ValueError(f"Task heads must share {attr} or use a separate backbone")
+    return primary, config, classification, regression
+
+
+def register_family(
+    model_type=None,
+    *,
+    config=None,
+    backbone=None,
+    classification=None,
+    regression=None,
+    estimator=None,
+    profile=None,
+    catalog_name=None,
+    attention_site=None,
+    context_kind=None,
+    aliases=(),
+    managed_cache=None,
+    inference=None,
+    checkpoint=None,
+    config_defaults=None,
+):
+    """Register native classes and optionally their fitted-table interface in one step.
+
+    Pass classification and/or regression to register a table model directly.
+    The heads share a config, checkpoint policy and context contract. A family
+    with a separate backbone can omit catalog_name and estimator for tensor use.
+    """
+    from .plugins import _registration
+
+    primary, config, classification, regression = _resolve_heads(
+        config, backbone, classification, regression, inference
+    )
+    if model_type is None:
+        model_type = getattr(config, "model_type", None)
+    if not model_type or getattr(config, "model_type", None) != model_type:
+        raise ValueError("Family name must match config.model_type")
+    if backbone is None and catalog_name is None and estimator is None:
+        catalog_name = model_type
+    if attention_site is not None and not isinstance(attention_site, AttentionSite):
+        raise TypeError(
+            "attention_site must describe the axis and row visibility with AttentionSite"
+        )
+    if config_defaults:
+        config(**config_defaults)
+    if catalog_name is not None and estimator is None:
+        from .catalog import list_models
+        from .estimator import estimator_for_heads
+
+        # A caller may already have registered an explicit estimator separately.
+        if catalog_name not in list_models():
+            estimator = estimator_for_heads(classification, regression)
+    if estimator is not None or checkpoint is not None or inference is not None:
+        inference = InferencePreset.for_registration(
+            getattr(primary, "inference_preset", None),
+            inference=inference,
+            checkpoint=checkpoint,
+        )
+    if context_kind is None:
+        context_kind = getattr(primary, "context_kind", None)
+    if managed_cache is None:
+        managed_cache = getattr(primary, "managed_cache", False)
+    if profile is not None and estimator is None:
+        raise ValueError("A default profile requires an estimator")
+    aliases = tuple(dict.fromkeys((model_type, *aliases)))
+    with _registration():
+        if model_type in BY_MODEL_TYPE or model_type in _families:
+            raise ValueError(f"Family {model_type!r} already registered")
+        if estimator is not None:
+            from .catalog import register_model
+            from .estimator import NativeTableModel
+
+            if not isinstance(estimator, type) or not issubclass(estimator, NativeTableModel):
+                raise TypeError("estimator must be a NativeTableModel subclass")
+            catalog_name = catalog_name or estimator.model_name or model_type
+            register_model(catalog_name, estimator)
+        family = Family(
+            config=config,
+            _backbone=backbone,
+            _classification=classification,
+            _regression=regression,
+            catalog_name=canonical_name(catalog_name) if catalog_name is not None else None,
+            attention_site=attention_site,
+            context_kind=context_kind,
+            aliases=aliases,
+            managed_cache=managed_cache,
+            config_defaults=dict(config_defaults or {}),
+            inference=inference,
+        )
+        _publish_external(family)
+        _families[model_type] = family
+        if estimator is not None:
+            from .inference.profiles import register_inference_profile
+
+            register_inference_profile(family.catalog_name, **(profile or {}))
+
+
+def register_family_variant(
+    model_type, catalog_name, *, aliases=(), inference=None, **config_defaults
+):
+    """Associate another catalog entry with a preset of an existing architecture."""
+    base = _architecture(model_type)
+    if base is None:
+        raise KeyError(model_type)
+    base.config(**config_defaults)
+    variant = replace(
+        base,
+        catalog_name=canonical_name(catalog_name),
+        aliases=tuple(aliases),
+        config_defaults=dict(config_defaults),
+        inference=inference,
+    )
+    _publish_external(variant)
+
+
+def native_family(name):
+    family = _architecture(name)
+    if family is not None:
+        return family
+    canonical = canonical_name(name)
+    return (
+        _builtin_family(canonical)
+        if canonical in BY_NAME
+        else registry.EXTRA_NATIVE.get(canonical)
+    )
+
+
+def native_variants(family):
+    """Return names bound to the same native architecture, in registration order."""
+    spec = BY_MODEL_TYPE.get(family.config.model_type)
+    builtin = tuple(v.name for v in spec.variants) if spec is not None else ()
+    return builtin + tuple(
+        name
+        for name, entry in registry.EXTRA_NATIVE.items()
+        if entry.config is family.config
+    )
+
+
+class AutoConfig:
+    @classmethod
+    def for_model(cls, model_type, *, interface=None, **fields):
+        if interface not in (None, "native", "estimator"):
+            raise ValueError(f"Unknown interface {interface!r}")
+        family = native_family(model_type) if interface == "native" else _architecture(model_type)
+        if interface == "native" and family is None:
+            raise ValueError(f"No native architecture registered for {model_type!r}")
+        if interface == "estimator" and family is not None:
+            if family.catalog_name is None:
+                raise ValueError(f"No estimator registered for {model_type!r}")
+            model_type = family.catalog_name
+        if model_type == "table_estimator":
+            return EstimatorConfig(**fields)
+        if family is None or interface == "estimator":
+            implementation = model_class(model_type)
+            task = fields.pop("task", implementation.tasks[0])
+            return EstimatorConfig(name=model_type, task=task, options=fields)
+        if family.tasks == ("regression",):
+            fields.setdefault("task", "regression")
+        return family.config(**family.bind_config(model_type, fields))
+
+    @classmethod
+    def from_pretrained(
+        cls, directory, *, revision=None, cache_dir=None, local_files_only=False, token=None
+    ):
+        path = resolve_pretrained(
+            directory,
+            revision=revision,
+            cache_dir=cache_dir,
+            local_files_only=local_files_only,
+            token=token,
+        )
+        verify_bundle(path)
+        if (path / "model.safetensors").exists():
+            with safe_open(path / "model.safetensors", framework="pt") as snapshot:
+                return cls._from_snapshot(snapshot)
+        config = cls.for_model(**json.loads((path / "config.json").read_text()))
+        if isinstance(config, EstimatorConfig) and (path / "head/model.safetensors").is_file():
+            config = replace(config, options={**config.options, "pretrained_dir": str((path / "head").absolute())})
+        return config
+
+    @classmethod
+    def _from_snapshot(cls, snapshot):
+        payload = (snapshot.metadata() or {}).get("config")
+        if payload is None:
+            raise ValueError(
+                "Expected a TabKit checkpoint; import native weights first"
+            )
+        return cls.for_model(**json.loads(payload))
+
+
+class AutoModel:
+    role = "backbone"
+
+    @classmethod
+    def from_name(cls, name, *, task=None, interface="estimator", **options):
+        """Construct a named, trainable or context-fitted table estimator."""
+        if cls.role != "backbone":
+            if task is not None and task != cls.role:
+                raise ValueError(f"{cls.__name__} requires task={cls.role!r}")
+            task = cls.role
+        if interface == "native":
+            device = options.pop("device", None)
+            if task is not None:
+                options["task"] = task
+            cfg = AutoConfig.for_model(name, interface="native", **options)
+            model = cls.from_config(cfg)
+            return model if device is None else model.to(resolve_device(device))
+        if interface != "estimator":
+            raise ValueError(f"Unknown interface {interface!r}")
+        family = _architecture(name)
+        name = (
+            family.catalog_name
+            if family and family.catalog_name
+            else canonical_name(name)
+        )
+        if name in BY_NAME or name in registry.EXTRA_NATIVE:
+            # A registered estimator class may serve more than one catalog name.
+            options["model_name"] = name
+        from .estimator import TableModel
+
+        estimator = model_class(name)(task=task, **options)
+        if isinstance(estimator, TableModel):
+            estimator._validate_task()
+        return estimator
+
+    @classmethod
+    def from_config(cls, config):
+        if isinstance(config, EstimatorConfig):
+            return cls.from_name(config.name, task=config.task, **config.options)
+        family = _architecture(config.model_type)
+        if family is None or not isinstance(config, family.config):
+            raise ValueError(f"Unregistered config: {type(config).__name__}")
+        family.check_attention_backend(config.attention_backend)
+        implementation = getattr(family, family.role_for(cls.role, config.task))
+        if implementation is None or (
+            cls.role != "backbone" and cls.role != config.task
+        ):
+            raise ValueError(
+                f"{config.model_type!r} has no {cls.role} model for {config.task!r}"
+            )
+        return implementation(config)
+
+    @classmethod
+    def from_native_checkpoint(
+        cls, name, path=None, *, device="cpu", weights=None, **options
+    ):
+        """Import an upstream checkpoint using its registered task-specific loader."""
+        family = native_family(name)
+        role = family.role_for(cls.role, options.get("task")) if family else cls.role
+        implementation = getattr(family, role, None)
+        loader = getattr(implementation, "from_native_checkpoint", None)
+        if loader is None:
+            raise ValueError(
+                f"No upstream checkpoint loader for {name!r} with {cls.__name__}"
+            )
+        if family._backbone is None and not hasattr(implementation, "task"):
+            # A single network can serve both roles using config.task.
+            if options.get("task", role) != role:
+                raise ValueError(f"{cls.__name__} requires task={role!r}")
+            options["task"] = role
+        if "attention_backend" in options:
+            family.check_attention_backend(options["attention_backend"])
+        if weights is not None and path is not None:
+            raise ValueError("Pass only one of weights and path")
+        resolver = (
+            {
+                k: options.pop(k)
+                for k in family.inference.weight_resolver_options
+                if k in options
+            }
+            if family.inference is not None
+            else {}
+        )
+        if weights is not None or path is None:
+            if family.inference is None or role == "backbone":
+                raise ValueError(
+                    "Resolving published weights requires a registered task-head preset"
+                )
+            path = family.inference.resolve_weights(role, weights, **resolver)
+        options = family.bind_config(name, options)
+        device = resolve_device(device)
+        device_loader = getattr(implementation, "from_native_checkpoint_on_device", None)
+        if device_loader is not None:
+            return device_loader(path, device=device, **options).eval()
+        return loader(path, **options).to(device).eval()
+
+    @classmethod
+    def load_fitted(cls, path, *, trusted=False):
+        """Load an explicitly trusted private table snapshot, including its cache."""
+        from .persistence import load_fitted
+
+        model = load_fitted(path, trusted=trusted)
+        if cls.role not in ("backbone", model.task):
+            raise ValueError(f"Fitted estimator is for {model.task}")
+        return model
+
+    @classmethod
+    def from_pretrained(
+        cls,
+        directory,
+        *,
+        revision=None,
+        cache_dir=None,
+        local_files_only=False,
+        token=None,
+        device="cpu",
+        attention_backend=None,
+        fp8_min_context=None,
+        fp8_query_scaling=None,
+        layernorm_backend=None,
+        rotary_backend=None,
+        rmsnorm_backend=None,
+        swiglu_backend=None,
+        query_chunk_size=None,
+        kv_cache_dtype=None,
+        cache_traversal=None,
+        query_batch_size=None,
+    ):
+        directory = resolve_pretrained(
+            directory,
+            revision=revision,
+            cache_dir=cache_dir,
+            local_files_only=local_files_only,
+            token=token,
+        )
+        overrides = {
+            k: v
+            for k, v in (
+                ("attention_backend", attention_backend),
+                ("fp8_min_context", fp8_min_context),
+                ("fp8_query_scaling", fp8_query_scaling),
+                ("layernorm_backend", layernorm_backend),
+                ("rotary_backend", rotary_backend),
+                ("rmsnorm_backend", rmsnorm_backend),
+                ("swiglu_backend", swiglu_backend),
+                ("query_chunk_size", query_chunk_size),
+                ("kv_cache_dtype", kv_cache_dtype),
+                ("cache_traversal", cache_traversal),
+                ("query_batch_size", query_batch_size),
+            )
+            if v is not None
+        }
+        if (directory / "head/model.safetensors").is_file() or (
+            directory / MANIFEST_NAME
+        ).is_file():
+            config = AutoConfig.from_pretrained(directory)
+            if not isinstance(config, EstimatorConfig):
+                raise ValueError("Expected an estimator configuration alongside the head")
+            options = {**config.options, **overrides, "device": device}
+            return cls.from_name(config.name, task=config.task, **options)
+        # Read configuration and tensors from the same atomic snapshot.
+        with safe_open(
+            Path(directory) / "model.safetensors", framework="pt"
+        ) as snapshot:
+            config = AutoConfig._from_snapshot(snapshot)
+            if overrides:
+                config = replace(config, **overrides)
+            model = cls.from_config(config)
+            names = snapshot.keys()
+            model.load_state_dict(
+                {k: snapshot.get_tensor(k) for k in names}, strict=True, assign=True
+            )
+        return model.to(resolve_device(device)).eval()
+
+
+class AutoModelForTabularClassification(AutoModel):
+    role = "classification"
+
+
+class AutoModelForTabularRegression(AutoModel):
+    role = "regression"
+
+
+def task_head_factory(task):
+    """Auto factory used by both single-table and benchmark checkpoint loaders."""
+    if task == "classification":
+        return AutoModelForTabularClassification
+    if task == "regression":
+        return AutoModelForTabularRegression
+    raise ValueError(f"Unknown prediction task {task!r}")

@@ -1,0 +1,215 @@
+# Inference performance
+
+Start with the defaults and trace one prediction. The trace shows what actually ran for your table and device.
+
+| Question | Where to look |
+|---|---|
+| What stays in memory? | [Cache contents and placement](#cache-contents-and-placement) |
+| How can I reduce peak GPU memory during fit? | [Fit workspaces](#fit-workspaces) |
+| How many members and rows run together? | [Batching](#batching) and [transfers](#planned-versus-actual-transfers) |
+| Did a layer use FP8 or SDPA? | [Attention and KV storage](#attention-compute-and-kv-storage) |
+| Which operators used Triton? | [Operator backends](#operator-backends) |
+| Did warmup cover this input shape? | [Compilation](#compilation-and-warmup) |
+
+## Inspect a request
+
+```python
+import tabkit as tk
+from sklearn.datasets import load_diabetes
+
+X, y = load_diabetes(return_X_y=True, as_frame=True)
+reg = tk.AutoModel.from_name("Kumo-Small", task="regression")
+reg.fit(X.iloc[:-10], y.iloc[:-10])
+with tk.record_inference() as trace:
+    predictions = reg.predict(X.iloc[-10:])
+print(reg.inference_info())
+cache = reg.cache_info()
+print(cache.bytes_by_device, cache.transfer_groups, cache.transfer_bytes)
+print(trace.metrics())
+print(trace.table_conversions)
+```
+
+Before fitting, `tk.model_info(name)["native"]["inference_profile"]` describes the defaults. After fitting, `inference_info()` and `trace.batches` report the choices made for this table.
+
+| Field | What to check |
+|---|---|
+| `model_name`, `task` | Canonical variant and task |
+| `input_rows`, `input_features` | Shape entering shared inference |
+| `context_selection`, `context_input`, `context_rows`, `context_features` | Support selection, input type and shape after shared processing |
+| `num_estimators`, `effective_members` | Requested members and fitted views. Additional rounds can create more views. |
+| `member_features` | Width per view after family expansion, truncation or padding. May be `None` before the layout is known. |
+| `query_stages` | [Reusable input stages](processing.md#reuse-fitted-inputs) available for this fit |
+| `independent_queries` | Whether the shared runtime can split a request into independent batches |
+
+`model.context_indices_` gives selected row positions. `trace.table_conversions` counts explicit `TableTensor` conversions to pandas, NumPy, another device or a numerical dtype at the table boundary. Internal operator copies are outside these counts. Member transfers are tracked separately.
+
+## Cache contents and placement
+
+Choose where to compute (`device`), where to keep state (`cache_device`) and what to store (`cache_mode`). See the [cache example](../examples/cached_inference.py).
+
+- **Everyday inference** defaults to `cache_device="device"`. On CUDA this keeps the fitted cache on the GPU for repeated predictions. On CPU the cache stays in ordinary RAM.
+- **Benchmarks** default to `cache_device="cpu_members"` for models with movable member caches. Prediction includes transfers from the host to the GPU. Choose this option for everyday inference too if the full cache is too large for GPU memory.
+
+For CUDA, `cpu_members` pins host tensors at fit or reload when memory allows. TabKit
+budgets a quarter of the smaller of available system RAM and cgroup headroom.
+It counts the process's PyTorch pinned pool (including idle blocks) and reserves
+up to twice the incoming payload for allocator rounding.
+
+On supported CUDA builds, the first admitted allocation configures the
+process-wide PyTorch pinned allocator unless you already set either option.
+PyTorch 2.13 uses `pinned_max_cached_size_mb:1` to allocate blocks larger
+than 1 MiB at their requested size and release them after use. This avoids
+reusing an undersized block on that version. PyTorch 2.14+ uses
+`pinned_max_round_threshold_mb:1` so large blocks can still be reused.
+Both policies keep the fitted cache pinned for its lifetime.
+
+If the budget or host allocator rejects a group, TabKit keeps it in ordinary
+CPU memory. Transfers can take longer, but the cache contents and predictions
+are unchanged. Errors during copying or synchronization still propagate.
+
+When the first member group is known, TabKit starts its transfer inside the prediction request so it can overlap query preprocessing. Later groups use the same two staging slots. A model that chooses cache slices from the query starts copying after that choice.
+
+For models that support both formats, `cache_mode="auto"` chooses the smaller one. At equal precision, count the elements per support row in each layer.
+
+| Mode | Elements stored | Work during prediction |
+|---|---|---|
+| `kv` | 2 × required KV heads × head width | Read projected keys and values |
+| `repr` | Input width | Reconstruct K/V from each layer's saved input |
+
+A tie favors `kv`. Explicit KV quantization retains projected values. Both formats keep shared state such as column caches and processor statistics. Some models instead store a retrieval index or support set. Inpriora can fall back to `row_representation` when one member still exceeds memory. It retains the input to the ICL stack and reruns support rows through that stack during prediction. Inspect `model.cache_info().kind`.
+
+### Fit workspaces
+
+On wide or tall tables, the per-cell embeddings can take more GPU memory than the final cache. Set `offload="cpu"` to keep these temporary activations in host memory and process rows or columns in chunks on the model device.
+
+```python
+import tabkit as tk
+
+print(tk.list_models(requires="fit_offload"))
+model = tk.AutoModel.from_name(
+    "Kumo-Small", task="regression", device="cuda",
+    offload="cpu", cache_device="device",
+)
+model.fit(X, y)
+print(model.inference_info()["largest_fit_buffer_bytes"])
+```
+
+Kumo, Seldon, TabFM, TabICL, TabICLv2 and Lattice support this option during cached fits. To enable it for a single table, use `model.fit(X, y, offload="cpu")`. Uncached validation folds keep their usual execution. The default `offload=None` leaves each family's workspace policy unchanged. `cache_mode` and `cache_device` still control what prediction reuses and where it lives.
+
+The reported size covers the largest single host workspace. Allow extra RAM for the input, staging buffers and any CPU cache. Transfers can slow fitting, and changes in batch shape can affect mixed-precision rounding. Leave the default in place when GPU memory is sufficient.
+
+### Batching
+
+| Control | Capability to check | Effect |
+|---|---|---|
+| `member_batch_size` | `native["member_batching"]` | Limit parallel ensemble members |
+| `query_batch_size` | `native["independent_queries"]` | Limit query rows when independent batching is safe |
+| `memory_budget_bytes` | `model.inference_info()` | Bound the planner's estimate. Actual peak memory depends on tensors and kernels. |
+
+Check `independent_queries` before splitting a request. EXAONE-Tabular, Nori, OrionMSP, SAP-RPT-OSS, TabAbax, TabH2O, TabSwift and Xiaomi-TabLDM manage their own batches. Xiaomi-TabLDM detects missing columns across a batch and some EXAONE transforms depend on its length. Custom steps must also preserve row independence.
+
+### Planned versus actual transfers
+
+| Source | Meaning |
+|---|---|
+| `cache.transfer_groups`, `transfer_bytes` | One planned pass through a grouped CPU cache. Can be `None` for query-dependent layouts. `staging_buffer_bytes` includes alignment and prefetch. |
+| `trace.metrics()` | Actual transfers through the shared runtime (`member_h2d_groups`, `member_h2d_bytes`). `member_cache_reads` includes CPU reads. `member_staging_reuses` counts GPU staging hits. |
+| `trace.batches` | Outer batches, thread counts and `internal_query_batch_size`. A resident group can serve several chunks in one read. |
+| [TabArena](../benchmarks/tabarena/README.md#batching-and-timing) | `test_member_h2d_bytes` counts transfers during timed test prediction only. |
+
+## Attention compute and KV storage
+
+`attention_backend` selects the computation. `kv_cache_dtype` selects how to store keys and values. Omit both for family defaults. Target the `icl` group to change only the layers that attend to support rows.
+
+The CUDA example uses the [Wine split](inference.md) and the Seldon extra. Its short context illustrates how to detect a fallback. Use a large support set to measure FP8 speed.
+
+```python
+import tabkit as tk
+
+name = "Seldon-Mini"
+info = tk.model_info(name)["native"]
+print(info["attention_backends_by_group"], info["fp8_attention_groups"])
+print(info["kv_cache_groups"], info["kv_cache_dtypes"], info["kv_cache_requires"])
+print(tk.attention_backend_info("fp8"))
+
+clf = tk.AutoModel.from_name(
+    name, task="classification", device="cuda",
+    attention_backend={"icl": "fp8"}, kv_cache_dtype="auto",
+)
+print(clf.check_attention(context_rows=len(X_train)))
+with tk.record_inference() as trace:
+    clf.fit(X_train, y_train)
+    probabilities = clf.predict_proba(X_val)
+print(trace.attention.decisions("predict"))
+print(trace.attention.summary("predict"))
+```
+
+To isolate these effects, fix `cache_mode="kv"` where supported.
+
+| Experiment | `attention_backend` | `kv_cache_dtype` |
+|---|---|---|
+| SDPA baseline | `sdpa` | `native` |
+| Compress the cache only | `sdpa` | `fp8_per_head_centered` |
+| Change compute only | `fp8` | `native` |
+| FP8 compute with a packed cache | `fp8` | `auto` |
+
+- **Format.** Explicit `auto` follows `preferred_kv_format`. FP8 selects `fp8_per_head_centered` and can also read `fp8_per_head` directly. SDPA selects `native`. Falling back to SDPA decodes already packed K/V. TabPFN's `adaptive` follows its own storage policy. Explicit `repr` cannot store quantized K/V.
+- **Eligibility.** The default `fp8_min_context` requires at least 8,193 actual key positions at the attention site. FP8 also requires supported CUDA hardware, Triton, a supported head width, disabled gradients, no mask and zero dropout. Check `tk.attention_backend_info("fp8")`. Ineligible calls fall back to SDPA.
+- **Query scaling.** `fp8_query_scaling="support"` calibrates each query head on the support set and stores scales for reuse. `dynamic` uses the current batch. `support_or_dynamic` uses the batch only if calibration is missing. Dynamic scaling can make predictions batch-dependent.
+
+### Verify what ran
+
+| When | Call | What it shows |
+|---|---|---|
+| Before fit | `clf.check_attention(context_rows=4096, head_dim=64)` | Known FP8 constraints for the device and provided dimensions. A `runtime_check` status leaves the decision to the actual inputs. |
+| After prediction | `trace.attention.decisions("predict")` | Requested and effective backend, call count and fallback reasons at each attention site |
+| After prediction | `trace.attention.summary("predict")` | Logical calls, estimated FP8 coverage and cache reads for the prediction phase |
+
+Use the number of **keys at the attention site** for `context_rows`. It can differ from the input row count. Omit unknown dimensions. Pass `strict=True` to `check_attention` to reject known incompatibilities or to `tk.record_inference` to raise on registered backend fallback during execution. TabKit dispatches these backends outside compiled kernels, so the runtime check also works with `model.compile()`.
+
+- `fp8_coverage` weights requested FP8 calls by estimated QK and PV work. It can be `None` if no call requested FP8 or compilation obscured the trace.
+- `kv_packed_reads`, `kv_dequantized_reads`, `kv_folded_scale_reads` and `kv_requantizations` show how the cache was read.
+- LightPFN-2 only replaces softmax attention. Causilo masks and TabDPT retrieval can limit reuse. TabFM needs `context_options={"recipe": "common"}` for KV quantization.
+
+## Operator backends
+
+Optional fused operators default to **`torch` for ordinary inference** and **`auto` for benchmarks**. These settings are independent of attention and KV storage. Compare `tk.resolve_inference_profile(name)` with `tk.resolve_inference_profile(name, benchmark=True)`.
+
+The following example uses [the Wine split](inference.md) and the TabICLv2 extra.
+
+```python
+model = tk.AutoModel.from_name(
+    "TabICLv2", task="classification", device="auto",
+    layernorm_backend="auto", rotary_backend="auto",
+)
+with tk.record_inference() as trace:
+    model.fit(X_train, y_train)
+    proba = model.predict_proba(X_val)
+print(trace.operator_backends)
+```
+
+Inspect `rmsnorm_backends`, `layernorm_backends`, `rotary_backends`, `swiglu_backends` and `fused_backends` under `tk.model_info(name)["native"]`. Empty tuples mean the option is unavailable.
+
+- `torch` uses PyTorch, which may itself dispatch Triton kernels. `auto` tries the library's Triton path when device, precision and shape permit it. First use may compile. Explicit `triton` on a shared operator raises if unsupported.
+- TabICL and TabPFN-3.5 expose LayerNorm and RoPE. LightPFN and TabSil-1.5 also expose RMSNorm. Kumo and Seldon tie fused RoPE to RMSNorm. Inpriora exposes RMSNorm, SwiGLU and LayerNorm in its regression label embedding.
+- Both Lattice sizes, Causilo-1.5 and LightPFN-2 use `fused_backend="torch"` or `"auto"` for family-specific fused operators. LightPFN-2 may stay entirely on PyTorch for small tables.
+
+Traces cover calls through the shared dispatcher. One operator can use different backends across layers. An empty set means no observed call. Family-specific composite kernels can bypass this dispatcher. Pin the backend for numerical comparisons.
+
+## Compilation and warmup
+
+Compilation is off by default. Pass `compile_config=tk.CompileConfig(...)` or continue with the fitted estimator above. TabKit compiles registered tensor operations such as attention, feed-forward layers and KV decoding. Preprocessing, scheduling and transfers stay outside the compiled regions.
+
+```python
+model.compile(dynamic="rows", fail_on_recompile=True)
+model.warmup(X_train.head(8))
+with tk.record_inference() as trace:
+    proba = model.predict_proba(X_val.head(8))
+print(model.inference_info()["compilation"])  # Whole request
+print(trace.batches[-1]["compilation"])       # Last outer batch
+model.disable_compile()                      # Keep the fitted context
+```
+
+`dynamic=True` allows PyTorch to generalize shapes, `False` uses static shapes and `"rows"` marks sequence and cache lengths dynamic while leaving other axes to PyTorch. Inductor is the default. Try `backend="eager"` to debug.
+
+Warm up with training rows or separate examples. Single-row tail batches, different dtypes, masks or execution branches can still need new graphs. `fail_on_recompile` raises on recompilation after warmup, while first compilation remains possible. `calls` counts invocations per region. Compare both prediction changes and elapsed time after compiling.

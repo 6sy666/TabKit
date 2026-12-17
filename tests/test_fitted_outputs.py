@@ -1,0 +1,125 @@
+"""Distribution semantics and representations from the actual fitted query path."""
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy.special import ndtri
+
+import tabkit as tk
+from tabkit.task import concatenate_predictions
+
+
+def test_bucket_masses_survive_batching_and_tail_integration():
+    def predict(center):
+        edges = np.array([-2, -1, 1, 2]) + center
+        law = tk.PredictiveDistribution.from_buckets(edges, [[1, 2, 1]])
+        return tk.RegressionPrediction(law.mean(), law.quantile([0.5]), (0.5,), law)
+
+    result = concatenate_predictions([predict(0), predict(10)])
+    assert result.distribution_kind == "buckets"
+    midpoint = np.array([0.0, 10.0])
+    np.testing.assert_allclose(result.mean, midpoint)
+    np.testing.assert_allclose(result.log_prob(midpoint), np.log(0.25))
+    levels = [1e-4, 0.25, 0.6, 0.75, 0.9999]
+    np.testing.assert_allclose(result.cdf(result.quantile(levels)), [levels, levels])
+    sigma = 1 / ndtri(0.75)
+    tail = sigma * np.sqrt(2 / np.pi)
+    np.testing.assert_allclose(result.variance(), (1 + 2 * tail + sigma**2) / 2 + 1 / 6)
+    np.testing.assert_allclose(
+        result.expected_improvement(midpoint), 0.25 * (1 + tail) + 0.125
+    )
+    np.testing.assert_allclose(
+        result.expected_improvement(3) - result.expected_improvement(3, maximize=False),
+        midpoint - 3,
+    )
+    draws = result.sample(50000, random_state=7)
+    assert draws.shape == (50000, 2)
+    np.testing.assert_allclose(draws.mean(0), midpoint, atol=0.03)
+    np.testing.assert_allclose(draws.var(0), result.variance(), rtol=0.025)
+
+
+def test_quantile_interpolation_crossings_and_point_masses():
+    law = tk.PredictiveDistribution.from_quantiles(
+        [0.75, 0.25, 0.5], [[2, 0, 1], [5, 5, 5], [1, 2, 0]]
+    )
+    np.testing.assert_allclose(law.mean(), [1, 5, 1])
+    np.testing.assert_allclose(law.variance(), [8 / 3, 0, 8 / 3])
+    np.testing.assert_allclose(law.quantile(0.375), [0.5, 5, 0.5])
+    np.testing.assert_allclose(law.cdf([0.5, 5, 1]), [0.375, 1, 0.5])
+    np.testing.assert_allclose(law.log_prob([1, 5, 3]), [-np.log(4), 0, -np.log(4) - 1])
+    np.testing.assert_allclose(law.expected_improvement(1), [0.625, 4, 0.625])
+    assert np.isneginf(law.log_prob(0)[1])
+    assert not law.sample(10, random_state=12)[:, 1].std()
+    np.testing.assert_array_equal(
+        law.sample(3, random_state=12), law.sample(3, random_state=12)
+    )
+    with pytest.raises(ValueError, match="distinct"):
+        tk.PredictiveDistribution.from_quantiles([0.3, 0.3], [[2, 3]])
+    with pytest.raises(ValueError, match="column"):
+        tk.PredictiveDistribution.from_quantiles([0.3, 0.5], [[2]])
+    with pytest.raises(ValueError, match="positive"):
+        tk.PredictiveDistribution.from_buckets([0, 1, 2], [[0, 0]])
+
+
+def test_regression_levels_preserve_reported_values_and_interpolate_only_new_levels():
+    values = np.array([[4, 0, 1]], dtype=np.float32)
+    prediction = tk.RegressionPrediction(np.array([2.0]), values, (0.75, 0.25, 0.5))
+    reported = prediction.interval(0.25, 0.75)
+    np.testing.assert_array_equal(reported, [[0, 4]])
+    assert reported.dtype == values.dtype
+    np.testing.assert_allclose(prediction.quantile([0.75, 0.375, 0.5, 0.75]), [[4, 0.5, 1, 4]])
+
+
+@pytest.mark.parametrize("task", ["classification", "regression"])
+def test_fitted_rows_reuse_context_and_preserve_member_and_query_order(
+    tiny_weights, task, tmp_path
+):
+    x = pd.DataFrame(
+        np.random.default_rng(5).normal(size=(23, 4)), columns=list("abcd")
+    )
+    y = np.arange(18) % 3 if task == "classification" else x.a[:18].to_numpy()
+    q = x.iloc[18:]
+    model = tk.AutoModel.from_name(
+        "Kumo-Small",
+        task=task,
+        device="cpu",
+        weights=tiny_weights,
+        num_estimators=3,
+        member_batch_size=2,
+        query_batch_size=2,
+        n_jobs=1,
+    ).fit(x.iloc[:18], y)
+    backend = model.backend_
+    context = backend.context
+    assert context is not None
+    rows = model.get_embeddings(q[list("dcba")], return_members=True)
+    assert rows.shape == (3, 5, 64) and rows.dtype == np.float32
+    np.testing.assert_allclose(model.get_embeddings(q), rows.mean(0))
+    # Compare with an ordinary forward on individual rows. Capture the inputs to
+    # the readout before aggregation, independent of the fitted-row collector.
+    observed = []
+
+    def readout(module, args, output):
+        observed.append(args[0].detach().cpu().numpy().reshape(-1, 64).copy())
+
+    with backend.head.network.head.register_forward_hook(readout):
+        for index in range(len(q)):
+            model.predict(q.iloc[[index]])
+    np.testing.assert_allclose(
+        np.concatenate(observed).reshape(5, 3, 64).transpose(1, 0, 2),
+        rows,
+        atol=1e-5,
+        rtol=1e-5,
+    )
+    hidden = model.get_embeddings(q, layer=-1)
+    assert hidden.shape == (5, 64)
+    with pytest.raises(IndexError, match="layer"):
+        model.get_embeddings(q, layer=1)
+    with pytest.raises(ValueError, match="query row"):
+        model.get_embeddings(q.iloc[:0])
+    assert backend.context is context
+    assert not any(m._forward_hooks for m in backend.head.modules())
+    model.save_fitted(tmp_path / "table.pt")
+    restored = tk.AutoModel.load_fitted(tmp_path / "table.pt", trusted=True)
+    np.testing.assert_allclose(restored.get_embeddings(q, layer=0), hidden)
+    np.testing.assert_allclose(restored.get_embeddings(q, return_members=True), rows)

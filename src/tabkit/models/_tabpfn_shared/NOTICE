@@ -1,0 +1,10 @@
+TabPFN
+Copyright (c) 2026 Prior Labs GmbH
+
+TabKit adapts network primitives, release preprocessing and regression grid operations shared by TabPFN-3 and TabPFN-3.5 from PriorLabs/TabPFN at e1a3550654df04bf8428fd1a2c4e8ebe2d805796.
+
+The v2, v2.5 and v2.6 network implementations, release recipe defaults and fixed column embeddings are adapted from the same upstream revision.
+
+Feature safepower follows 977c5c6b. Block-wise member input, frame expansion and fingerprint staging follow the TabPFN 10.3.0 release (9ecf22a1).
+
+The SquashingScaler preprocessing code is adapted from skrub by the dirty_cat and skrub developers under the BSD 3-Clause license (LICENSE-skrub.txt).

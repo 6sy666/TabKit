@@ -1,0 +1,387 @@
+{
+  "execution": {
+    "warmup_hyperparameters": {
+      "num_estimators": 1
+    },
+    "torch_threads": "allocated",
+    "validation_context": "raw",
+    "refit_context": "cache",
+    "member_batch_size": "auto",
+    "query_batch_size": "auto"
+  },
+  "models": {
+    "TabSil-1.5": {
+      "num_estimators": 8,
+      "random_state": 0,
+      "validation_context": "support",
+      "column_types": "category",
+      "cuda_autocast_dtype": "bfloat16",
+      "cache_traversal": "member_first"
+    },
+    "TabDPT": {
+      "num_estimators": 8,
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official",
+        "clip_sigma": 4.0,
+        "temperature": 0.8,
+        "context_size": 2048,
+        "use_flash": true
+      },
+      "member_batch_size": null
+    },
+    "TabDPT-Turbo": {
+      "num_estimators": 8,
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official",
+        "clip_sigma": 8.0,
+        "temperature": 1.0,
+        "context_size": null,
+        "context_reduction": "subsample",
+        "use_flash": true
+      },
+      "member_batch_size": null
+    },
+    "TabDPT-1.3": {
+      "num_estimators": 8,
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official",
+        "clip_sigma": 8.0,
+        "temperature": 1.0,
+        "context_size": null,
+        "context_reduction": "subsample",
+        "use_flash": true
+      },
+      "member_batch_size": null
+    },
+    "TabAbax": {
+      "num_estimators": 8,
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official"
+      },
+      "member_batch_size": null,
+      "query_batch_size": null
+    },
+    "TabH2O": {
+      "cache_mode": "auto",
+      "num_estimators": 8,
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official"
+      },
+      "member_batch_size": null,
+      "query_batch_size": null
+    },
+    "LightPFN-2": {
+      "num_estimators": 8,
+      "validation_context": "support",
+      "context_options": {"recipe": "official", "cache_context": false},
+      "refit_context_options": {"recipe": "official", "cache_context": true},
+      "member_batch_size": null
+    },
+    "LightPFN": {
+      "num_estimators": {
+        "classification": 4,
+        "regression": 2
+      },
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official",
+        "cache_context": false
+      },
+      "refit_context_options": {
+        "recipe": "official",
+        "cache_context": true
+      },
+      "member_batch_size": null
+    },
+    "FTFM": {
+      "cuda_autocast": false,
+      "num_estimators": 8,
+      "context_options": {
+        "recipe": "official"
+      },
+      "member_batch_size": null
+    },
+    "Nori": {
+      "num_estimators": 8,
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official"
+      },
+      "member_batch_size": null,
+      "query_batch_size": null,
+      "warmup_hyperparameters": {}
+    },
+    "Nori-30M": {
+      "num_estimators": 8,
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official"
+      },
+      "member_batch_size": null,
+      "query_batch_size": null,
+      "warmup_hyperparameters": {}
+    },
+    "SAP-RPT-OSS": {
+      "num_estimators": 8,
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official",
+        "query_chunk_size": 4000
+      },
+      "member_batch_size": null,
+      "query_batch_size": null
+    },
+    "TabFM": {
+      "cuda_autocast_dtype": "bfloat16",
+      "alternate_forward": {"context_options": {"recipe": "common"}, "forward_numerics": "sdm"},
+      "cache_mode": "auto",
+      "num_estimators": 32,
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official"
+      },
+      "forward_numerics": "google",
+      "member_batch_size": 1
+    },
+    "Xiaomi-TabLDM": {
+      "num_estimators": {
+        "classification": 8,
+        "regression": 32
+      },
+      "validation_context": "support",
+      "member_batch_size": {
+        "classification": 4,
+        "regression": 8
+      },
+      "query_batch_size": null,
+      "cache_mode": "auto"
+    },
+    "EXAONE-Tabular": {
+      "custom_processing": {"context_options": {"recipe": "common"}},
+      "num_estimators": 8,
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official"
+      },
+      "member_batch_size": null,
+      "query_batch_size": null
+    },
+    "OrionMSP": {
+      "num_estimators": 64,
+      "validation_context": "support",
+      "member_batch_size": 4,
+      "query_batch_size": null
+    },
+    "TabSwift": {
+      "cache_mode": "auto",
+      "num_estimators": 16,
+      "validation_context": "support",
+      "member_batch_size": 16,
+      "query_batch_size": null,
+      "preprocessing": {
+        "backend": "sklearn",
+        "transforms": [
+          "identity",
+          "power"
+        ]
+      },
+      "postprocessing": {
+        "average_logits": true,
+        "temperature": 0.9,
+        "trim_fraction": 0.0
+      }
+    },
+    "LimiX-2-1016": {
+      "custom_processing": {"context_options": {"recipe": "common"}},
+      "num_estimators": 32,
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official"
+      },
+      "member_batch_size": 1
+    },
+    "Kumo-Tabular-Small": {
+      "cache_traversal": "member_first",
+      "num_estimators": 8,
+      "cache_mode": "auto"
+    },
+    "Kumo-Tabular-Medium": {
+      "cache_traversal": "member_first",
+      "num_estimators": 8,
+      "cache_mode": "auto"
+    },
+    "Kumo-Tabular": {
+      "cache_traversal": "member_first",
+      "num_estimators": 16,
+      "cache_mode": "auto"
+    },
+    "Inpriora": {
+      "cache_mode": "auto",
+      "cache_traversal": "member_first",
+      "num_estimators": 8,
+      "validation_context": "support"
+    },
+    "Seldon-Mini": {
+      "refit_member_batch_size": null,
+      "num_estimators": 4,
+      "cache_mode": "auto",
+      "refit_context_options": {
+        "max_cache_gb": null
+      }
+    },
+    "Seldon": {
+      "refit_member_batch_size": null,
+      "num_estimators": {
+        "classification": 8,
+        "regression": 4
+      },
+      "cache_mode": "auto",
+      "refit_context_options": {
+        "max_cache_gb": null
+      }
+    },
+    "TabPFNv2": {
+      "custom_processing": {"context_options": {"recipe": "common"}},
+      "num_estimators": "auto",
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official"
+      },
+      "column_types": "category_codes",
+      "member_batch_size": null
+    },
+    "RealTabPFN-2.5": {
+      "custom_processing": {"context_options": {"recipe": "common"}},
+      "num_estimators": "auto",
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official"
+      },
+      "column_types": "category_codes",
+      "member_batch_size": null
+    },
+    "TabPFN-2.6": {
+      "custom_processing": {"context_options": {"recipe": "common"}},
+      "random_state": 0,
+      "num_estimators": "auto",
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official"
+      },
+      "column_types": "category_codes",
+      "member_batch_size": null
+    },
+    "TabPFN-3": {
+      "custom_processing": {"context_options": {"recipe": "common"}},
+      "num_estimators": "auto",
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official"
+      },
+      "member_batch_size": 1
+    },
+    "TabPFN-3.5": {
+      "refit_member_batch_size": 1,
+      "num_estimators": "checkpoint",
+      "validation_context": "support",
+      "cache_mode": "auto"
+    },
+    "TabPFN-3.5-Fast": {
+      "refit_member_batch_size": 1,
+      "num_estimators": "checkpoint",
+      "validation_context": "support",
+      "cache_mode": "auto"
+    },
+    "Lattice": {
+      "cache_mode": "auto",
+      "custom_processing": {"context_options": {"recipe": "common"}},
+      "column_types": "category",
+      "warmup_hyperparameters": {
+        "num_estimators": 1,
+        "cache_context": false
+      },
+      "num_estimators": 8,
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official",
+        "batch_size": "auto"
+      }
+    },
+    "Lattice-tiny": {
+      "cache_mode": "auto",
+      "custom_processing": {"context_options": {"recipe": "common"}},
+      "column_types": "category",
+      "warmup_hyperparameters": {
+        "num_estimators": 1,
+        "cache_context": false
+      },
+      "num_estimators": 4,
+      "validation_context": "support",
+      "context_options": {
+        "recipe": "official",
+        "batch_size": "auto"
+      }
+    },
+    "TabICL": {
+      "forward_numerics": "tabicl",
+      "num_estimators": {
+        "classification": 32,
+        "min_rows": 700000,
+        "at_or_above": 1
+      },
+      "validation_context": "support",
+      "context_options": {
+        "use_temp_offload": true,
+        "inference_config": {
+          "COL_CONFIG": {
+            "cpu_safety_factor": 0.75
+          }
+        }
+      },
+      "member_batch_size": null,
+      "cache_mode": "auto"
+    },
+    "TabICLv2": {
+      "forward_numerics": "tabicl",
+      "num_estimators": {
+        "classification": 8,
+        "regression": 8,
+        "min_rows": 700000,
+        "at_or_above": 1
+      },
+      "context_options": {
+        "use_temp_offload": true,
+        "inference_config": {
+          "COL_CONFIG": {
+            "cpu_safety_factor": 0.75
+          }
+        }
+      },
+      "validation_context": "support",
+      "cache_mode": "auto"
+    },
+    "Causilo": {
+      "cache_mode": "auto",
+      "num_estimators": 8,
+      "random_state": 42,
+      "validation_context": "support"
+    },
+    "Causilo-1.5": {
+      "cache_mode": "auto",
+      "num_estimators": {
+        "classification": 4,
+        "regression": 8
+      },
+      "validation_context": "support",
+      "context_options": {
+        "max_context": 200000,
+        "nominal_category_labels": true
+      }
+    }
+  }
+}

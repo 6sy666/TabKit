@@ -1,0 +1,71 @@
+# Fine-tune on your own table
+
+`fit` prepares a table with fixed weights. Use `finetune` on a [PyTorch task head](pytorch.md) to update weights. Find compatible classifiers with `tk.list_models("classification", requires="trainable")`.
+
+For a complete run on a small dataset, install the [model extra](models.md) and run [the training example](../examples/finetune.py).
+
+```bash
+python -m examples.finetune --model Kumo-Small --task classification
+python -m examples.finetune --model TabICLv2 --task regression --output results/tuned-regressor
+```
+
+## Select a checkpoint
+
+This example splits Wine into training, validation and test sets. Select the checkpoint on validation data and use the test set once.
+
+```python
+from sklearn.datasets import load_wine
+from sklearn.model_selection import train_test_split
+import tabkit as tk
+
+X, y = load_wine(return_X_y=True, as_frame=True)
+X_dev, X_test, y_dev, y_test = train_test_split(X, y, stratify=y, random_state=42)
+X_train, X_val, y_train, y_val = train_test_split(X_dev, y_dev, stratify=y_dev, random_state=42)
+
+name = "Kumo-Small"
+factory = tk.AutoModelForTabularClassification
+head = factory.from_native_checkpoint(name, device="auto")
+history = head.finetune(
+    X_train, y_train, epochs=3, lr=1e-5, max_rows=512,
+    validation_data=(X_val, y_val), seed=42,
+)
+print(history.validation, history.best_epoch)
+result = head.predict(tk.TabularTask(X_train, y_train, X_test))
+print("Test accuracy", (result.labels == y_test.to_numpy()).mean())
+head.save_pretrained("results/tuned")
+```
+
+Validation uses accuracy for classification and original-scale RMSE for regression. Use `tk.AutoModelForTabularRegression` for the latter. `history.validation[0]` is the pretrained baseline. Ties favor the earlier checkpoint. Without validation, the final epoch wins.
+
+Weight updates invalidate old contexts. Reload the head with `factory.from_pretrained("results/tuned", device="auto")` and provide labeled support rows for prediction.
+
+To reuse the weights with the table estimator, pass the directory as `pretrained_dir`. The estimator applies its own processing and ensemble settings, which can change predictions.
+
+```python
+model = tk.AutoModel.from_name(name, task="classification", pretrained_dir="results/tuned", device="auto")
+prediction = model.fit(X_train, y_train).predict(X_test)
+```
+
+## What happens in a step
+
+1. Each epoch shuffles rows. Each member sees up to `max_rows` per step, about 20% as queries by default. Classification reserves one support row per class and regression reserves two support rows across the epoch's batches. Support and query rows are disjoint within a step. Only the loss sees query labels.
+2. Fit imputation, category mappings, numerical transforms and regression scaling on support rows. Defaults use one member, standardization, clipping and random feature and class permutations. Try `num_estimators=2, preprocessing={"transforms": ["identity", "robust"]}` to train on two views. Validation rebuilds a context with the head's inference settings.
+3. Compute cross-entropy for classification or the head's squared-error, quantile or bucket loss for regression. The class count must fit the native head.
+4. AdamW updates parameters with `requires_grad=True`, clipping the gradient norm to 1. Half-precision weights are promoted to FP32. Freeze selected parameters beforehand to train fewer layers. Lower `max_rows` if memory is tight.
+
+## Write a training loop
+
+```python
+import torch
+
+head.float().train()
+optimizer = torch.optim.AdamW(head.parameters(), lr=1e-5)
+for batch in tk.training_batches(X_train, y_train, task=head.task, seed=42):
+    optimizer.zero_grad(set_to_none=True)
+    loss = head.batch_loss(batch)
+    loss.backward()
+    optimizer.step()
+head.eval()
+```
+
+For explicit support and query splits, pass `tk.TabularTask` objects with `y_query` to `tk.TabularBatch.from_tasks`.

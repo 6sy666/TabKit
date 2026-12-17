@@ -1,0 +1,21 @@
+name: Bug report or proposal
+description: Report a reproducible problem or propose a change with a clear outcome.
+title: "[Issue] "
+body:
+  - type: markdown
+    attributes:
+      value: Include a small reproducible example. Please keep private data, tokens and restricted weights out of the report. Link a related model issue if relevant.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened or what are you trying to do?
+      description: Identify the model, task and API. For a bug, include the command, environment, error and smallest example that reproduces it.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What outcome would resolve this?
+      description: Describe the expected behavior, a comparison to run or steps that would verify a solution.
+    validations:
+      required: true

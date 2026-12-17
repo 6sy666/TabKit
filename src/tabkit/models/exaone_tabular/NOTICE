@@ -1,0 +1,5 @@
+The CAST network, execution planner and EXAONE ensemble recipe are adapted from
+LG AI Research's EXAONE-Tabular at 8638e07d09fad154249bd75ba4786181491f7025.
+https://github.com/LGAI-Research/EXAONE-Tabular
+Copyright (c) 2026 the LG AI Research. See LICENSE and THIRD_PARTY_NOTICES.md.
+The separately distributed pretrained weights carry the EXAONE AI Model License.

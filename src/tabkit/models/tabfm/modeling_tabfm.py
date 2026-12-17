@@ -1,0 +1,190 @@
+"""TabFM PyTorch backbone, task heads and Google checkpoint loading."""
+
+import torch
+from safetensors.torch import load_file
+from torch import nn
+
+from ...context import PreparedContext, icl_cache_mode
+from ...modeling_outputs import FeatureSite
+from ...modeling_utils import TabFoundationModel, categorical_mask_for
+from ...nn._backends import configure_operators
+from .checkpoint import remap_ckpt
+from .configuration_tabfm import TabFMConfig
+from .layers import (
+    Attention,
+    Block,
+    ICLBlock,
+    InterleavedRotary,
+    RowEmbedding,
+    TabFMNorm,
+)
+from .processing_tabfm import TabFMContext
+
+
+class TabFMNetwork(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.google_forward = config.forward_numerics == "google"
+        self.row_embedding = RowEmbedding(config)
+        self.icl_block = ICLBlock(config)
+
+    def query_embeddings(self, x, y, categorical, *, cache=None):
+        if self.google_forward:
+            from .official_forward import release_embeddings
+
+            return release_embeddings(self, x, y, categorical)[:, y.size(1) :]
+        rows = self.row_embedding(x, y, categorical, cache)
+        return self.icl_block(rows, y, cache)
+
+    def forward(self, x, y, categorical, *, cache=None):
+        if self.google_forward:
+            from .official_forward import release_embeddings
+
+            # The published head projects the full sequence before selecting query rows.
+            return self.icl_block.head(release_embeddings(self, x, y, categorical))[
+                :, y.size(1) :
+            ]
+        hidden = self.query_embeddings(x, y, categorical, cache=cache)
+        return self.icl_block.head(hidden)
+
+
+class TabFMBackbone(TabFoundationModel):
+    supports_input_grad = True
+    config_class = TabFMConfig
+    uses_categorical_mask = True
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.network = TabFMNetwork(config)
+        configure_operators(self.network, config)
+        if config.forward_numerics == "google":
+            for module in self.network.modules():
+                if isinstance(module, (Attention, Block, InterleavedRotary, TabFMNorm)):
+                    module.release_numerics = True
+            self.network.to(torch.bfloat16)
+
+    def forward(self, x, y, categorical=None):
+        """Encode the query rows of an already processed context/query table."""
+        return self.network.query_embeddings(x, y, categorical_mask_for(x, categorical))
+
+
+class _TabFMHead(TabFMBackbone):
+    tensor_query_requires = {"forward_numerics": "sdm"}
+    feature_embedding_site = FeatureSite("network.row_embedding", explicit=True)
+    icl_layer_path = "network.icl_block.layers"
+
+    row_embedding_site = ("network.icl_block.head", 0)
+    classification_output = "logits"
+    regression_output = "mean"
+    supports_member_cache = True
+
+    def forward(self, x, y, categorical=None):
+        return self.network(x, y, categorical_mask_for(x, categorical))
+
+    @classmethod
+    def from_native_checkpoint(cls, path, **options):
+        raw = load_file(str(path), device="cpu")
+        if ("icl_predictor.y_encoder.projection.weight" in raw) != (
+            cls.task == "classification"
+        ):
+            raise ValueError(
+                f"TabFM checkpoint does not match the requested {cls.task} task"
+            )
+        # Both published versions use this tensor: [readout tokens, cell width].
+        tokens, channels = raw["cls_tokens"].shape
+        options.setdefault("channels", channels)
+        options.setdefault("num_readout_tokens", tokens)
+        config = cls.config_class(task=cls.task, **options)
+        with torch.device("meta"):
+            model = cls(config)
+        if config.forward_numerics == "google":
+            # Match the released BF16 weights before folding the one-hot label projection.
+            raw = {key: value.to(torch.bfloat16) for key, value in raw.items()}
+        weights = remap_ckpt(raw, is_classifier=cls.task == "classification")
+        model.network.load_state_dict(weights, strict=True, assign=True)
+        return model.eval()
+
+    @torch.no_grad()
+    def prepare_support(self, x, y, *, categorical_columns=None, recipe=None):
+        from .._numerical_support import prepare_family_support
+        from .official import GoogleTabFMSupport
+        from .processing_tabfm import TabFMRawSupport
+
+        google = self.config.forward_numerics == "google"
+        if recipe not in (None, "official" if google else "common"):
+            raise ValueError("TabFM official needs Google forward numerics")
+        if google:
+            return prepare_family_support(
+                self, x, y, categorical_columns, GoogleTabFMSupport
+            )
+        return PreparedContext(
+            TabFMRawSupport(self, x, y, categorical_columns),
+            kind="support",
+            rows=len(x),
+            owner=self,
+        )
+
+    @torch.no_grad()
+    def prepare_context(
+        self,
+        x_context,
+        y_context,
+        *,
+        categorical_columns=None,
+        stream_from_cpu=False,
+        recipe=None,
+        cache_mode=None,
+    ):
+        if self.config.forward_numerics == "google":
+            from .official import GoogleTabFMSupport
+
+            fitted = self.prepare_support(
+                x_context,
+                y_context,
+                categorical_columns=categorical_columns,
+                recipe=recipe,
+            )
+            if isinstance(fitted._state, GoogleTabFMSupport):
+                mode = icl_cache_mode(
+                    cache_mode or "auto",
+                    self.config.num_icl_heads,
+                    kv_dtype=self.network.icl_block.kv_cache_dtype,
+                )
+                fitted._state.build_cache(stream_from_cpu, mode)
+                fitted.kind = mode
+            return fitted
+        if cache_mode == "repr":
+            raise ValueError(
+                "TabFM layer representations require Google forward numerics"
+            )
+        state = TabFMContext.create(
+            self,
+            x_context,
+            y_context,
+            categorical_columns,
+            stream_from_cpu=stream_from_cpu,
+        )
+        state.fit()
+        return PreparedContext(state, kind="kv", rows=len(x_context), owner=self)
+
+    @torch.no_grad()
+    def predict(self, task):
+        if self.config.forward_numerics == "google":
+            with self.prepare_support(
+                task.x_context,
+                task.y_context,
+                categorical_columns=task.categorical_columns,
+            ) as support:
+                return support.predict(task.x_query)
+        state = TabFMContext.create(
+            self, task.x_context, task.y_context, task.categorical_columns
+        )
+        return state.predict_once(task.x_query)
+
+
+class TabFMForClassification(_TabFMHead):
+    task = "classification"
+
+
+class TabFMForRegression(_TabFMHead):
+    task = "regression"

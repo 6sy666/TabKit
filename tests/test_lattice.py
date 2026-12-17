@@ -1,0 +1,383 @@
+"""Small tests for native Lattice inference and checkpoint interfaces."""
+
+import pickle
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+from tiny_models import small_icl_architecture
+
+from tabkit import (
+    AutoModelForTabularClassification,
+    AutoModelForTabularRegression,
+    TableTensor,
+)
+
+
+@pytest.mark.parametrize("classification", [False, True])
+def test_lattice_views_share_scaling_and_restore_support(classification):
+    from tabkit.models.lattice.official_recipe.lattice_preprocessing.ensemble import (
+        LatticeEnsembleGenerator,
+    )
+
+    x = np.random.default_rng(11).normal(size=(300, 6))
+    x[:, 0] = 1
+    x[::7, 1] = np.nan
+    route = np.arange(6) % 2 == 0
+    fitted = LatticeEnsembleGenerator(
+        n_estimators=8, classification=classification, categorical_mask=route,
+        category_route=route, device="cpu", tensor_output=True,
+    ).fit(x, np.arange(len(x)) % 3)
+    views = fitted.preprocessors_
+    for categorical in (True, False):
+        assert views["power", categorical].mean_ is views["rank", categorical].mean_
+    assert views["none", False].mean_ is not views["none", True].mean_
+    expected = fitted.numeric_support_.copy()
+    fitted.release_support()
+    fitted._restore_support()
+    for method, values in expected.items():
+        torch.testing.assert_close(fitted.numeric_support_[method], values, equal_nan=True)
+
+
+def test_release_scheduler_respects_shared_member_limit(monkeypatch):
+    from types import SimpleNamespace
+    from tabkit.models.lattice.official_recipe import adaptive_batching
+
+    estimator = SimpleNamespace(
+        device_=torch.device("cuda"), member_batch_limit=2, _resolve_amp_fa3=lambda: (True, False),
+        model_=SimpleNamespace(embed_dim=32, row_num_cls=2, icl_num_blocks=2, col_num_blocks=1,
+                               col_num_inds=4, col_feature_group=False, max_classes=10),
+        n_classes_=2,
+    )
+    monkeypatch.setattr(adaptive_batching, "available_bytes", lambda device: 2**40)
+    for phase in ("cache_build", "cached_predict", "uncached_predict"):
+        group, _ = adaptive_batching.choose_batch(estimator, 8, 100, 10, 8, phase)
+        assert group == 2
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA fastpath")
+@torch.no_grad()
+def test_uncached_fastpath_preserves_column_attention():
+    pytest.importorskip("einops")
+    pytest.importorskip("triton")
+    from tabkit.models.lattice.kernels import fastpath
+
+    torch.manual_seed(167)
+    model = AutoModelForTabularClassification.from_name(
+        "Lattice-tiny",
+        interface="native",
+        architecture=dict(col_num_blocks=1, row_num_blocks=1, col_num_inds=4, icl_num_blocks=2),
+    ).network.eval().cuda()
+    block = model.row_interactor.col_blocks[0]
+    original = block.forward
+    x = torch.randn(1, 3, 8, model.embed_dim, device="cuda")
+    with torch.autocast("cuda", dtype=torch.float16):
+        joint = block(x, train_size=5)
+        support = block(x)
+
+    if not fastpath.install(model, fuse_qk=True, allow_kv_cache=False):
+        pytest.skip("Lattice kernel self-checks declined this device")
+    assert block.forward != original
+    with torch.autocast("cuda", dtype=torch.float16):
+        torch.testing.assert_close(block(x, train_size=5), joint)
+        torch.testing.assert_close(block(x), support)
+    fastpath.uninstall(model)
+    assert block.forward == original
+
+
+@pytest.mark.parametrize("task", ["classification", "regression"])
+def test_common_mixed_table_cache_and_reload(task, tmp_path):
+    pytest.importorskip("einops")
+    torch.manual_seed(173)
+    factory = (
+        AutoModelForTabularClassification
+        if task == "classification"
+        else AutoModelForTabularRegression
+    )
+    head = factory.from_name(
+        "Lattice-tiny",
+        interface="native",
+        num_estimators=4,
+        estimator_batch_size=2,
+        architecture=small_icl_architecture(),
+        preprocessing={
+            "transforms": ["identity", "robust"],
+            "repeat_short_ensemble": True,
+        },
+        postprocessing={"trim_fraction": 0.2},
+    ).eval()
+    frame = pd.DataFrame(
+        {
+            "u": np.sin(np.arange(30)),
+            "constant": 4,
+            "category": pd.Categorical(np.resize(["z", "a", None], 30)),
+            "v": np.arange(30) % 7,
+        }
+    )
+    y = (
+        np.resize(["z", "b", "a"], 24)
+        if task == "classification"
+        else np.cos(np.arange(24))
+    )
+    support, query = frame.iloc[:24], frame.iloc[24:, ::-1]
+    with head.prepare_support(support, y) as ctx:
+        pred = ctx.predict(query)
+    head.save_pretrained(tmp_path)
+    head = factory.from_pretrained(tmp_path)
+    with head.prepare_context(support, y, cache_mode="kv") as kv:
+        assert kv.kind == "kv"
+        kv_bytes = kv.cache_bytes
+    with head.prepare_context(support, y, stream_from_cpu=True) as ctx:
+        assert ctx.kind == "repr" and 0 < ctx.cache_bytes < kv_bytes
+        assert {t.layer for t in ctx.cache_info().tensors if t.component == "row_representation"} == {0, 1}
+        assert any(t.component == "ecdf" for t in ctx.cache_info().tensors)
+        ctx.offload()
+        with pickle.loads(pickle.dumps(ctx)) as loaded:
+            other = loaded.predict(query)
+    if task == "classification":
+        np.testing.assert_array_equal(pred.classes, other.classes)
+        np.testing.assert_allclose(pred.probabilities, other.probabilities, atol=2e-5)
+    else:
+        np.testing.assert_allclose(pred.mean, other.mean, atol=2e-5)
+        np.testing.assert_allclose(pred.quantiles, other.quantiles, atol=2e-5)
+
+
+def test_official_many_classes_refit_uses_uncached_hierarchy():
+    pytest.importorskip("einops")
+    torch.manual_seed(179)
+    head = AutoModelForTabularClassification.from_name(
+        "Lattice-tiny",
+        interface="native",
+        num_estimators=1,
+        architecture=small_icl_architecture(max_classes=3),
+    ).eval()
+    x = pd.DataFrame({"v": np.sin(np.arange(41)), "category": np.arange(41) % 7})
+    y = np.arange(len(x)) % 5
+    with head.prepare_context(x, y, recipe="official", stream_from_cpu=True) as ctx:
+        assert ctx.kind == "support" and ctx.cache_bytes == 0
+        result = ctx.predict(x.iloc[:3])
+        np.testing.assert_array_equal(result.classes, np.arange(5))
+        np.testing.assert_allclose(result.probabilities.sum(axis=1), 1.0, atol=1e-6)
+
+
+@pytest.fixture
+def lattice_checkpoint(tmp_path):
+    pytest.importorskip("einops")
+    from tabkit.models.lattice.configuration_lattice import MODEL_IMPL
+
+    head = AutoModelForTabularClassification.from_name(
+        "Lattice-tiny",
+        interface="native",
+        # Keep the block counts and row tokens that identify the tiny checkpoint.
+        architecture=dict(embed_dim=32, col_num_inds=4, icl_num_blocks=2),
+    )
+    path = tmp_path / "cls.ckpt"
+    torch.save(
+        dict(
+            model_impl=MODEL_IMPL,
+            config=head.config.architecture,
+            state_dict=head.network.state_dict(),
+        ),
+        path,
+    )
+    return path
+
+
+def test_lattice_views_with_mixed_column_labels(lattice_checkpoint):
+    x = pd.DataFrame(np.random.default_rng(13).normal(size=(29, 5)))
+    x["0"] = pd.Categorical(np.arange(len(x)) % 3)
+    recipe = AutoModelForTabularClassification.from_name(
+        "Lattice-tiny", device="cpu", weights=lattice_checkpoint, num_estimators=2,
+    ).recipe.replace(lattice_views={"max_features": 3, "transforms": ["none", "rank"]})
+    model = recipe.build().fit(x.iloc[:24], np.arange(24) % 2)
+    views = model.backend_.context._state.estimator.ensemble_generator_
+    assert views.max_features_ == 3 and views.methods == ("none", "rank")
+    expected = model.predict_proba(x.iloc[24:])
+    np.testing.assert_array_equal(model.predict_proba(x.iloc[24:, ::-1]), expected)
+    assert not hasattr(model, "feature_names_in_")
+
+
+@pytest.mark.parametrize("mixed,backend", [(False, None), (True, None), (True, "torch")])
+def test_lattice_tensor_features_stay_encoded(lattice_checkpoint, mixed, backend, monkeypatch):
+    x = pd.DataFrame(np.random.default_rng(11).normal(size=(165, 4)))
+    x.loc[:8, 0] = np.nan
+    x[1] = np.arange(len(x)) % 3
+    if mixed:
+        x["high"] = pd.Categorical(np.arange(len(x)) % 24)
+        x["low"] = pd.Categorical((["b", None, "a", "c"] * 41) + ["unseen"])
+        x["flag"] = pd.array([True, False, None] * 55, dtype="boolean")
+    y = np.arange(160) % 3
+    recipe = AutoModelForTabularClassification.from_name(
+        "Lattice-tiny", device="cpu", weights=lattice_checkpoint, num_estimators=2,
+        **({"preprocessing": {"backend": backend}} if backend else {}),
+    ).recipe
+    expected = recipe.build().fit(x[:160], y).predict_proba(x[160:])
+    support = TableTensor.from_pandas(x[:160])
+    query = TableTensor.from_pandas(x.iloc[160:, ::-1])
+    for method in ("host_array", "numeric_array", "to_pandas"):
+        monkeypatch.setattr(TableTensor, method, lambda *_: pytest.fail("unexpected host conversion"))
+    model = recipe.build().fit(support, y)
+    np.testing.assert_allclose(model.predict_proba(query), expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("device,batch_size,placement", [
+    ("cpu", "auto", "cpu"), ("cuda", 2, "pinned"),
+    ("cuda", 2, "over_budget"), ("cuda", 2, "allocation_failed"),
+])
+def test_tabarena_reload_prepares_lattice_network_once(
+    tmp_path, lattice_checkpoint, device, batch_size, placement, monkeypatch
+):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA")
+    pytest.importorskip("autogluon.tabular")
+    expect_pin = placement == "pinned"
+    if placement == "over_budget":
+        monkeypatch.setattr("tabkit._pinned_memory._pin_budget", lambda: 0)
+    elif placement == "allocation_failed":
+        empty = torch.empty
+
+        def fail_pin(*args, **kwargs):
+            if kwargs.get("pin_memory"):
+                raise RuntimeError("CUDA error: invalid argument")
+            return empty(*args, **kwargs)
+
+        # Request pageable tensors from AutoGluon to exercise TabKit's reload path.
+        monkeypatch.setattr("tabkit.integrations.tabarena.loads_pinned_members", lambda *_: False)
+        monkeypatch.setattr(torch, "empty", fail_pin)
+    from tabkit.integrations.tabarena import NativeTabArenaModel
+    from tabkit.member_cache import record_member_transfers
+
+    model = NativeTabArenaModel(
+        path=str(tmp_path),
+        name="Lattice",
+        problem_type="binary",
+        eval_metric="roc_auc",
+        hyperparameters=dict(
+            model_name="Lattice-tiny",
+            weights_dir=str(lattice_checkpoint),
+            num_estimators=3,
+            cache_device="cpu_members",
+            cache_context=True,
+            context_options={"recipe": "official", "batch_size": batch_size},
+        ),
+    )
+    x = pd.DataFrame({"n": np.arange(24, dtype=float)})
+    model.fit(X=x, y=pd.Series(np.arange(24) % 2), num_cpus=1, num_gpus=int(device == "cuda"))
+    expected = model.predict_proba(x[:4])
+    with record_member_transfers() as preload:
+        restored = type(model).load(model.save())
+        assert not hasattr(restored.model.context._state.estimator, "model_")
+        restored.prepare_for_inference()
+    assert preload.groups == 0
+    est = restored.model.context._state.estimator
+    assert est.fused_backend == "auto"
+    caches = est.model_kv_cache_.copy()
+    assert caches
+    assert all(t.is_cpu and t.is_pinned() == expect_pin
+               for cache in caches.values() for t in cache.tensors())
+    if device == "cuda" and not expect_pin:
+        monkeypatch.setattr("tabkit._pinned_memory._pin_budget", lambda: pytest.fail("Re-pinned on query"))
+    network = est.model_
+    restored.prepare_for_inference()
+    assert all(est.model_kv_cache_[key] is cache for key, cache in caches.items())
+    for _ in range(2):
+        with record_member_transfers() as transfer:
+            np.testing.assert_array_equal(restored.predict_proba(x[:4]), expected)
+        assert transfer.groups == (2 if device == "cuda" else 0)
+        if device == "cuda":
+            assert transfer.nbytes == sum(cache.size_bytes() for cache in caches.values())
+    # A short final batch uses the same group and the original batch normalization.
+    query = x.iloc[:7]
+    baseline = np.concatenate([restored.predict_proba(query.iloc[i:i+3]) for i in range(0, 7, 3)])
+    with record_member_transfers() as transfers:
+        prediction = restored._predict_proba_batch(query, 3)
+    np.testing.assert_allclose(prediction, baseline, atol=2e-6)
+    assert transfers.groups == (2 if device == "cuda" else 0)
+    assert est.model_ is network
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_official_validation_categorical_fallback_and_reload(tmp_path, lattice_checkpoint, explicit):
+    pytest.importorskip("autogluon.tabular")
+    from tabkit.integrations.tabarena import NativeTabArenaModel
+
+    x = pd.DataFrame({"binary": np.arange(168) % 2, "continuous": np.arange(168)})
+    if explicit:
+        x["group"] = pd.Categorical(np.arange(len(x)) % 4)
+    y = pd.Series(np.arange(len(x)) % 2)
+
+    def fit_fold(name, train, val):
+        model = NativeTabArenaModel(
+            path=str(tmp_path),
+            name=name,
+            problem_type="binary",
+            eval_metric="roc_auc",
+            hyperparameters=dict(
+                model_name="Lattice-tiny",
+                weights_dir=str(lattice_checkpoint),
+                num_estimators=1,
+                cache_context=False,
+                cache_device="device",
+                column_types="category",
+                context_options={"recipe": "official"},
+            ),
+        )
+        model.fit(X=x[train], y=y[train], X_val=x[val], y_val=y[val], num_cpus=1, num_gpus=0)
+        return model
+
+    model = fit_fold("fold1", slice(160), slice(160, None))
+    estimator = model.model.context._state.estimator
+    assert estimator.reuse_network
+    assert estimator.model_ is not model.model.head.network
+    assert estimator.categorical_indices == ([2] if explicit else None)
+    assert estimator.X_encoder_.category_indices_.tolist() == ([2] if explicit else [0])
+    expected = model.predict_proba(x[160:])
+    restored = type(model).load(model.save())
+    np.testing.assert_array_equal(restored.predict_proba(x[160:]), expected)
+
+    network = estimator.model_
+    del estimator, model
+    model = fit_fold("fold2", slice(8, None), slice(8))
+    assert model.model.context._state.estimator.model_ is network
+    overlapping = fit_fold("fold3", slice(160), slice(160, None))
+    assert overlapping.model.context._state.estimator.model_ is not network
+    np.testing.assert_array_equal(overlapping.predict_proba(x[160:]), expected)
+
+
+def test_layer_cache_keeps_ecdf_precision_when_kv_is_cast():
+    from tabkit.models.lattice.layers.kv_cache import KVCache
+    from tabkit.nn.kv_cache import KVCacheEntry
+
+    key = torch.arange(12, dtype=torch.float32).reshape(1, 2, 3, 2)
+    ranks = torch.tensor([[0.1, 0.9]], dtype=torch.float64)
+    source = KVCache({0: KVCacheEntry(key, key + 1)}, ecdf={"ranks": ranks})
+    target = KVCache()
+    target.preallocate(source, (2,), dtype=torch.float16)
+    target[1:2] = source
+    selected = target[1:2].to("cpu", dtype=torch.float32)
+    torch.testing.assert_close(selected.kv[0].key, key)
+    torch.testing.assert_close(selected.kv[0].value, key + 1)
+    torch.testing.assert_close(selected.ecdf["ranks"], ranks)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires a GPU-resident KV cache"
+)
+def test_official_adaptive_cache_reloads_on_cpu():
+    pytest.importorskip("einops")
+    from tabkit.models.lattice.layers.kv_cache import KVCache, LatticeCache
+    from tabkit.models.lattice.official import _Classifier
+    from tabkit.nn.kv_cache import KVCacheEntry
+
+    key = torch.arange(16, dtype=torch.float16, device="cuda").reshape(1, 2, 2, 4)
+    entry = KVCacheEntry(key, key + 1)
+    cache = LatticeCache(icl_cache=KVCache({0: entry}), train_shape=(1, 2, 1))
+    estimator = _Classifier(batch_size="auto")
+    estimator.model_kv_cache_ = {"lattice": cache}
+
+    restored = pickle.loads(pickle.dumps(estimator)).model_kv_cache_["lattice"]
+    assert estimator.model_kv_cache_["lattice"] is cache
+    for original, loaded in zip(cache.tensors(), restored.tensors(), strict=True):
+        assert original.is_cuda and loaded.is_cpu
+        torch.testing.assert_close(loaded, original.cpu(), rtol=0, atol=0)

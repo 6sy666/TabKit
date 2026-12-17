@@ -1,0 +1,29 @@
+name: Model integration
+description: Propose a tabular foundation model and a plan for checking its predictions.
+title: "[Model] "
+labels: ["model-adaptation"]
+body:
+  - type: markdown
+    attributes:
+      value: Check the model catalog and open issues first. Preserve upstream license notices and include runnable tests in the pull request.
+  - type: input
+    id: model
+    attributes:
+      label: Model, release and upstream source
+      placeholder: Name, checkpoint revision and repository or model card URL
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: What will you implement?
+      description: Describe the supported tasks, architecture, target files, existing wrappers and any checkpoint access or license requirements.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: How will you check the implementation?
+      description: Give an Auto API command for a released checkpoint. List supported tasks, sizes and applicable TabArena-Lite splits. Report paired Elo, Fit s/1k and Infer s/1k in the pull request when an upstream adapter is available.
+    validations:
+      required: true
