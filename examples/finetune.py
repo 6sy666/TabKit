@@ -9,6 +9,7 @@ from sklearn.datasets import load_diabetes, load_wine
 from sklearn.model_selection import train_test_split
 
 import tabkit as tk
+from examples._tracking import tracking_arguments, tracking_run
 
 
 def main():
@@ -19,8 +20,11 @@ def main():
     )
     parser.add_argument("--device", default="auto")
     parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--optim", "--optimizer", choices=tk.list_optimizers(), default="adamw")
+    parser.add_argument("--lr", type=float, default=1e-5)
     parser.add_argument("--max-rows", type=int, default=256)
     parser.add_argument("--output", type=Path, help="Optional save_pretrained directory")
+    tracking_arguments(parser, enabled=False)
     args = parser.parse_args()
     classification = args.task == "classification"
     factory = (
@@ -40,9 +44,11 @@ def main():
     x, val_x, y, val_y = split(x, y, 0.25)
     torch.manual_seed(42)
     head = factory.from_native_checkpoint(args.model, device=args.device)
-    result = head.finetune(
-        x, y, epochs=args.epochs, max_rows=args.max_rows, validation_data=(val_x, val_y), seed=42
-    )
+    with tracking_run(args, stage="finetune", metric="accuracy" if classification else "rmse") as run:
+        result = head.finetune(
+            x, y, epochs=args.epochs, max_rows=args.max_rows, validation_data=(val_x, val_y),
+            seed=42, optim=args.optim, lr=args.lr, log_fn=run.log if run else None,
+        )
     print(result)
     with torch.no_grad():
         prediction = head.predict(tk.TabularTask(x, y, test_x))

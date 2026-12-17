@@ -22,6 +22,8 @@ For in-context learning, `fit(X, y)` prepares the labeled rows (the **support se
 |---|---|
 | Inspect row embeddings, member scores or predictive distributions | [Analyze predictions](predictions.md) |
 | Run a forward pass or compute input gradients | [PyTorch](pytorch.md) · [Input gradients](pytorch.md#input-gradients) |
+| Train on a collection or stream of tables | [Trainer and TrainingArguments](trainer.md) |
+| Design a network and pretrain it on synthetic tasks | [Develop a model from scratch](develop-a-model.md) · [Runnable example](../examples/pretrain.py) |
 | Update pretrained weights | [Fine-tuning](finetuning.md) |
 | Study distribution shift, semi-supervised learning or streaming data | [Research examples](../examples/README.md#research-examples) |
 | Impute values, quantify uncertainty or explain predictions | [Extensions](extensions/README.md) |

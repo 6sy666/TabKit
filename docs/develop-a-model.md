@@ -1,0 +1,219 @@
+# Develop a model from scratch
+
+Start with [`examples/pretrain.py`](../examples/pretrain.py). The file contains three small network configurations, three ways to generate training tables and a shared [Trainer](trainer.md). You can change the network and keep the data fixed, or change the task distribution and keep the network fixed. This walkthrough follows the small, runnable experiment format of [nanoTabPFN](https://github.com/automl/nanoTabPFN).
+
+If you already have a checkpoint or an upstream implementation, see [Add a model](native-model-adaptation.md). To update a pretrained network on one table, see [Fine-tuning](finetuning.md).
+
+## Train a first model
+
+From the TabKit checkout, run the following on CPU with Python 3.12+.
+
+```bash
+python -m pip install -e '.[trackio]'
+python -m examples.pretrain
+trackio show --project tabkit
+```
+
+The default run initializes a **scaled-down Kumo** with 31,944 parameters, trains for 300 steps on batches of eight binary classification tasks, and saves the final weights under `results/pretrain/kumo-gaussian/`. It needs no downloaded weights or datasets. For a quick check, pass `--steps 2 --batch-size 2`. With only the base package installed, use `--no-trackio`. Use `--device cuda` to train on a GPU.
+
+Read the output in three stages.
+
+1. **Step 0** measures query cross-entropy on a fixed validation batch before any updates. A model assigning equal probability to both classes has loss about 0.693.
+2. **Training** draws fresh tables at each step. The validation loss always uses the first batch, which never contributes gradients. At the same checkpoints, the example compares the network to a random forest using five-fold cross-validation.
+3. **Transfer** reloads the final checkpoint and calls `fit` and `predict` on a stratified split of scikit-learn's breast cancer dataset. Here `fit` supplies labeled rows with the network frozen. The last quarter of the real dataset is held out of all the learning-curve evaluations. This last check uses accuracy for classification or RMSE on the diabetes dataset for regression.
+
+## Choose an optimizer
+
+The example defaults to AdamW at a constant learning rate of `0.003`. The [optimizer registry](trainer.md#choose-an-optimizer) also includes fused AdamW, Adam, SGD, Adagrad and RMSprop. Choose `constant`, `linear` or `cosine` with `--lr-scheduler-type`. To try [Muon + AdamW](trainer.md#combine-muon-and-adamw), run the following from the checkout.
+
+```bash
+python -m examples.pretrain --model kumo --prior gaussian --optim muon_adamw --steps 100 --no-trackio
+```
+
+The optimizer works independently of `--model` and `--prior`. In this example, `--optim muon_adamw` selects Kumo's [stage 1 optimization settings](https://github.com/NVIDIA/structured-data-models/tree/5560e8ab8274ec941e16c68030109e5e531457f4/train/kumo/tabular) for the small model. The table sizes and step budget stay unchanged.
+
+| Option | `adamw` | `muon_adamw` |
+|---|---|---|
+| `--lr` | 0.003 | 0.0003 |
+| `--weight-decay` | 0.01 except biases and normalization parameters | 0.01 for decayed groups |
+| `--grad-clip` | 1 | 10 |
+| `--lr-scheduler-type` | constant | cosine |
+| `--warmup-ratio` | 0 | 0.02 |
+| `--lr-end-factor` | 0 | 0 |
+
+Override these options to compare optimizers with the same learning rate and schedule. For example, pass `--lr 3e-4 --lr-scheduler-type constant --grad-clip 10` to both runs. Choose a separate `--output` directory for each run.
+
+## Compare against Random Forest
+
+The default `--eval-suite local` keeps the run small. It uses the development portion of one scikit-learn table. For the full [modded-nanoTabPFN](https://github.com/borawhocodess/modded-nanotabpfn/tree/17c3642ec1f4ce569ee81bbdbf8b36bb5a62feb1) task selection, install the pretraining extra and choose `--eval-suite tabarena`. OpenML downloads missing tasks on first use. Set `OPENML_CACHE_DIR` to reuse an existing OpenML cache root.
+
+```bash
+python -m pip install -e '.[pretrain]'
+python -m examples.pretrain --model kumo --prior kumo --eval-suite tabarena \
+    --steps 100 --eval-steps 20 --output results/pretrain/kumo-classification
+python -m examples.pretrain --model kumo --prior kumo --eval-suite tabarena \
+    --task regression --steps 100 --eval-steps 20 --output results/pretrain/kumo-regression
+trackio show --project tabkit
+```
+
+| Suite task | Tables | Metric across tables |
+|---|---:|---|
+| Classification | 38 | Mean ROC AUC, macro one-vs-rest for multiclass |
+| Regression | 13 | Mean R² and mean normalized RMSE |
+
+The [evaluation code](../benchmarks/pretrain.py) samples at most 100 columns and 1,000 rows per dataset. Each table uses five shuffled folds, stratified for classification. `--eval-seed` defaults to 11 and is independent of the training seed. Within each fold, support rows determine constant columns, numerical means, category codes and modes. The model and a 100-tree scikit-learn random forest receive the same fold inputs. The model's own prediction recipe still applies. Forest predictions are computed once at setup. The model runs again at step zero, every `--eval-steps` updates and after the final update.
+
+Predictions are pooled across folds before scoring each table. Normalized RMSE divides RMSE by the population standard deviation of that table's targets. Each dataset has equal weight. The example trains on binary tasks by default, while the classification evaluation also includes multiclass tasks. Use these curves to follow one training run. For official splits, Elo and timing, see the separate [TabArena-Lite benchmark](../benchmarks/tabarena/README.md).
+
+### Inspect a run
+
+Trackio records locally by default. Change `--project` or `--run-name` to organize runs. Pass `--no-trackio` to keep the console and CSV output alone. The example evaluates the current weights and saves the final checkpoint. Model selection stays independent of these comparison scores.
+
+| Trackio keys | Meaning |
+|---|---|
+| `train/loss`, `train/learning_rate`, `train/grad_norm` | Per-update loss, first optimizer group learning rate and gradient norm before clipping |
+| `train/tables`, `train/seconds` | Cumulative training tables and time in optimization steps, excluding sampling and evaluation |
+| `eval/loss` | Loss on the fixed synthetic validation batch |
+| `model/*`, `rf/*`, `gap/*` | Mean model score, fitted RF score and model minus RF. Positive favors the model for ROC AUC and R². Negative favors it for normalized RMSE. |
+
+The checkpoint directory also contains `evaluation.csv` with one row per dataset per check. Use a different `--output` for each run to preserve the files.
+
+## Design a network
+
+Start by changing one dimension in `model_config`. For instance, increase the depth of Kumo's in-context learner from two to three layers. Keep the initialization seed and the stream of training tasks fixed to make comparisons easier.
+
+```python
+from dataclasses import replace
+
+import torch
+import tabkit as tk
+from examples.pretrain import gaussian_tasks, model_config
+
+torch.set_num_threads(1)
+torch.manual_seed(42)
+_, config = model_config("kumo")
+config = replace(config, num_icl_layers=3)
+head = tk.AutoModelForTabularClassification.from_config(config)
+trainer = tk.Trainer(
+    head,
+    tk.TrainingArguments(max_steps=100, batch_size=8, learning_rate=0.003),
+    train_dataset=gaussian_tasks("classification", seed=43),
+)
+trainer.train()
+head.save_pretrained("results/pretrain/deeper-kumo")
+```
+
+To design an architecture of your own, start with the [model registration example](../examples/add_model.py).
+
+1. Give your `tk.NumericalICLConfig` subclass a unique `model_type` and declare dimensions as dataclass fields so they survive checkpoint reloads.
+2. Subclass `tk.NumericalICLModel`, point `config_class` to that config and define the layers in `__init__`. Implement `forward(x, y)` with the shapes below. For reusable support state, see the [cached model example](../examples/add_model.py).
+3. Register the head with `tk.register_family(catalog_name="MyTFM", classification=MyTFM)`. Add your config to `model_config` and expose it in the CLI choices. Register once per process before using the Auto API.
+
+## Define a training task
+
+The **prior** is the distribution of tables used for pretraining. The default generator samples two Gaussian clusters with a new direction in each table. The class of a point depends on that table's direction. The model must use its labeled support rows to learn which cluster corresponds to which class.
+
+Each generator yields one `tk.TableEpisode` per table. In the default classification example, each episode has 64 rows and eight columns. The [trainer](trainer.md) batches eight independent tables for each update.
+
+| Episode field | Shape | Meaning |
+|---|---|---|
+| `x` | `[64, F]` | Support rows followed by queries, standardized with support statistics |
+| `y_context` | `[48]` | Support labels passed to the network |
+| `categorical` | `[F]` | Boolean mask for categorical features |
+| `y_query` | `[16]` | Query labels used only in the loss |
+| `classes` | Tuple | Class vocabulary in output order, empty for regression |
+
+Implement `forward(x, y)` on the numerical head with batched features `[B, 64, F]` and support labels `[B, 48]`. Return logits `[B, 16, C]` or standardized means `[B, 16]`. The default `head.batch_loss` selects the valid class outputs per table. For regression, standardize the support and query targets using the support mean and standard deviation. For raw tables, supply [TabularTask objects](trainer.md#train-on-independent-tasks) and let TabKit encode them.
+
+## Swap the architecture
+
+The following commands initialize scaled-down versions of TabKit's native networks from their configs. Each uses the same Gaussian task stream for a given seed and batch size. No publisher weights are loaded.
+
+```bash
+python -m pip install -e '.[tabpfn-v2-native,tabiclv2,kumo]'
+python -m examples.pretrain --model tabpfn
+python -m examples.pretrain --model tabicl
+python -m examples.pretrain --model kumo
+```
+
+| `--model` | Architecture | Main settings |
+|---|---|---|
+| `tabpfn` | TabPFNv2 | Width 32, four heads, two layers |
+| `tabicl` | TabICLv2 | Width 16, one column block, one row block, two ICL blocks |
+| `kumo` | Kumo | Cell width 16, ICL width 32, one embedding layer, two ICL layers |
+
+The names in `model_config` select the corresponding table estimators when reloading. The saved config determines the actual network dimensions. All three recipes support binary classification and regression. Pass `--task regression` to predict a continuous target and check transfer on the diabetes dataset. A short run on these tasks gives no estimate of the released models' quality.
+
+## Use the Kumo data engine
+
+Install the optional extra once. It supplies the underlying SCM primitives from `structured-data-models`. TabKit includes the [sampling recipe](../src/tabkit/prior/_kumo_recipe.py) and [loader](../src/tabkit/prior/_kumo_loader.py), so a separate SDM checkout is unnecessary.
+
+```bash
+python -m pip install -e '.[kumo-prior,trackio,tabiclv2]'
+python -m examples.pretrain --model kumo --prior kumo --steps 100 --batch-size 8
+python -m examples.pretrain --model tabicl --prior kumo --task regression --steps 20
+```
+
+`--model` selects the network. `--prior` selects the distribution of training tasks independently. All three priors generate new tables on the local CPU, with no network access or precomputed data dump. Use [KumoPrior with Trainer](trainer.md#use-an-online-prior) for a custom training run.
+
+`tk.KumoPrior` adapts [NVIDIA's Kumo recipe](https://github.com/NVIDIA/structured-data-models/tree/5560e8ab8274ec941e16c68030109e5e531457f4/train/kumo/tabular). The following parameters accept fixed values or `(low, high)` pairs.
+
+| Parameter | Default for classification | Tiny example |
+|---|---|---|
+| `num_rows` | 1,024 | 64 |
+| `num_columns` | 2–100 | 8 |
+| `num_classes` | 2–10 | 2 |
+| `support_fraction` | 0.3–0.9 | 0.75 |
+
+For regression, set `task="regression"` and omit `num_classes`. The sampler drops constant columns, can reject unlearnable tasks and returns unpadded tables. `group_size` controls how many consecutive tables share a sampled layout. `TrainingArguments.batch_size` controls how many contribute to each optimizer update. The example sets both to eight.
+
+Kumo receives the categorical mask and original missing values. For heads that need finite features, set `impute_missing=True` to replace missing standardized values with zero. The example does this for TabICLv2 and TabPFNv2. To vary the generator, pass probability overrides such as `prior_options={"mcar_missingness_prob": 0.1}`. Keep the seed, task settings and group size fixed when comparing architectures.
+
+## Use the TabICLv2 data engine
+
+Install `.[tabiclv2-prior]` for the generator alone or `.[pretrain]` for both SCM engines, Trackio and OpenML. The following commands train Kumo and TabICLv2 on fresh tables drawn from the same graph prior.
+
+```bash
+python -m pip install -e '.[tabiclv2-prior,trackio,tabiclv2]'
+python -m examples.pretrain --model kumo --prior tabiclv2 --steps 20 --batch-size 4
+python -m examples.pretrain --model tabicl --prior tabiclv2 --steps 20 --batch-size 4
+python -m examples.pretrain --model tabicl --prior tabiclv2 --task regression --steps 20
+```
+
+`tk.TabICLV2Prior` calls [TabICL 2.2.1's PriorDataset](https://github.com/soda-inria/tabicl/tree/v2.2.1/src/tabicl/prior) with `prior_type="graph_scm"` on CPU. It uses the graph and dataset predictability filters from the upstream [classification](https://github.com/soda-inria/tabicl/blob/v2.2.1/scripts/train_v2_clf_stage1.sh) and [regression](https://github.com/soda-inria/tabicl/blob/v2.2.1/scripts/train_v2_reg_stage1.sh) scripts. The optional extra includes XGBoost because the upstream prior module imports it. Native TabICLv2 inference needs only the separate `tabiclv2` model extra.
+
+| Parameter | Stage 1 defaults | Tiny example |
+|---|---|---|
+| `num_rows` | 1,024 | 64 |
+| `num_columns` | 1–100 | 8 |
+| `max_classes` | 10 | 2 |
+| `support_fraction` | 0.3–0.9 | 0.75 |
+| `group_size` | 4 | Same as `--batch-size` |
+
+Each group shares the requested dimensions and split. The generator samples a class budget between two and `max_classes` per classification table. Omit `max_classes` for regression. For larger tables, a pair such as `num_rows=(400, 10240)` samples log-uniformly as in stage 2. Use `support_fraction=(0.79, 0.81)` and `group_size=1` for that stage's split and grouping.
+
+The upstream generator encodes and shuffles features, clips outliers and scales the synthetic table before splitting. It returns active widths without a categorical mask. TabKit strips padding, treats all encoded features as numerical and rescales features and regression targets using the support rows. Classification IDs are mapped to contiguous indices in the support vocabulary. Use the resulting stream with [Trainer](trainer.md#use-an-online-prior) just like Kumo tasks.
+
+## Reload and predict
+
+Start a fresh Python process after the default run. The local checkpoint supplies the reduced dimensions and trained weights. The name selects the Kumo estimator.
+
+```python
+import tabkit as tk
+
+model = tk.AutoModel.from_name(
+    "Kumo-Small", task="classification", device="cpu", num_estimators=1,
+    pretrained_dir="results/pretrain/kumo-gaussian",
+)
+model.fit([[0., 0.], [0., 1.], [3., 3.], [3., 4.]], ["A", "A", "B", "B"])
+print(model.predict_proba([[0.2, 0.3], [3.1, 3.5]]))
+```
+
+For direct PyTorch access, use `tk.AutoModelForTabularClassification.from_pretrained(path)`. Each directory contains the config and final parameters. Save separate runs with `--output` to avoid replacing an earlier checkpoint. Exact training resumption also needs optimizer, step and random generator state, which this example omits.
+
+## Check an original model
+
+- Overfit one small batch, verify finite gradients and confirm that parameters change. Then test on independently sampled tables. Run `python -m pytest -q tests/test_pretrain.py` with the [test dependencies](../CONTRIBUTING.md#local-checks).
+- Verify class ordering, query order and equal predictions before and after reloading. Test cached and joint paths together if your model supports caching.
+- Record the data generator revision, seed, architecture, optimization settings and training budget. Compare against baselines on held-out datasets with the same splits and hardware.
+- To ship a built-in architecture, follow the [catalog and packaging steps](native-model-adaptation.md#add-a-built-in-family). For [TabArena-Lite](native-model-adaptation.md#run-paired-tabarena-lite-evaluations), report the native results and supported split coverage. Mark the upstream adapter unavailable when TabKit is the original implementation.

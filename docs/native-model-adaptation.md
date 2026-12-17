@@ -1,5 +1,7 @@
 # Add a model
 
+To design a network and train its first checkpoint in TabKit, start with [Develop a model from scratch](develop-a-model.md).
+
 Choose the smallest integration that fits your model. All four options use the same public interface.
 
 | What you have | Where to start |

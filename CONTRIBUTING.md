@@ -1,6 +1,6 @@
 # Contributing to TabKit
 
-For bugs and proposals, search existing issues or [open an issue](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=project-proposal.yml). For a [new model](#add-a-model), include the upstream revision, checkpoint, supported tasks and terms in the [model form](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml).
+For bugs and proposals, search existing issues or [open an issue](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=project-proposal.yml). For an [original architecture](docs/develop-a-model.md), describe the training recipe and validation plan. For a [model adaptation](#add-a-model), include the upstream revision, checkpoint, supported tasks and terms in the [model form](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml).
 
 ## Local checks
 
@@ -32,7 +32,7 @@ Original contributions to TabKit use the [Apache License 2.0](LICENSE). When ada
 
 ## Add a model
 
-1. Check the [catalog](docs/models.md) and follow the [integration guide](docs/native-model-adaptation.md). Implement the network in PyTorch and reuse shared components.
+1. Check the [catalog](docs/models.md) and follow the [development guide](docs/develop-a-model.md) or the [integration guide](docs/native-model-adaptation.md). Implement the network in PyTorch and reuse shared components.
 2. [Verify each supported task and size](docs/native-model-adaptation.md#verify-a-model) with released weights.
 3. Run [TabArena-Lite](docs/native-model-adaptation.md#run-paired-tabarena-lite-evaluations) and the upstream adapter where available. Report **Elo, Fit s/1k, Infer s/1k** and coverage in the [results template](.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md). Label incomplete runs.
 4. Include registry entries, tests, usage notes and catalog updates in the same PR.

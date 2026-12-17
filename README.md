@@ -142,7 +142,13 @@ Each pair shows **upstream → TabKit**. Times are median seconds per 1,000 rows
 
 ### Build on shared PyTorch components
 
-Use [row embeddings and member predictions](docs/predictions.md) as inputs to another method. For experiments inside a model, [differentiate predictions with respect to input features](docs/pytorch.md#input-gradients) or run a task head on [several tables at once](examples/batched_forward.py). When [adding a new model](docs/native-model-adaptation.md), reuse TabKit's weight loading, preprocessing, batching and cache management.
+Use [row embeddings and member predictions](docs/predictions.md) as inputs to another method. For experiments inside a model, [differentiate predictions with respect to input features](docs/pytorch.md#input-gradients) or run a task head on [several tables at once](examples/batched_forward.py).
+
+### Pretrain and fine-tune models
+
+Use [Trainer](docs/trainer.md) to [pretrain a model from scratch](docs/develop-a-model.md) or [fine-tune a checkpoint](docs/finetuning.md) on your own tables. Choose the architecture, [optimizer](docs/trainer.md#choose-an-optimizer) and training data independently.
+
+[KumoPrior](docs/develop-a-model.md#use-the-kumo-data-engine) and [TabICLV2Prior](docs/develop-a-model.md#use-the-tabiclv2-data-engine) generate classification and regression tasks online. The [pretraining example](docs/develop-a-model.md#compare-against-random-forest) logs learning curves against a random forest in Trackio.
 
 <a id="quickstart"></a>
 
@@ -200,7 +206,7 @@ The [research examples](examples/README.md#research-examples) show how to study 
 
 ## Contributing
 
-Start with the [single-file model example](examples/add_model.py) or [register a variant](docs/native-model-adaptation.md#reuse-a-family) in your own package. See [Contributing](CONTRIBUTING.md) for tests, benchmarks and pull requests.
+Start with the [pretraining example](examples/pretrain.py) to design a new network, [register an external model](examples/add_model.py) or [reuse an existing family](docs/native-model-adaptation.md#reuse-a-family). See [Contributing](CONTRIBUTING.md) for tests, benchmarks and pull requests.
 
 ## Licenses
 

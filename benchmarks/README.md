@@ -8,6 +8,8 @@ Benchmark the same [estimators](../docs/inference.md) you use for prediction. Ch
 | BeyondArena | Random, temporal and grouped splits with task-specific validation. Quickstart covers 40 random or grouped splits. | [Choose a subset](tabarena/README.md#beyondarena) · [Quickstart results](tabarena/README.md#beyondarena-quickstart-results) |
 | TALENT | Fixed training, validation and test sets. Rank binary classification, multiclass classification and regression separately. | [Run the examples](talent/README.md#run-the-examples) · [Compare models](talent/README.md#compare-models) |
 
+For learning curves during training, the [pretraining evaluation](../docs/develop-a-model.md#compare-against-random-forest) compares current weights to Random Forest using five-fold cross-validation on subsampled OpenML tasks. It reports ROC AUC or regression metrics. Use the suite commands above for leaderboard results.
+
 ## Compare models under one protocol
 
 Keep the splits, hardware, software and warmup policy fixed. Use each model's default prediction recipe and report any changes to the context, preprocessing, ensemble or output aggregation.

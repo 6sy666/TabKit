@@ -1,7 +1,7 @@
 """Fine-tune native task heads on disjoint support/query episodes."""
 
 from dataclasses import dataclass, replace
-from math import ceil, isfinite
+from math import ceil
 
 import numpy as np
 import torch
@@ -152,6 +152,7 @@ class FineTuningMixin:
         *,
         epochs=1,
         lr=1e-5,
+        optim="adamw",
         max_rows=512,
         query_fraction=0.2,
         num_estimators=1,
@@ -159,90 +160,45 @@ class FineTuningMixin:
         categorical_columns=None,
         validation_data=None,
         seed=0,
+        log_fn=None,
     ) -> FineTuneResult:
-        """Update trainable parameters in place with AdamW and return the history.
+        """Update trainable parameters with a registered optimizer (default AdamW).
 
         Passing validation_data=(X_val, y_val) restores the best weights,
         including the original model if no epoch improves on it. Use
         training_batches and batch_loss directly for custom training loops.
         """
-        if not self.supports_training or getattr(self, "task", None) not in (
-            "classification",
-            "regression",
-        ):
-            raise ValueError("Fine-tuning requires a supported classification or regression head")
-        if type(epochs) is not int or epochs < 1 or not isfinite(lr) or lr <= 0:
-            raise ValueError("epochs must be a positive integer and lr must be positive and finite")
-        params = [p for p in self.parameters() if p.requires_grad]
-        if not params or torch.is_inference_mode_enabled():
-            raise ValueError(
-                "Load a trainable task head with from_native_checkpoint or from_pretrained"
+        from .trainer import Trainer
+        from .training_args import TrainingArguments
+
+        def batches(epoch):
+            return training_batches(
+                X, y, task=self.task, categorical_columns=categorical_columns,
+                max_rows=max_rows, query_fraction=query_fraction,
+                num_estimators=num_estimators, preprocessing=preprocessing, seed=seed + epoch,
             )
-        # AdamW moments must not inherit a release's FP16 inference dtype.
-        if any(p.dtype in (torch.float16, torch.bfloat16) for p in params):
-            self.float()
-            params = [p for p in self.parameters() if p.requires_grad]
-        optimizer = torch.optim.AdamW(params, lr=lr)
+
         metric = None
-        losses, validation = [], []
-        steps = 0
-        best_epoch = best_weights = None
+        if validation_data is not None:
+            metric = "accuracy" if self.task == "classification" else "rmse"
 
-        def validate(epoch):
-            nonlocal best_epoch, best_weights
-            score = _evaluate(self, X, y, categorical_columns, validation_data)
-            if not isfinite(score):
-                raise FloatingPointError("Non-finite validation score")
-            validation.append(score)
-            if best_epoch is None or (
-                score > validation[best_epoch]
-                if metric == "accuracy"
-                else score < validation[best_epoch]
-            ):
-                best_epoch = epoch
-                best_weights = {
-                    k: v.detach().to("cpu", copy=True) for k, v in self.state_dict().items()
-                }
+        def evaluate(head):
+            return _evaluate(head, X, y, categorical_columns, validation_data)
 
-        self.invalidate_contexts()
-        try:
-            if validation_data is not None:
-                metric = "accuracy" if self.task == "classification" else "rmse"
-                validate(0)
-            for epoch in range(epochs):
-                self.train()
-                total, rows = 0.0, 0
-                for batch in training_batches(
-                    X,
-                    y,
-                    task=self.task,
-                    categorical_columns=categorical_columns,
-                    max_rows=max_rows,
-                    query_fraction=query_fraction,
-                    num_estimators=num_estimators,
-                    preprocessing=preprocessing,
-                    seed=seed + epoch,
-                ):
-                    optimizer.zero_grad(set_to_none=True)
-                    loss = self.batch_loss(batch)
-                    if not torch.isfinite(loss):
-                        raise FloatingPointError("Non-finite training loss")
-                    loss.backward()
-                    torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
-                    optimizer.step()
-                    steps += 1
-                    count = sum(e.query_rows for e in batch.episodes)
-                    total += loss.detach().item() * count
-                    rows += count
-                losses.append(total / rows)
-                if validation_data is not None:
-                    validate(epoch + 1)
-            if best_weights is not None and best_epoch != epochs:
-                self.load_state_dict(best_weights)
-        finally:
-            optimizer.zero_grad(set_to_none=True)
-            self.eval()
-        return FineTuneResult(tuple(losses), steps, metric, tuple(validation), best_epoch)
+        result = Trainer(
+            self,
+            TrainingArguments(
+                epochs=epochs, learning_rate=lr, optim=optim,
+                load_best_model_at_end=validation_data is not None,
+            ),
+            train_dataset=batches,
+            eval_fn=evaluate if validation_data is not None else None,
+            greater_is_better=metric == "accuracy",
+            log_fn=log_fn,
+        ).train()
+        return FineTuneResult(
+            result.train_loss, result.steps, metric, result.validation, result.best_epoch
+        )
 
     def batch_loss(self, batch):
         """Mean per query row; query targets are never passed to the network."""

@@ -5,7 +5,6 @@ from importlib.metadata import PackageNotFoundError, version
 from ._imports import lazy_exports
 from .models.registry import EXPORTS as _MODEL_EXPORTS
 
-
 try:
     __version__ = version("tabkit")
 except PackageNotFoundError:
@@ -33,7 +32,12 @@ _MODULES = {
     "conditional": ("ConditionalTable",),
     "multioutput": ("MultiOutputRegressor",),
     "weights": ("Checkpoint", "HubWeights"),
-    "batch": ("TabularBatch",),
+    "batch": ("TabularBatch", "TableEpisode"),
+    "trainer": ("Trainer", "TrainResult"),
+    "training_args": ("TrainingArguments",),
+    "trainer_optimizer": ("list_optimizers", "register_optimizer"),
+    "optimization": ("MuonAdamW", "get_scheduler"),
+    "prior": ("KumoPrior", "TabICLV2Prior"),
     "training": ("FineTuneResult", "training_batches"),
     "table_tensor": ("TableTensor",),
     "selection": (

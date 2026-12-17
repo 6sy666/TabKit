@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tabkit"
 version = "0.1.0"
-description = "Native PyTorch implementations, inference and fine-tuning for tabular foundation models"
+description = "Native PyTorch implementations, training and inference for tabular foundation models"
 keywords = ["tabular-data", "foundation-models", "in-context-learning", "pytorch"]
 readme = "README.md"
 license = "Apache-2.0"
@@ -83,8 +83,15 @@ tabswift = ["huggingface-hub>=0.27,<2"]
 # Optional authenticated TabPFN downloads. Local checkpoints do not need the SDK.
 tabpfn = ["tabpfn @ git+https://github.com/PriorLabs/TabPFN.git@e1a3550654df04bf8428fd1a2c4e8ebe2d805796"]
 
+# Synthetic training tasks. The Kumo recipe uses SDM's tabular SCM primitives.
+kumo-prior = ["structured-data-models>=0.4.0,<0.5"]
+# TabICL imports XGBoost when loading tabicl.prior, including for graph_scm.
+tabiclv2-prior = ["tabicl==2.2.1", "xgboost"]
+trackio = ["trackio>=0.47,<1"]
+pretrain = ["tabkit[trackio,kumo-prior,tabiclv2-prior]", "openml>=0.15,<1"]
+
 # Development and evaluation.
-test = ["pytest>=8", "tabkit[lattice,seldon,tabiclv2,tabpfn-v2-native]"]
+test = ["pytest>=8", "tabkit[kumo-prior,lattice,seldon,tabiclv2,tabiclv2-prior,tabpfn-v2-native]"]
 tabarena-benchmark = [
     "tabkit[arena-runtime,kumo]",
     "torch>=2.13.0",

@@ -13,6 +13,13 @@ from .task import TableSchema, classification_labels, context_labels, regression
 
 @dataclass(frozen=True)
 class TableEpisode:
+    """One encoded task. x contains support followed by query rows.
+
+    categorical is a boolean feature mask. For classification, classes maps
+    integer IDs to labels. For regression, use an empty tuple and standardize
+    both targets using only support statistics.
+    """
+
     x: torch.Tensor
     y_context: torch.Tensor
     categorical: torch.Tensor

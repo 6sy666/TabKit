@@ -9,6 +9,8 @@ python -m examples.finetune --model Kumo-Small --task classification
 python -m examples.finetune --model TabICLv2 --task regression --output results/tuned-regressor
 ```
 
+To record each update and validation score locally, install `.[trackio]` and pass `--trackio` to the example. Run `trackio show --project tabkit` to view the results. In Python, `head.finetune(..., log_fn=run.log)` accepts the same [logging hook](trainer.md#log-training-with-trackio) as `Trainer`.
+
 ## Select a checkpoint
 
 This example splits Wine into training, validation and test sets. Select the checkpoint on validation data and use the test set once.
@@ -51,7 +53,26 @@ prediction = model.fit(X_train, y_train).predict(X_test)
 1. Each epoch shuffles rows. Each member sees up to `max_rows` per step, about 20% as queries by default. Classification reserves one support row per class and regression reserves two support rows across the epoch's batches. Support and query rows are disjoint within a step. Only the loss sees query labels.
 2. Fit imputation, category mappings, numerical transforms and regression scaling on support rows. Defaults use one member, standardization, clipping and random feature and class permutations. Try `num_estimators=2, preprocessing={"transforms": ["identity", "robust"]}` to train on two views. Validation rebuilds a context with the head's inference settings.
 3. Compute cross-entropy for classification or the head's squared-error, quantile or bucket loss for regression. The class count must fit the native head.
-4. AdamW updates parameters with `requires_grad=True`, clipping the gradient norm to 1. Half-precision weights are promoted to FP32. Freeze selected parameters beforehand to train fewer layers. Lower `max_rows` if memory is tight.
+4. The trainer clips the global gradient norm to 1 and updates trainable weights at a constant learning rate (default `1e-5`). The default AdamW optimizer skips weight decay for biases and normalization parameters.
+
+Choose a [registered optimizer](trainer.md#choose-an-optimizer) with `optim`. For [Kumo's parameter split](trainer.md#combine-muon-and-adamw), pass `optim="muon_adamw"` to `head.finetune` or `--optim muon_adamw` to the example. Half-precision weights are promoted to FP32. Freeze selected parameters beforehand to train fewer layers. Lower `max_rows` if memory is tight.
+
+## Use Trainer directly
+
+`head.finetune` uses [Trainer](trainer.md) internally. It also evaluates on a separate table split and restores the best accuracy or RMSE when you pass `validation_data`. To control the optimizer or combine multiple tables, construct the trainer directly. For a single table, this epoch factory generates fresh splits with the same settings as the convenience method.
+
+```python
+def batches(epoch):
+    return tk.training_batches(X_train, y_train, task=head.task, seed=42 + epoch)
+
+trainer = tk.Trainer(
+    model=head,
+    args=tk.TrainingArguments(epochs=3, learning_rate=1e-5),
+    train_dataset=batches,
+)
+history = trainer.train()
+print(history.train_loss)
+```
 
 ## Write a training loop
 

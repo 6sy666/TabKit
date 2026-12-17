@@ -25,6 +25,27 @@ not include the sklearn-compat shim listed in the
 Model implementations and checkpoints retain their separate terms. See the
 individual model directories for notices.
 
+## Kumo training
+
+Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+TabKit adapts the [Kumo Tabular training recipe and loader](https://github.com/NVIDIA/structured-data-models/tree/5560e8ab8274ec941e16c68030109e5e531457f4/train/kumo/tabular)
+from NVIDIA structured-data-models at commit `5560e8ab8274ec941e16c68030109e5e531457f4`
+under the [Apache License, Version 2.0](src/tabkit/models/kumo/LICENSE-Kumo.txt).
+[`_kumo_recipe.py`](src/tabkit/prior/_kumo_recipe.py) packages the SCM configuration.
+[`_kumo_loader.py`](src/tabkit/prior/_kumo_loader.py) uses local random generators and emits individual TabKit episodes with their original feature widths and categorical masks.
+
+[`optimization.py`](src/tabkit/optimization.py) and [`trainer_optimizer.py`](src/tabkit/trainer_optimizer.py) adapt the [batched Muon update, parameter split and cosine schedule](https://github.com/NVIDIA/structured-data-models/blob/5560e8ab8274ec941e16c68030109e5e531457f4/train/kumo/tabular/optim.py)
+from the same revision for TabKit task heads. The grouping also covers the label and output modules of other architectures and supports partially frozen models.
+
+## TabICLv2 training data
+
+The optional [TabICLv2 adapter](src/tabkit/prior/tabicl_v2.py) calls the graph generator in
+[TabICL 2.2.1](https://github.com/soda-inria/tabicl/tree/5cbfd7911897f727e858bafab0ebc4eca513a97c/src/tabicl/prior)
+at runtime. The generator is distributed separately under the
+[BSD 3-Clause License](https://github.com/soda-inria/tabicl/blob/5cbfd7911897f727e858bafab0ebc4eca513a97c/LICENSE)
+by the Soda team at Inria.
+
 ## Model implementations
 
 | Model | Upstream source | License and attribution files |
