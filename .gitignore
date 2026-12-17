@@ -1,11 +1,76 @@
-.venv/
+# Python bytecode and native extensions
 __pycache__/
-*.py[cod]
-/.coverage
-/results/
-AutogluonModels/
-*.egg-info/
-.pytest_cache/
+*.py[codz]
+*$py.class
+*.so
+
+# Virtual environments and local credentials
+.venv/
+venv/
+env/
+ENV/
+.python-version
+.env
+.env.*
+!.env.example
+.envrc
+.pypirc
+
+# Packaging
 build/
 dist/
+sdist/
+wheels/
+.eggs/
+*.egg
+*.egg-info/
+MANIFEST
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Tests, coverage and static analysis
+.pytest_cache/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+*.lcov
 .ruff_cache/
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pyre/
+.pytype/
+
+# Documentation, notebooks and editors
+/docs/build/
+/site/
+.ipynb_checkpoints/
+.idea/
+.vscode/
+tempCodeRunnerFile.py
+.DS_Store
+
+# Local runs and caches. Published benchmark results live under benchmarks/.
+/results/
+/runs/
+/tabarena_out/
+/talent_out/
+AutogluonModels/
+.cache/
+.triton/
+*.log
+
+# Saved recipes, bundles, fitted snapshots and model weights
+/experiment/
+/bundle/
+/checkpoints/
+/weights/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+!/src/tabkit/models/_tabpfn_shared/tabpfn_col_embedding.pt

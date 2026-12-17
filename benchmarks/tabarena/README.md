@@ -28,7 +28,7 @@ Use TabArena-Lite for 51 datasets with a common validation protocol. Choose Beyo
 All 14 TabKit variants scored within one Elo point of their upstream counterparts on the same GPU. TabKit had lower median inference time for **11 of 14** variants, lower median fit time for **10 of 14** and lower median end-to-end time for **10 of 14**.
 
 - **Coverage.** Both implementations ran on 51 `r0f0` splits, with eight validation folds and a full refit per split. The leaderboard lists Kumo-Large as Kumo-Tabular.
-- **Environment.** RTX PRO 6000, PyTorch 2.13.0+cu130 and Triton 3.7.1. TabKit used `200cc8f` for Lattice and `a64e68f` for the other 13 variants. The Lattice-tiny rerun included a fix for uncached column attention, later committed in `47a7161`. The upstream column uses earlier runs of TabArena's adapters on the same GPU.
+- **Environment.** RTX PRO 6000, PyTorch 2.13.0+cu130 and Triton 3.7.1. We reran Lattice-tiny after fixing uncached column attention. The upstream column uses earlier runs of TabArena's adapters on the same GPU.
 - **Execution.** TabKit ran each split in a fresh process. Each model started with an empty compilation cache shared across its splits. The refitted context was staged from CPU memory at prediction time. See [refit caches](#default-refit-caches).
 - **Timing.** For each dataset, divide fit and inference seconds by the official mean training and test row counts, respectively, and multiply by 1,000. Add those two rates **within each dataset** for end-to-end time. Report the median of each measure over the 51 datasets. See [timing records](records.py).
 - **Scoring.** For each upstream or TabKit run, replace the variant's default errors in the [pinned Lite snapshot](https://huggingface.co/spaces/TabArena/leaderboard/resolve/7b402dbd9e32a23e3f1cf463e7aef5a350469bf1/data/pages.sqlite) and recompute Elo and Improvability against the other 116 methods. Elo anchors `RandomForest (default)` at 1,000. Rounded public errors can shift recomputed Elo slightly.
@@ -64,7 +64,7 @@ python -m benchmarks.tabarena.results.plot_pareto
 
 - **Quality.** Both panels use the lowest available error on each split across 54 published methods and 14 TabKit runs. Improvability is the mean of `100 × (1 − best error / model error)` over the 40 splits. A model with zero error scores 0% on that split. Lower is better.
 - **Time.** We report median seconds per 1,000 rows. For end-to-end time, we add the fit and inference rates on each split before taking the median. Published and TabKit runs used different environments.
-- **TabKit runs.** All runs used an RTX PRO 6000, PyTorch 2.13.0+cu130 and Triton 3.7.1. Lattice and Inpriora used `200cc8f`. Seldon-Mini, Seldon, TabICLv2 and TabPFN-3.5 used `fa695f2`. The other eight variants used `eccc650`. We took the 40 matching splits for LightPFN and LightPFN-2 from BeyondArena-Lite and ran the other 12 variants directly on Quickstart.
+- **TabKit runs.** All runs used an RTX PRO 6000, PyTorch 2.13.0+cu130 and Triton 3.7.1. We took the 40 matching splits for LightPFN and LightPFN-2 from BeyondArena-Lite and ran the other 12 variants directly on Quickstart.
 
 Run the [plotting script](results/plot_pareto.py) from the repository root with Matplotlib installed to regenerate all three SVGs.
 

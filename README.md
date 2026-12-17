@@ -151,8 +151,8 @@ Use [row embeddings and member predictions](docs/predictions.md) as inputs to an
 Use Python 3.12+ and PyTorch 2.9+. Install the extras for Kumo-Small and Lattice-tiny.
 
 ```bash
-git clone https://github.com/LAMDA-Tabular/TabKit.git tabkit
-cd tabkit
+git clone https://github.com/LAMDA-Tabular/TabKit.git
+cd TabKit
 python -m pip install -e '.[kumo,lattice]'
 ```
 

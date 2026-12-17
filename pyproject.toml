@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tabkit"
-version = "0.5.0"
+version = "0.1.0"
 description = "Native PyTorch implementations, inference and fine-tuning for tabular foundation models"
 keywords = ["tabular-data", "foundation-models", "in-context-learning", "pytorch"]
 readme = "README.md"
