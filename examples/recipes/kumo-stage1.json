@@ -1,0 +1,43 @@
+{
+  "prior": {
+    "name": "kumo",
+    "options": {
+      "task": "classification",
+      "num_rows": 1024,
+      "num_columns": [2, 100],
+      "num_classes": [2, 10],
+      "support_fraction": [0.3, 0.9],
+      "group_size": 8,
+      "seed": 43,
+      "impute_missing": false,
+      "keep_trivial_prob": 0.0,
+      "prior_options": {
+        "relabel_prob": 0.0,
+        "coarsen_prob": 0.0,
+        "high_cardinality_prob": 0.0,
+        "near_empty_missingness_prob": 0.0,
+        "latent_driver_missingness_prob": 0.0,
+        "softmax_argmax_prob": 0.0,
+        "y_heavy_tail_prob": 0.0
+      }
+    }
+  },
+  "training": {
+    "max_steps": 600,
+    "batch_size": 8,
+    "gradient_accumulation_steps": 8,
+    "optim": "muon_adamw",
+    "learning_rate": 0.0003,
+    "weight_decay": 0.01,
+    "max_grad_norm": 10.0,
+    "lr_scheduler_type": "cosine",
+    "warmup_ratio": 0.02,
+    "lr_end_factor": 0.0,
+    "bf16": true,
+    "eval_steps": 120
+  },
+  "seed": 42,
+  "validation_tables": 8,
+  "eval_seed": 11,
+  "eval_suite": "local"
+}

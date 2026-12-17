@@ -6,25 +6,33 @@ If you already have a checkpoint or an upstream implementation, see [Add a model
 
 ## Train a first model
 
-From the TabKit checkout, run the following on CPU with Python 3.12+.
+From the TabKit checkout, run the following on a BF16-capable GPU with Python 3.12+.
 
 ```bash
-python -m pip install -e '.[trackio]'
-python -m examples.pretrain
+python -m pip install -e '.[kumo-prior,trackio]'
+python -m examples.pretrain --device cuda --workers 4
 trackio show --project tabkit
 ```
 
-The default run initializes a **scaled-down Kumo** with 2,477,714 parameters, trains for 300 steps on batches of eight binary classification tasks, and saves the final weights under `results/pretrain/kumo-gaussian/`. It needs no downloaded weights or datasets. For a quick check, pass `--steps 2 --batch-size 2`. With only the base package installed, use `--no-trackio`. Use `--device cuda` to train on a GPU.
+The [default recipe](../examples/recipes/kumo-stage1.json) uses the data distribution and optimization settings of [Kumo-Small stage 1](https://github.com/NVIDIA/structured-data-models/tree/b6ba860f5b0ae554e93fa677185f7c04e47fb028/train/kumo/tabular) with a **scaled-down Kumo** of 2,477,714 parameters and a 600-step budget. Each update uses 64 online classification tables of 1,024 rows. A full run processes 38,400 tables and saves the final weights under `results/pretrain/kumo-kumo/`. The example uses TabKit's query-weighted loss and local evaluation.
+
+With one, two, four or eight ranks, the default microbatch is eight tables per device. Gradient accumulation uses eight, four, two or one microbatches respectively. Use `--gradient-accumulation-steps` to choose a different number. A four-GPU run can use the following command.
+
+```bash
+torchrun --standalone --nproc-per-node=4 -m examples.pretrain --device cuda --workers 4
+```
+
+`--workers` sets the number of CPU sampling processes per rank. Zero, the default, samples inline. Keep the worker count fixed to reproduce the data stream. With only the base package installed, run a quick CPU check with `python -m examples.pretrain --recipe examples/recipes/gaussian.json --steps 2 --no-trackio`.
 
 Read the output in three stages.
 
-1. **Step 0** measures query cross-entropy on a fixed validation batch before any updates. A model assigning equal probability to both classes has loss about 0.693.
-2. **Training** draws fresh tables at each step. The validation loss uses a fixed batch drawn with a separate seed. These tables never contribute gradients. At the same checkpoints, the example compares the network to a random forest using five-fold cross-validation.
+1. **Step 0** measures query cross-entropy on a fixed validation batch before any updates.
+2. **Training** draws fresh tables at each step. Every 120 updates the default run measures loss on the same eight validation tables drawn with a separate seed. These tables never contribute gradients. At the same checkpoints, the example compares the network to a random forest using five-fold cross-validation.
 3. **Transfer** reloads the final checkpoint and calls `fit` and `predict` on a stratified split of scikit-learn's breast cancer dataset. Here `fit` supplies labeled rows with the network frozen. The last quarter of the real dataset is held out of all the learning-curve evaluations. This last check uses accuracy for classification or RMSE on the diabetes dataset for regression.
 
 ## Compare architectures with one recipe
 
-The [Gaussian](../examples/recipes/gaussian.json), [Kumo SCM](../examples/recipes/kumo.json) and [TabICLv2 graph](../examples/recipes/tabiclv2.json) recipes specify the data and optimization budget independently of the model. Run the same file for each architecture. This example uses the Kumo generator and the three small networks.
+The lightweight [Gaussian](../examples/recipes/gaussian.json), [Kumo SCM](../examples/recipes/kumo.json) and [TabICLv2 graph](../examples/recipes/tabiclv2.json) recipes specify the data and optimization budget independently of the model. Run the same file for each architecture. This example uses the Kumo generator and the three small networks.
 
 ```bash
 python -m pip install -e '.[kumo-prior,tabpfn-v2-native,tabiclv2]'
@@ -63,10 +71,10 @@ See [mixed precision and distributed training](trainer.md#mixed-precision-and-di
 
 ## Choose an optimizer
 
-The example defaults to AdamW at a constant learning rate of `0.003`. The [optimizer registry](trainer.md#choose-an-optimizer) also includes fused AdamW, Adam, SGD, Adagrad and RMSprop. Choose `constant`, `linear` or `cosine` with `--lr-scheduler-type`. To try [Muon + AdamW](trainer.md#combine-muon-and-adamw), run the following from the checkout.
+The example defaults to [Muon + AdamW](trainer.md#combine-muon-and-adamw) with a peak learning rate of `0.0003`, 12 warmup updates and cosine decay to zero. The three lightweight comparison recipes use AdamW at a constant learning rate of `0.003`. The [optimizer registry](trainer.md#choose-an-optimizer) also includes fused AdamW, Adam, SGD, Adagrad and RMSprop. To try the hybrid optimizer with the small Gaussian recipe, run the following from the checkout.
 
 ```bash
-python -m examples.pretrain --model kumo --prior gaussian --optim muon_adamw --steps 100 --no-trackio
+python -m examples.pretrain --recipe examples/recipes/gaussian.json --optim muon_adamw --steps 100 --no-trackio
 ```
 
 The optimizer works independently of `--model` and `--prior`. In this example, `--optim muon_adamw` selects Kumo's [stage 1 optimization settings](https://github.com/NVIDIA/structured-data-models/tree/5560e8ab8274ec941e16c68030109e5e531457f4/train/kumo/tabular) for the small model. The table sizes and step budget stay unchanged.
@@ -102,7 +110,7 @@ trackio show --project tabkit
 
 The [evaluation code](../benchmarks/pretrain.py) samples at most 100 columns and 1,000 rows per dataset. Each table uses five shuffled folds, stratified for classification. `--eval-seed` defaults to 11 and is independent of the training seed. Within each fold, support rows determine constant columns, numerical means, category codes and modes. The model and a 100-tree scikit-learn random forest receive the same fold inputs. The model's own prediction recipe still applies. Forest predictions are computed once at setup. The model runs again at step zero, every `--eval-steps` updates and after the final update.
 
-Predictions are pooled across folds before scoring each table. Normalized RMSE divides RMSE by the population standard deviation of that table's targets. Each dataset has equal weight. The example trains on binary tasks by default, while the classification evaluation also includes multiclass tasks. Use these curves to follow one training run. For official splits, Elo and timing, see the separate [TabArena-Lite benchmark](../benchmarks/tabarena/README.md).
+Predictions are pooled across folds before scoring each table. Normalized RMSE divides RMSE by the population standard deviation of that table's targets. Each dataset has equal weight. The default classification prior samples class budgets from two to ten. Use these curves to follow one training run. For official splits, Elo and timing, see the separate [TabArena-Lite benchmark](../benchmarks/tabarena/README.md).
 
 ### Inspect a run
 
@@ -148,7 +156,7 @@ The [Similarity example](../examples/similarity/) lives entirely outside the bui
 
 ```bash
 python -m examples.similarity --recipe examples/recipes/gaussian.json --steps 5 --no-trackio
-python -m examples.similarity --task regression --steps 5 --no-trackio
+python -m examples.similarity --recipe examples/recipes/gaussian.json --task regression --steps 5 --no-trackio
 ```
 
 1. Copy the [configuration](../examples/similarity/configuration_similarity.py) and choose a unique `model_type`. Declare layer dimensions as dataclass fields so saved checkpoints carry them.
@@ -171,9 +179,9 @@ print(model.predict_proba([[0.2, 0.3], [3.1, 3.5]]))
 
 ## Define a training task
 
-The **prior** is the distribution of tables used for pretraining. The default generator samples two Gaussian clusters with a new direction in each table. The class of a point depends on that table's direction. The model must use its labeled support rows to learn which cluster corresponds to which class.
+The **prior** is the distribution of tables used for pretraining. For a simple example, the Gaussian recipe samples two clusters with a new direction in each table. The class of a point depends on that table's direction. The model must use its labeled support rows to learn which cluster corresponds to which class.
 
-Each generator yields one `tk.TableEpisode` per table. In the default classification example, each episode has 64 rows and eight columns. The [trainer](trainer.md) batches eight independent tables for each update.
+Each generator yields one `tk.TableEpisode` per table. In the Gaussian recipe, each episode has 64 rows and eight columns. The [trainer](trainer.md) batches eight independent tables for each update.
 
 | Episode field | Shape | Meaning |
 |---|---|---|
@@ -190,10 +198,10 @@ Implement `forward(x, y)` on the numerical head with batched features `[B, 64, F
 The following commands initialize scaled-down versions of TabKit's native networks from their configs. Each uses the same Gaussian task stream for a given seed and batch size. No publisher weights are loaded.
 
 ```bash
-python -m pip install -e '.[tabpfn-v2-native,tabiclv2,kumo]'
-python -m examples.pretrain --model tabpfn
-python -m examples.pretrain --model tabicl
-python -m examples.pretrain --model kumo
+python -m pip install -e '.[tabpfn-v2-native,tabiclv2,kumo,trackio]'
+python -m examples.pretrain --model tabpfn --recipe examples/recipes/gaussian.json
+python -m examples.pretrain --model tabicl --recipe examples/recipes/gaussian.json
+python -m examples.pretrain --model kumo --recipe examples/recipes/gaussian.json
 ```
 
 Each family uses the same backbone configuration for classification and regression. The counts below include the task head.
@@ -225,16 +233,16 @@ python -m examples.pretrain --model tabicl --prior kumo --task regression --step
 
 `tk.KumoPrior` adapts [NVIDIA's Kumo recipe](https://github.com/NVIDIA/structured-data-models/tree/5560e8ab8274ec941e16c68030109e5e531457f4/train/kumo/tabular). The following parameters accept fixed values or `(low, high)` pairs.
 
-| Parameter | Default for classification | Pretraining example |
+| Parameter | Default stage 1 example | Lightweight `kumo.json` |
 |---|---|---|
 | `num_rows` | 1,024 | 64 |
 | `num_columns` | 2–100 | 8 |
 | `num_classes` | 2–10 | 2 |
 | `support_fraction` | 0.3–0.9 | 0.75 |
 
-For regression, set `task="regression"` and omit `num_classes`. The sampler drops constant columns, can reject unlearnable tasks and returns unpadded tables. `group_size` controls how many consecutive tables share a sampled layout. `TrainingArguments.batch_size` controls the number of tables in a per-device microbatch. The example sets both to eight.
+For regression, set `task="regression"` and omit `num_classes`. The sampler drops constant columns, can reject unlearnable tasks and returns unpadded tables. `group_size` controls how many consecutive tables share a sampled layout. `TrainingArguments.batch_size` controls the number of tables in a per-device microbatch. The example sets both to eight. The stage 1 recipe sets `keep_trivial_prob=0` and disables relabeling, coarsening, high-cardinality recoding, near-empty and latent-driver missingness, softmax argmax and heavy-tailed regression target warping.
 
-`tk.KumoPrior` preserves the categorical mask and missing values by default. The comparison recipe uses `impute_missing=True` for every architecture, replacing missing standardized values with zero. To vary the generator, pass probability overrides such as `prior_options={"mcar_missingness_prob": 0.1}`. Keep the seed, task settings and group size fixed when comparing architectures.
+`tk.KumoPrior` preserves the categorical mask and missing values by default. When using the CLI without an explicit recipe, the Kumo head keeps missing values and other heads receive zero-imputed standardized values. The lightweight comparison recipe uses `impute_missing=True` for every architecture. To vary the generator, pass probability overrides such as `prior_options={"mcar_missingness_prob": 0.1}`. Keep the seed, task settings and group size fixed when comparing architectures.
 
 ## Use the TabICLv2 data engine
 
@@ -270,7 +278,7 @@ import tabkit as tk
 
 model = tk.AutoModel.from_name(
     "Kumo-Small", task="classification", device="cpu", num_estimators=1,
-    pretrained_dir="results/pretrain/kumo-gaussian",
+    pretrained_dir="results/pretrain/kumo-kumo",
 )
 model.fit([[0., 0.], [0., 1.], [3., 3.], [3., 4.]], ["A", "A", "B", "B"])
 print(model.predict_proba([[0.2, 0.3], [3.1, 3.5]]))

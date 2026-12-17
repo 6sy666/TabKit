@@ -12,14 +12,14 @@ python -m examples.quickstart
 ## Pretrain a model from scratch
 
 ```bash
-python -m pip install -e '.[trackio]'
-python -m examples.pretrain
+python -m pip install -e '.[kumo-prior,trackio]'
+python -m examples.pretrain --device cuda --workers 4
 trackio show --project tabkit
 ```
 
-[pretrain.py](pretrain.py) trains a scaled-down Kumo classifier with [Trainer](../docs/trainer.md), compares it to a random forest every few updates and reloads it for prediction on held-out rows. It uses Gaussian tasks and a local evaluation table by default. Run `python -m examples.pretrain --no-trackio` with the base package alone. Add [`--optim muon_adamw`](../docs/develop-a-model.md#choose-an-optimizer) for Kumo's optimizer groups, warmup and cosine decay.
+[pretrain.py](pretrain.py) trains a scaled-down Kumo classifier for 600 updates using the [Kumo-Small stage 1 example recipe](recipes/kumo-stage1.json). Each update uses 64 online SCM tables of 1,024 rows. [Trainer](../docs/trainer.md) uses BF16, Muon + AdamW and cosine decay. The example compares the current weights with a random forest every 120 steps and reloads the final model for prediction on held-out rows. Set `--workers` to the number of CPU sampling processes per rank. The default is zero for inline sampling.
 
-Use [matched recipes](../docs/develop-a-model.md#compare-architectures-with-one-recipe) to compare architectures or train an [external model](similarity/) in the same loop. Both commands below can run offline.
+For a quick offline CPU check with the base package, use the [lightweight comparison recipes](../docs/develop-a-model.md#compare-architectures-with-one-recipe). They also work with an [external model](similarity/).
 
 ```bash
 python -m examples.pretrain --recipe examples/recipes/gaussian.json --steps 5 --no-trackio

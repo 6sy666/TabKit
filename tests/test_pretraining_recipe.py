@@ -61,11 +61,78 @@ def test_recipe_budget_and_roundtrip(name, tmp_path):
     assert tk.AutoPrior.from_config(settings[0].prior).task == "regression"
 
 
+@pytest.mark.parametrize("world_size", [1, 2, 4, 8])
+def test_default_pretraining_matches_small_stage_one(world_size):
+    recipe = pretrain.resolve_recipe(pretrain.parse_args([]), world_size)
+    prior = tk.AutoPrior.from_config(recipe.prior)
+    assert isinstance(prior, tk.KumoPrior)
+    assert prior.num_rows == 1024 and prior.num_columns == (2, 100)
+    assert prior.num_classes == (2, 10) and prior.support_fraction == (0.3, 0.9)
+    assert not prior.impute_missing and prior.keep_trivial_prob == 0
+    disabled = {
+        "relabel_prob",
+        "coarsen_prob",
+        "high_cardinality_prob",
+        "near_empty_missingness_prob",
+        "latent_driver_missingness_prob",
+        "softmax_argmax_prob",
+    }
+    assert all(prior.prior_options[key] == 0 for key in disabled)
+    assert recipe.tables_per_step == 64
+    settings = recipe.training
+    assert settings.batch_size == prior.group_size == 8
+    assert settings.gradient_accumulation_steps == 8 // world_size
+    assert settings.max_steps == 600 and settings.eval_steps == 120
+    assert settings.optim == "muon_adamw" and settings.learning_rate == 3e-4
+    assert settings.weight_decay == 0.01 and settings.max_grad_norm == 10
+    assert settings.lr_scheduler_type == "cosine" and settings.lr_end_factor == 0
+    assert settings.get_warmup_steps(settings.max_steps) == 12
+    assert settings.bf16 and not settings.fp16
+    assert recipe.eval_suite == "local" and recipe.eval_seed == 11
+
+
+def test_stage_one_cli_overrides():
+    args = pretrain.parse_args(
+        [
+            "--prior",
+            "kumo",
+            "--task",
+            "regression",
+            "--steps",
+            "10",
+            "--batch-size",
+            "2",
+            "--gradient-accumulation-steps",
+            "1",
+            "--optim",
+            "adamw",
+            "--lr",
+            "0.0001",
+            "--fp32",
+        ]
+    )
+    recipe = pretrain.resolve_recipe(args, world_size=4)
+    prior = tk.AutoPrior.from_config(recipe.prior)
+    assert prior.num_classes is None and prior.prior_options["y_heavy_tail_prob"] == 0
+    assert recipe.tables_per_step == 8 and prior.group_size == 2
+    assert recipe.training.optim == "adamw" and recipe.training.learning_rate == 1e-4
+    assert not recipe.training.bf16 and recipe.training.eval_steps == 2
+
+
+def test_explicit_accumulation_allows_other_world_sizes():
+    with pytest.raises(ValueError, match="gradient-accumulation-steps"):
+        pretrain.resolve_recipe(pretrain.parse_args([]), world_size=3)
+    args = pretrain.parse_args(["--gradient-accumulation-steps", "2"])
+    assert pretrain.resolve_recipe(args, world_size=3).tables_per_step == 48
+
+
 def test_recipe_held_out_seed_and_cli_overrides():
     args = pretrain.parse_args(
         [
             "--model",
             "kumo",
+            "--prior",
+            "gaussian",
             "--steps",
             "10",
             "--seed",
@@ -127,9 +194,15 @@ def test_external_recipe_run_and_resume_preserves_forest_history(tmp_path, isola
         [
             "--model",
             "Similarity",
+            "--recipe",
+            str(RECIPES / "gaussian.json"),
             "--task",
             "regression",
             "--steps",
+            "2",
+            "--eval-steps",
+            "1",
+            "--workers",
             "2",
             "--batch-size",
             "2",
@@ -140,6 +213,10 @@ def test_external_recipe_run_and_resume_preserves_forest_history(tmp_path, isola
             str(first),
         ]
     )
+    with pytest.raises(ValueError, match="worker count"):
+        pretrain.main(
+            ["--resume-from-checkpoint", str(first / "checkpoint-1"), "--workers", "0"]
+        )
     assert (
         pretrain.main(
             [

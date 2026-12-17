@@ -5,7 +5,8 @@ import json
 import logging
 import random
 from contextlib import nullcontext
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
+from itertools import chain
 from pathlib import Path
 
 import numpy as np
@@ -24,17 +25,17 @@ def model_config(model, task="classification"):
     if model == "tabicl":
         return "TabICLv2", tk.TabICLV2Config(
             task=task,
-            architecture=dict(
-                embed_dim=64,
-                col_num_blocks=2,
-                row_num_blocks=2,
-                icl_num_blocks=4,
-                col_nhead=4,
-                row_nhead=4,
-                icl_nhead=4,
-                row_num_cls=4,
-                col_num_inds=128,
-            ),
+            architecture={
+                "embed_dim": 64,
+                "col_num_blocks": 2,
+                "row_num_blocks": 2,
+                "icl_num_blocks": 4,
+                "col_nhead": 4,
+                "row_nhead": 4,
+                "icl_nhead": 4,
+                "row_num_cls": 4,
+                "col_num_inds": 128,
+            },
         )
     if model == "kumo":
         return "Kumo-Small", tk.KumoConfig(
@@ -50,8 +51,38 @@ def model_config(model, task="classification"):
 
 
 def gaussian_tasks(task, seed):
-    """Compatibility helper for the default development stream."""
+    """Small Gaussian stream for development and CPU checks."""
     return iter(tk.GaussianPrior(task=task, seed=seed))
+
+
+@dataclass(frozen=True)
+class _ParallelPrior(torch.utils.data.IterableDataset):
+    """Prefetch complete microbatches without sharing seeds across ranks and workers."""
+
+    prior: tk.OnlinePrior
+    batch_size: int
+    workers: int
+    rank: int = 0
+    world_size: int = 1
+    is_infinite = True
+
+    def for_rank(self, rank, world_size):
+        return replace(self, rank=rank, world_size=world_size)
+
+    def __iter__(self):
+        worker = torch.utils.data.get_worker_info()
+        if worker is not None:
+            shard = self.rank + worker.id * self.world_size
+            return iter(self.prior.for_rank(shard, self.workers * self.world_size))
+        batches = torch.utils.data.DataLoader(
+            self,
+            batch_size=self.batch_size,
+            collate_fn=tuple,
+            num_workers=self.workers,
+            multiprocessing_context="spawn",
+            generator=torch.Generator().manual_seed(self.prior.seed),
+        )
+        return chain.from_iterable(batches)
 
 
 def evaluate(name, task, output, device):
@@ -80,6 +111,7 @@ def parse_args(argv=None):
     parser.add_argument("--steps", type=int)
     parser.add_argument("--batch-size", type=int, help="Tables per device and microbatch")
     parser.add_argument("--gradient-accumulation-steps", type=int)
+    parser.add_argument("--workers", type=int, help="CPU sampling workers per rank (default 0)")
     parser.add_argument(
         "--optim", "--optimizer", help="Registered optimizer, e.g. adamw or muon_adamw"
     )
@@ -112,7 +144,7 @@ def resolve_recipe(args, world_size=1):
     if args.resume_from_checkpoint and recipe_path is None:
         recipe_path = args.resume_from_checkpoint.parent / "recipe.json"
     folder = Path(__file__).with_name("recipes")
-    base = tk.PretrainingRecipe.load(recipe_path or folder / "gaussian.json")
+    base = tk.PretrainingRecipe.load(recipe_path or folder / "kumo-stage1.json")
     name = args.prior or base.prior.name
     prior = base.prior
     if name != prior.name:
@@ -128,9 +160,17 @@ def resolve_recipe(args, world_size=1):
     if task == "regression" and name in ("kumo", "tabiclv2"):
         options.pop("num_classes", None)
         options.pop("max_classes", None)
+    if not recipe_path and name == "kumo" and args.model not in (None, "kumo"):
+        options["impute_missing"] = True
     if args.seed is not None:
         options["seed"] = args.seed + 1
     settings = asdict(base.training)
+    if not recipe_path and args.gradient_accumulation_steps is None:
+        # Keep one eight-table group per microbatch and share the updates across ranks.
+        groups, remainder = divmod(base.training.gradient_accumulation_steps, world_size)
+        if remainder:
+            raise ValueError("Set --gradient-accumulation-steps when ranks do not divide 8")
+        settings["gradient_accumulation_steps"] = groups
     if args.optim is not None and (args.optim != settings["optim"] or not recipe_path):
         hybrid = args.optim == "muon_adamw"
         settings.update(
@@ -206,6 +246,9 @@ def run_pretraining(args, device):
     torch.manual_seed(recipe.seed)
     stream, validation = recipe.datasets()
     task = stream.task
+    workers = args.workers or 0
+    if workers:
+        stream = _ParallelPrior(stream, settings.batch_size, workers)
     name, config = model_config(args.model, task)
     factory = (
         tk.AutoModelForTabularClassification
@@ -214,22 +257,23 @@ def run_pretraining(args, device):
     )
     head = factory.from_config(config).to(device)
     count = sum(p.numel() for p in head.parameters())
-    metadata = dict(
-        model=args.model,
-        parameters=count,
-        task=task,
-        prior=recipe.prior.name,
-        tables_per_step=recipe.tables_per_step,
-        world_size=recipe.world_size,
-        seed=recipe.seed,
-        eval_suite=recipe.eval_suite,
-        eval_seed=recipe.eval_seed,
-    )
+    metadata = {
+        "model": args.model,
+        "parameters": count,
+        "task": task,
+        "prior": recipe.prior.name,
+        "tables_per_step": recipe.tables_per_step,
+        "world_size": recipe.world_size,
+        "workers": workers,
+        "seed": recipe.seed,
+        "eval_suite": recipe.eval_suite,
+        "eval_seed": recipe.eval_seed,
+    }
     benchmark = None
     tracking = nullcontext()
     if main:
         print(
-            f"{type(head).__name__} | {count:,} parameters | {stream.__class__.__name__} | "
+            f"{type(head).__name__} | {count:,} parameters | {recipe.prior.name} prior | "
             f"{settings.optim} | {settings.lr_scheduler_type} lr {settings.learning_rate:g} | "
             f"{recipe.tables_per_step} tables/update",
             flush=True,
@@ -280,6 +324,12 @@ def main(argv=None):
         if args.model and previous["model"] != args.model:
             raise ValueError("Checkpoint requires the original model")
         args.model = previous["model"]
+        workers = previous.get("workers", 0)
+        if args.workers is not None and args.workers != workers:
+            raise ValueError("Checkpoint replay requires the original worker count")
+        args.workers = workers
+    if args.workers is not None and args.workers < 0:
+        raise ValueError("--workers must be nonnegative")
     args.model = args.model or "kumo"
     logging.basicConfig(format="%(message)s")
     logging.getLogger("tabkit.trainer").setLevel(logging.INFO)
