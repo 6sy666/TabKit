@@ -135,8 +135,9 @@ def _evaluate(head, X, y, categorical, validation):
         predicted = prediction.labels
         expected = classification_labels(labels, len(predicted))
         return float(np.mean(predicted == expected))
-    expected = regression_targets(labels, len(prediction.mean))
-    return float(np.sqrt(np.mean((prediction.mean - expected) ** 2)))
+    point = prediction if isinstance(prediction, np.ndarray) else prediction.mean
+    expected = regression_targets(labels, len(point))
+    return float(np.sqrt(np.mean((point - expected) ** 2)))
 
 
 class FineTuningMixin:
@@ -161,11 +162,15 @@ class FineTuningMixin:
         validation_data=None,
         seed=0,
         log_fn=None,
+        training_args=None,
+        callbacks=(),
+        resume_from_checkpoint=None,
     ) -> FineTuneResult:
         """Update trainable parameters with a registered optimizer (default AdamW).
 
-        Passing validation_data=(X_val, y_val) restores the best weights,
-        including the original model if no epoch improves on it. Use
+        By default validation_data=(X_val, y_val) restores the best weights.
+        Supplying training_args replaces the short-form optimization and
+        model selection defaults. Use
         training_batches and batch_loss directly for custom training loops.
         """
         from .trainer import Trainer
@@ -185,9 +190,11 @@ class FineTuningMixin:
         def evaluate(head):
             return _evaluate(head, X, y, categorical_columns, validation_data)
 
+        if training_args is not None and (epochs != 1 or lr != 1e-5 or optim != "adamw"):
+            raise ValueError("Use training_args or epochs, lr and optim")
         result = Trainer(
             self,
-            TrainingArguments(
+            training_args or TrainingArguments(
                 epochs=epochs, learning_rate=lr, optim=optim,
                 load_best_model_at_end=validation_data is not None,
             ),
@@ -195,7 +202,8 @@ class FineTuningMixin:
             eval_fn=evaluate if validation_data is not None else None,
             greater_is_better=metric == "accuracy",
             log_fn=log_fn,
-        ).train()
+            callbacks=callbacks,
+        ).train(resume_from_checkpoint=resume_from_checkpoint)
         return FineTuneResult(
             result.train_loss, result.steps, metric, result.validation, result.best_epoch
         )

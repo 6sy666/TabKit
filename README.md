@@ -148,7 +148,9 @@ Use [row embeddings and member predictions](docs/predictions.md) as inputs to an
 
 Use [Trainer](docs/trainer.md) to [pretrain a model from scratch](docs/develop-a-model.md) or [fine-tune a checkpoint](docs/finetuning.md) on your own tables. Choose the architecture, [optimizer](docs/trainer.md#choose-an-optimizer) and training data independently.
 
-[KumoPrior](docs/develop-a-model.md#use-the-kumo-data-engine) and [TabICLV2Prior](docs/develop-a-model.md#use-the-tabiclv2-data-engine) generate classification and regression tasks online. The [pretraining example](docs/develop-a-model.md#compare-against-random-forest) logs learning curves against a random forest in Trackio.
+[KumoPrior](docs/develop-a-model.md#use-the-kumo-data-engine) and [TabICLV2Prior](docs/develop-a-model.md#use-the-tabiclv2-data-engine) generate classification and regression tasks online. Use [one pretraining recipe](docs/develop-a-model.md#compare-architectures-with-one-recipe) across different architectures, including [your own model](docs/develop-a-model.md#train-an-original-architecture). The [pretraining example](docs/develop-a-model.md#compare-against-random-forest) logs learning curves against a random forest in Trackio.
+
+Trainer supports [mixed precision, gradient accumulation and distributed training](docs/trainer.md#mixed-precision-and-distributed-training), [callbacks and early stopping](docs/trainer.md#callbacks-and-early-stopping), and [resuming from checkpoints](docs/trainer.md#save-and-restore-optimization-state).
 
 <a id="quickstart"></a>
 

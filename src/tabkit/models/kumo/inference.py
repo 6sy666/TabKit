@@ -55,7 +55,7 @@ def estimate_memory(config, rows, columns, classes, dtype):
     workspace, full_row_kv, column_kv = _memory_terms(
         config, rows, columns, classes, dtype
     )
-    heads = config.preset.num_icl_heads
+    heads = config.num_icl_heads
     query_heads = config.preset.query_kv_heads or heads
     row_kv = full_row_kv * query_heads // heads * config.num_icl_layers
     width = min(2 * columns, config.max_features)

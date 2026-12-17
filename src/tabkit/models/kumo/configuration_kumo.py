@@ -45,6 +45,7 @@ class KumoConfig(FP8ICLConfigMixin, MemberwiseConfig):
     icl_channels: int | None = None
     num_embedding_layers: int | None = None
     num_icl_layers: int | None = None
+    num_icl_heads: int | None = None
     num_readout_tokens: int = 4
 
     max_features: int = DEFAULT_MAX_FEATURES
@@ -87,6 +88,7 @@ class KumoConfig(FP8ICLConfigMixin, MemberwiseConfig):
             "icl_channels",
             "num_embedding_layers",
             "num_icl_layers",
+            "num_icl_heads",
         ):
             if getattr(self, name) is None:
                 object.__setattr__(self, name, getattr(self.preset, name))
@@ -95,13 +97,18 @@ class KumoConfig(FP8ICLConfigMixin, MemberwiseConfig):
             < 1
         ):
             raise ValueError("Kumo layer and token counts must be positive")
+        if type(self.num_icl_heads) is not int or self.num_icl_heads < 1:
+            raise ValueError("num_icl_heads must be a positive integer")
+        kv_heads = self.preset.query_kv_heads
+        if kv_heads is not None and self.num_icl_heads % kv_heads:
+            raise ValueError(f"num_icl_heads must be divisible by {kv_heads} for {self.size}")
         if (
             min(self.cell_channels, self.icl_channels) <= 0
             or self.cell_channels % 8
-            or self.icl_channels % self.preset.num_icl_heads
+            or self.icl_channels % self.num_icl_heads
         ):
             raise ValueError(
-                f"Kumo cell width must be divisible by 8 and ICL width by {self.preset.num_icl_heads}"
+                f"Kumo cell width must be divisible by 8 and ICL width by {self.num_icl_heads}"
             )
         if self.readout not in {"concat", "gated"}:
             raise ValueError(f"Unknown Kumo row readout: {self.readout}")

@@ -22,8 +22,8 @@ def task():
     return tk.TabularTask(x[:48], y[:48], x[48:], y_query=y[48:])
 
 config = tk.KumoConfig(
-    cell_channels=16, icl_channels=32, num_readout_tokens=2,
-    num_embedding_layers=1, num_icl_layers=2,
+    cell_channels=64, icl_channels=256, num_icl_heads=4, num_readout_tokens=4,
+    num_embedding_layers=2, num_icl_layers=4,
 )
 head = tk.AutoModelForTabularClassification.from_config(config)
 trainer = tk.Trainer(
@@ -49,44 +49,55 @@ Use one representation per batch. The trainer only consumes the source. Sampling
 |---|---|---|
 | `tk.TabularTask` | Raw tables, including mixed columns and string labels | `TabularBatch.from_tasks` fits the encodings on support rows |
 | `tk.TableEpisode` | Already encoded and normalized tensors, including [KumoPrior](develop-a-model.md#use-the-kumo-data-engine) and [TabICLV2Prior](develop-a-model.md#use-the-tabiclv2-data-engine) | Episodes keep their categorical masks and class order |
-| `tk.TabularBatch` | Custom groups or `tk.training_batches` | One optimizer update per batch. Leave `batch_size=1` |
+| `tk.TabularBatch` | Custom groups or `tk.training_batches` | One microbatch per item. Leave `batch_size=1` |
 
 Tables can have different shapes. The head groups compatible shapes for the forward pass. The default `head.batch_loss` averages over query rows and passes only support labels to the network. Classification uses class IDs in the range of the episode's vocabulary. Regression uses the head's mean, quantile or bucket objective.
 
-For finite data, supply a repeatable iterable or a function `train_dataset(epoch)` that creates a fresh iterator for each zero-based epoch. For an infinite stream, set `max_steps`. This overrides `epochs` and stops after exactly that many updates. A finite source that ends early must be repeatable to fill the budget. A one-shot generator works for a single pass.
+For finite data, supply a repeatable iterable or a function `train_dataset(epoch)` that creates a fresh iterator for each zero-based epoch. For an infinite stream, set `max_steps`. This overrides `epochs` and counts successful optimizer updates. A finite source that ends early must be repeatable to fill the budget. A one-shot generator works for a single pass.
 
 ## Use an online prior
 
-Install the optional engine with `python -m pip install -e '.[kumo-prior]'` from the repository root. To switch the example above to Kumo tasks, keep the same model construction and replace the trainer setup with the following.
+A prior is a repeatable source of encoded tables. `tk.list_priors()` lists the available constructors. `gaussian` only needs the base package. Install `.[kumo-prior]` for [Kumo](develop-a-model.md#use-the-kumo-data-engine) or `.[tabiclv2-prior]` for [TabICLv2](develop-a-model.md#use-the-tabiclv2-data-engine). Optional engines load on first iteration.
 
 ```python
 from itertools import islice
 
-stream = iter(tk.KumoPrior(
-    task="classification", num_rows=64, num_columns=8, num_classes=2,
-    support_fraction=0.75, group_size=4, seed=43,
-))
-validation = list(islice(stream, 4))
+config = tk.PriorConfig("gaussian", {
+    "task": "classification", "num_rows": (48, 64), "num_columns": 8,
+    "support_fraction": 0.75, "group_size": 4, "seed": 43,
+})
+config.save_pretrained("results/stream")
+source = tk.AutoPrior.from_pretrained("results/stream")
+validation = list(islice(tk.AutoPrior.from_config(config, seed=44), 4))
 trainer = tk.Trainer(
     head,
     tk.TrainingArguments(max_steps=20, batch_size=4, learning_rate=0.003, eval_steps=5),
-    train_dataset=stream,
+    train_dataset=source,
     eval_dataset=validation,
 )
 history = trainer.train()
 print(history.validation_steps, history.validation)
 ```
 
-For [TabICLv2 graph tasks](develop-a-model.md#use-the-tabiclv2-data-engine), install `.[tabiclv2-prior]` and replace only the stream definition above.
+`tk.AutoPrior.from_name("kumo", num_classes=2, seed=43)` builds the engine directly. `prior_config.json` stores the name and constructor arguments. A fresh iterator replays the seed. Give validation its own seed. For parallel CPU sampling, use `torch.utils.data.DataLoader(source, batch_size=None, num_workers=2)` and keep the worker count fixed.
+
+### Register a generator
+
+Subclass `tk.OnlinePrior` and implement `__iter__` yielding `tk.TableEpisode` objects. Keep sampling reproducible, use local random generators and isolate worker seeds. An existing prior can also supply the sampling code for a new distribution.
 
 ```python
-stream = iter(tk.TabICLV2Prior(
-    task="classification", num_rows=64, num_columns=8, max_classes=2,
-    support_fraction=0.75, group_size=4, seed=43,
-))
+from dataclasses import dataclass
+
+@dataclass(kw_only=True)
+class WidePrior(tk.GaussianPrior):
+    num_columns: int = 32
+    num_rows: int = 128
+
+tk.register_prior("wide", WidePrior)
+wide = tk.AutoPrior.from_name("wide", seed=43)
 ```
 
-The iterator advances past the validation tasks before the first update. Starting a second iterator from the same seed would replay them. To generate tables in parallel, wrap a prior in `torch.utils.data.DataLoader(prior, batch_size=None, num_workers=2)` and consume a single iterator as above. Each worker has a separate random stream. Keep the worker count fixed when comparing runs.
+Register the name once per process before loading its configuration. A custom finite source needs only the iterable or epoch factory interface. See [matched pretraining runs](develop-a-model.md#compare-architectures-with-one-recipe) to reuse the same generator across models.
 
 ## Choose an optimizer
 
@@ -166,26 +177,57 @@ The [grouping rules](../src/tabkit/trainer_optimizer.py) also recognize the labe
 - **Results.** `train()` updates the head in place, invalidates old prediction contexts and leaves it in evaluation mode. `TrainResult.train_loss` contains a query-weighted mean for each complete or partial epoch. `validation_steps` aligns with `validation`. `best_step` and `best_epoch` identify the best score, including the initial model at zero.
 - **Device and saving.** Move the head to the desired device before creating the trainer. The head transfers each group at forward time. `head.save_pretrained(path)` saves weights and configuration for [reloading](checkpoints.md). To keep the optimizer moments and scheduler position, see [Save and restore optimization state](#save-and-restore-optimization-state).
 
-## Save and restore optimization state
+## Mixed precision and distributed training
 
-For a checkpoint at an update boundary, save the current weights and both state dictionaries together. Use the same model, trainable parameters and schedule configuration when restoring.
+`batch_size` counts tables per device and microbatch. With built-in priors, a full update uses `batch_size × gradient_accumulation_steps × world_size` tables. The loss and gradient weight each microbatch by its actual query count. A short final window is flushed at the end of each epoch. Clipping, scheduling and step counters run once per optimizer update. A preassembled `TabularBatch` may itself contain multiple tables.
 
-```python
-torch.save({
-    "model": trainer.model.state_dict(),
-    "optimizer": trainer.optimizer.state_dict(),
-    "scheduler": trainer.lr_scheduler.state_dict(),
-}, "training.pt")
+Set `bf16=True` for CPU or supported GPUs, or `fp16=True` for CUDA with dynamic gradient scaling. Parameters and optimizer state stay in full precision. An FP16 overflow consumes those batches and skips the update and schedule advance. Validation runs outside autocast.
 
-state = torch.load("training.pt", map_location="cpu", weights_only=True)
-head.load_state_dict(state["model"])
-restored = tk.Trainer(head, trainer.args, train_dataset=stream)
-restored.create_optimizer_and_scheduler(trainer.args.max_steps)
-restored.optimizer.load_state_dict(state["optimizer"])
-restored.lr_scheduler.load_state_dict(state["scheduler"])
+```bash
+torchrun --standalone --nproc-per-node=2 -m examples.pretrain --device cuda --bf16 \
+    --model kumo --batch-size 2 --gradient-accumulation-steps 2 --save-steps 50 \
+    --output results/pretrain/two-gpus --no-trackio
 ```
 
-This restores the optimizer moments and scheduler position. Calling `train()` starts a fresh training budget and step counter. For exact continuation, also track completed steps, random states and the data stream position. With `load_best_model_at_end=True`, the model can hold earlier weights while the optimizer still holds its final state.
+In your own script, create the head and run `Trainer` inside `with tk.distributed_training("cuda") as device:`. Move the head to `device` before constructing the trainer. The context uses the local rank, initializes NCCL for CUDA or Gloo for CPU, and accepts an existing process group. Trainer wraps the loss in DistributedDataParallel and synchronizes gradients on the last microbatch of each update.
+
+Pass the prior object directly so each rank generates its own seeded tables. Other sources must expose the same ordered batches on every rank. Trainer partitions them by batch index, including uneven tails. Avoid an additional distributed sampler. A custom stream can implement `for_rank(rank, world_size)` to provide its own shard with the same number of batches on every rank. Only rank zero validates, runs callbacks and writes files. Keep the output directory visible to all ranks when resuming.
+
+## Callbacks and early stopping
+
+```python
+class SaveBest(tk.TrainerCallback):
+    def on_evaluate(self, args, state, control, *, score, **kwargs):
+        if state.global_step and state.global_step == state.best_step:
+            control.should_save = True
+
+trainer = tk.Trainer(
+    head,
+    tk.TrainingArguments(
+        max_steps=100, eval_steps=10, logging_steps=5,
+        output_dir="results/run", save_steps=20, load_best_model_at_end=True,
+    ),
+    train_dataset=source, eval_dataset=validation,
+    callbacks=[SaveBest(), tk.EarlyStoppingCallback(patience=3, threshold=0.001)],
+)
+history = trainer.train()
+```
+
+Callbacks receive `TrainingArguments`, `TrainerState`, `TrainerControl` and the model. Implement `on_train_begin`, `on_step_end`, `on_evaluate`, `on_log`, `on_save` or `on_train_end`. In `on_step_end` set `control.should_evaluate`, `should_log`, `should_save` or `should_training_stop`. Evaluation can add scalar values to `metrics` before logging. Save events receive `checkpoint` after writing. Implement `state_dict()` and `load_state_dict(state)` for persistent counters, using tensors and plain Python values compatible with `weights_only=True`.
+
+Early stopping uses the primary validation score, including the initial baseline. Patience counts consecutive checks with no improvement above the threshold. `greater_is_better` sets the direction. Best-weight selection uses the best absolute score. The example [Random Forest callback](../benchmarks/pretrain.py) records secondary metrics and preserves earlier CSV rows across restarts.
+
+## Save and restore optimization state
+
+`save_steps=N` writes `output_dir/checkpoint-N/trainer.pt` at each multiple of N. To continue an interrupted run, recreate the same head, source, validation, settings and callbacks. Pass the checkpoint directory to the training call.
+
+```python
+history = trainer.train(resume_from_checkpoint="results/run/checkpoint-20")
+```
+
+A checkpoint includes the current weights, optimizer, scheduler, scaler, epoch totals, step counters, best score and any retained best weights, callback state and per-rank random states. Saving precedes final best-weight restoration. Use `head.save_pretrained(path)` for the inference export.
+
+Keep the same world size, precision, batch layout, trainable parameters and schedule. Resume replays the consumed batches of the current epoch from its start, then restores the saved random states. Replay time grows with the number of consumed batches. Use repeatable sources with their own seeded generators or a deterministic epoch factory. A live iterator, external service or changing dataset cannot guarantee the same sequence. Bitwise equality also depends on the underlying kernels and hardware.
 
 ## Log training with Trackio
 
@@ -207,6 +249,6 @@ finally:
     run.finish()
 ```
 
-Run `trackio show --project tabkit` to inspect the curves. The library accepts any `log_fn(metrics, step=step)` and imports no tracking client itself. With validation enabled, step zero contains the initial score. Each optimizer update gets one record. `eval/loss` denotes query loss and `eval/score` denotes a custom `eval_fn` score.
+Run `trackio show --project tabkit` to inspect the curves. The library accepts any `log_fn(metrics, step=step)` and imports no tracking client itself. With validation enabled, step zero contains the initial score. By default each optimizer update gets one record. Use `logging_steps` to reduce the frequency between validation checks. `eval/loss` denotes query loss and `eval/score` denotes a custom `eval_fn` score.
 
 To monitor additional metrics, pass `eval_metrics(model, step)` alongside `eval_dataset` or `eval_fn`. This callable runs in evaluation mode without gradients and returns a dictionary of scalars. The trainer merges those values into the corresponding record and selects weights using the original validation metric. See the [five-fold Random Forest comparison](develop-a-model.md#compare-against-random-forest).

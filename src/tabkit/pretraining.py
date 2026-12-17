@@ -1,0 +1,71 @@
+"""Model-independent, portable recipes for training on synthetic tables."""
+
+import json
+from dataclasses import asdict, dataclass, replace
+from itertools import islice
+from pathlib import Path
+
+from .prior import AutoPrior, PriorConfig
+from .training_args import TrainingArguments
+
+
+@dataclass(frozen=True, kw_only=True)
+class PretrainingRecipe:
+    """Fix the task stream, initialization seed, validation set and update budget."""
+
+    prior: PriorConfig
+    training: TrainingArguments
+    seed: int = 42
+    validation_tables: int = 8
+    world_size: int = 1
+    eval_seed: int = 11
+    eval_suite: str = "local"
+    early_stopping_patience: int | None = None
+
+    def __post_init__(self):
+        if self.training.max_steps is None:
+            raise ValueError("Pretraining recipes require max_steps")
+        for key in ("world_size", "validation_tables", "early_stopping_patience"):
+            value = getattr(self, key)
+            if key == "early_stopping_patience" and value is None:
+                continue
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{key} must be a positive integer")
+
+    @property
+    def tables_per_step(self):
+        return (
+            self.world_size * self.training.batch_size * self.training.gradient_accumulation_steps
+        )
+
+    def for_world_size(self, world_size):
+        """Adjust the per-device microbatch while preserving tables per update."""
+        if world_size < 1:
+            raise ValueError("world_size must be positive")
+        batch, remainder = divmod(
+            self.tables_per_step, world_size * self.training.gradient_accumulation_steps
+        )
+        if remainder:
+            raise ValueError("Recipe batch cannot be split evenly across this world_size")
+        return replace(
+            self, world_size=world_size, training=replace(self.training, batch_size=batch)
+        )
+
+    def datasets(self):
+        train = AutoPrior.from_config(self.prior)
+        validation = replace(train, seed=train.seed + 1)
+        return train, list(islice(validation, self.validation_tables))
+
+    def save(self, path):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = asdict(self)
+        data["training"].pop("output_dir")
+        path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+    @classmethod
+    def load(cls, path):
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data["prior"] = PriorConfig(**data["prior"])
+        data["training"] = TrainingArguments(**data["training"])
+        return cls(**data)

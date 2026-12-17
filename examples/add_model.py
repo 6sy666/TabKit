@@ -4,48 +4,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
-from torch import nn
 
 import tabkit as tk
-
-
-class SimilarityConfig(tk.NumericalICLConfig):
-    model_type = "similarity"
-
-
-class SimilarityModel(tk.CachedNumericalICLModel):
-    config_class = SimilarityConfig
-    supports_input_grad = True
-
-    def __init__(self, config):
-        super().__init__(config)
-        self.scale = nn.Parameter(torch.ones(()))
-
-    def encode_support(self, x, y):
-        if self.task == "classification":
-            values = nn.functional.one_hot(y.long(), self.config.max_classes)
-        else:
-            values = y.unsqueeze(-1)
-        return x * self.scale, values.to(x)
-
-    def decode_query(self, query, state):
-        keys, values = state
-        weights = (query @ keys.transpose(-1, -2)).softmax(-1)
-        scores = weights @ values
-        return scores if self.task == "classification" else scores.squeeze(-1)
-
-
-def register():
-    tk.register_family(
-        catalog_name="Similarity",
-        classification=SimilarityModel,
-        regression=SimilarityModel,
-        checkpoint={
-            "classification": "classification/model.safetensors",
-            "regression": "regression/model.safetensors",
-        },
-        profile={"num_estimators": 2},
-    )
+from examples.similarity import SimilarityConfig, SimilarityModel, register
 
 
 def main():

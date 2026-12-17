@@ -19,6 +19,13 @@ trackio show --project tabkit
 
 [pretrain.py](pretrain.py) trains a scaled-down Kumo classifier with [Trainer](../docs/trainer.md), compares it to a random forest every few updates and reloads it for prediction on held-out rows. It uses Gaussian tasks and a local evaluation table by default. Run `python -m examples.pretrain --no-trackio` with the base package alone. Add [`--optim muon_adamw`](../docs/develop-a-model.md#choose-an-optimizer) for Kumo's optimizer groups, warmup and cosine decay.
 
+Use [matched recipes](../docs/develop-a-model.md#compare-architectures-with-one-recipe) to compare architectures or train an [external model](similarity/) in the same loop. Both commands below can run offline.
+
+```bash
+python -m examples.pretrain --recipe examples/recipes/gaussian.json --steps 5 --no-trackio
+python -m examples.similarity --recipe examples/recipes/gaussian.json --steps 5 --no-trackio
+```
+
 To [evaluate on subsampled TabArena tables](../docs/develop-a-model.md#compare-against-random-forest) with online training data, install `.[pretrain]` and pass `--eval-suite tabarena` with either `--prior kumo` or [`--prior tabiclv2`](../docs/develop-a-model.md#use-the-tabiclv2-data-engine). Pass `--task regression` to train a regressor. The [model development guide](../docs/develop-a-model.md) also covers TabPFNv2 and TabICLv2.
 
 ## Compare preprocessing and pooling

@@ -1,11 +1,16 @@
-"""Pretrain a tiny model on fresh tables, then predict on a real one."""
+"""Pretrain a small model on fresh tables, then predict on a real one."""
 
 import argparse
+import json
 import logging
-from itertools import islice
+import random
+from contextlib import nullcontext
+from dataclasses import asdict, replace
 from pathlib import Path
 
+import numpy as np
 import torch
+import torch.distributed as dist
 
 import tabkit as tk
 from benchmarks.pretrain import ForestBenchmark, transfer_split
@@ -13,53 +18,40 @@ from examples._tracking import tracking_arguments, tracking_run
 
 
 def model_config(model, task="classification"):
+    """Size each backbone for classification and reuse it for regression."""
     if model == "tabpfn":
-        return "TabPFNv2", tk.TabPFNV2Config(task=task, emsize=32, nhead=4, nlayers=2)
+        return "TabPFNv2", tk.TabPFNV2Config(task=task, emsize=96, nhead=4, nlayers=3)
     if model == "tabicl":
         return "TabICLv2", tk.TabICLV2Config(
             task=task,
             architecture=dict(
-                embed_dim=16,
-                col_num_blocks=1,
-                row_num_blocks=1,
-                icl_num_blocks=2,
-                col_nhead=2,
-                row_nhead=2,
-                icl_nhead=2,
-                row_num_cls=2,
-                col_num_inds=4,
+                embed_dim=64,
+                col_num_blocks=2,
+                row_num_blocks=2,
+                icl_num_blocks=4,
+                col_nhead=4,
+                row_nhead=4,
+                icl_nhead=4,
+                row_num_cls=4,
+                col_num_inds=128,
             ),
         )
     if model == "kumo":
         return "Kumo-Small", tk.KumoConfig(
             task=task,
-            cell_channels=16,
-            icl_channels=32,
-            num_readout_tokens=2,
-            num_embedding_layers=1,
-            num_icl_layers=2,
+            cell_channels=64,
+            icl_channels=256,
+            num_icl_heads=4,
+            num_readout_tokens=4,
+            num_embedding_layers=2,
+            num_icl_layers=4,
         )
-    raise ValueError(model)
+    return model, tk.AutoConfig.for_model(model, interface="native", task=task)
 
 
 def gaussian_tasks(task, seed):
-    """A fresh direction in each table defines two clusters or a regression slope."""
-    rng = torch.Generator().manual_seed(seed)
-    while True:
-        direction = torch.randn(8, generator=rng)
-        x = torch.randn(64, 8, generator=rng)
-        classes = ()
-        if task == "classification":
-            y = torch.randint(2, (64,), generator=rng)
-            y[1] = 1 - y[0]  # The support set contains both classes.
-            x += (2 * y[:, None] - 1) * direction
-            classes = (0, 1)
-        else:
-            y = x @ direction
-            y = (y - y[:48].mean()) / y[:48].std(correction=0).clamp_min(1e-6)
-        std, mean = torch.std_mean(x[:48], dim=0)
-        x = (x - mean) / std.clamp_min(1e-6)
-        yield tk.TableEpisode(x, y[:48], torch.zeros(8, dtype=torch.bool), y[48:], classes)
+    """Compatibility helper for the default development stream."""
+    return iter(tk.GaussianPrior(task=task, seed=seed))
 
 
 def evaluate(name, task, output, device):
@@ -74,128 +66,226 @@ def evaluate(name, task, output, device):
         print(f"Diabetes test RMSE {((prediction - truth) ** 2).mean() ** 0.5:.3f}")
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", help="kumo, tabpfn, tabicl or a registered family")
     parser.add_argument(
-        "--model",
-        choices=["kumo", "tabpfn", "tabicl"],
-        default="kumo",
-        help="Scaled-down architecture (default: kumo)",
+        "--plugin", action="append", default=[], help="Load a trusted installed plugin"
     )
     parser.add_argument(
-        "--prior",
-        choices=["gaussian", "kumo", "tabiclv2"],
-        default="gaussian",
-        help="Generate fresh tasks on CPU using Gaussian clusters (default), Kumo or TabICLv2",
+        "--recipe", type=Path, help="JSON recipe. Explicit CLI settings override it"
     )
+    parser.add_argument("--prior", help="Registered generator, e.g. gaussian, kumo or tabiclv2")
+    parser.add_argument("--task", choices=["classification", "regression"])
+    parser.add_argument("--steps", type=int)
+    parser.add_argument("--batch-size", type=int, help="Tables per device and microbatch")
+    parser.add_argument("--gradient-accumulation-steps", type=int)
     parser.add_argument(
-        "--task", choices=["classification", "regression"], default="classification"
+        "--optim", "--optimizer", help="Registered optimizer, e.g. adamw or muon_adamw"
     )
-    parser.add_argument("--steps", type=int, default=300)
-    parser.add_argument("--batch-size", type=int, default=8)
-    parser.add_argument(
-        "--optim",
-        "--optimizer",
-        choices=tk.list_optimizers(),
-        default="adamw",
-        help="muon_adamw uses Kumo stage 1 optimization defaults",
-    )
-    parser.add_argument("--lr", type=float, help="Peak LR (AdamW 0.003, Muon + AdamW 0.0003)")
-    parser.add_argument("--weight-decay", type=float, default=0.01)
+    parser.add_argument("--lr", type=float)
+    parser.add_argument("--weight-decay", type=float)
     parser.add_argument("--grad-clip", type=float)
     parser.add_argument("--lr-scheduler-type", choices=["constant", "linear", "cosine"])
     parser.add_argument("--warmup-ratio", "--warmup-proportion", type=float)
-    parser.add_argument("--lr-end-factor", type=float, default=0.0)
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--lr-end-factor", type=float)
+    parser.add_argument("--seed", type=int)
     parser.add_argument("--device", default="cpu")
+    precision = parser.add_mutually_exclusive_group()
+    for name in ("bf16", "fp16", "fp32"):
+        precision.add_argument(f"--{name}", action="store_true")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--eval-suite", choices=["local", "tabarena"], default="local")
-    parser.add_argument("--eval-seed", type=int, default=11)
-    parser.add_argument(
-        "--eval-steps", type=int, help="Updates between checks (default: steps // 5)"
-    )
+    parser.add_argument("--eval-suite", choices=["local", "tabarena"])
+    parser.add_argument("--eval-seed", type=int)
+    parser.add_argument("--eval-steps", type=int)
+    parser.add_argument("--save-steps", type=int)
+    parser.add_argument("--logging-steps", type=int)
+    parser.add_argument("--resume-from-checkpoint", type=Path)
+    parser.add_argument("--early-stopping-patience", type=int)
     tracking_arguments(parser, enabled=True)
-    args = parser.parse_args()
-    # Resolve the recipe before starting Trackio so it logs the effective settings.
-    hybrid = args.optim == "muon_adamw"
-    if args.lr is None:
-        args.lr = 3e-4 if hybrid else 0.003
-    if args.grad_clip is None:
-        args.grad_clip = 10.0 if hybrid else 1.0
-    if args.lr_scheduler_type is None:
-        args.lr_scheduler_type = "cosine" if hybrid else "constant"
-    if args.warmup_ratio is None:
-        args.warmup_ratio = 0.02 if hybrid and args.lr_scheduler_type == "cosine" else 0.0
-    if min(args.steps, args.batch_size) < 1 or args.lr <= 0:
-        parser.error("steps, batch size and learning rate must be positive")
+    return parser.parse_args(argv)
 
-    if args.eval_steps is None:
-        args.eval_steps = max(1, args.steps // 5)
-    settings = tk.TrainingArguments(
-        max_steps=args.steps,
-        batch_size=args.batch_size,
-        learning_rate=args.lr,
-        eval_steps=args.eval_steps,
-        optim=args.optim,
-        max_grad_norm=args.grad_clip,
-        weight_decay=args.weight_decay,
-        lr_scheduler_type=args.lr_scheduler_type,
-        warmup_ratio=args.warmup_ratio,
-        lr_end_factor=args.lr_end_factor,
+
+def resolve_recipe(args, world_size=1):
+    """Apply CLI overrides to a portable recipe after registration and device setup."""
+    recipe_path = args.recipe
+    if args.resume_from_checkpoint and recipe_path is None:
+        recipe_path = args.resume_from_checkpoint.parent / "recipe.json"
+    folder = Path(__file__).with_name("recipes")
+    base = tk.PretrainingRecipe.load(recipe_path or folder / "gaussian.json")
+    name = args.prior or base.prior.name
+    prior = base.prior
+    if name != prior.name:
+        if name in ("kumo", "tabiclv2", "gaussian"):
+            prior = tk.PretrainingRecipe.load(folder / f"{name}.json").prior
+        else:
+            prior = tk.PriorConfig(name)
+    if recipe_path and args.batch_size is None:
+        base = base.for_world_size(world_size)
+    options = prior.options.copy()
+    task = args.task or options.get("task", "classification")
+    options["task"] = task
+    if task == "regression" and name in ("kumo", "tabiclv2"):
+        options.pop("num_classes", None)
+        options.pop("max_classes", None)
+    if args.seed is not None:
+        options["seed"] = args.seed + 1
+    settings = asdict(base.training)
+    if args.optim is not None and (args.optim != settings["optim"] or not recipe_path):
+        hybrid = args.optim == "muon_adamw"
+        settings.update(
+            optim=args.optim,
+            optim_args={},
+            learning_rate=3e-4 if hybrid else 0.003,
+            max_grad_norm=10.0 if hybrid else 1.0,
+            lr_scheduler_type="cosine" if hybrid else "constant",
+            warmup_ratio=0.02 if hybrid else 0.0,
+            warmup_steps=0,
+            lr_end_factor=0.0,
+        )
+    if args.lr_scheduler_type == "constant":
+        settings.update(warmup_ratio=0.0, warmup_steps=0, lr_end_factor=0.0)
+    if args.warmup_ratio is not None:
+        settings["warmup_steps"] = 0
+    if args.fp16 or args.bf16 or args.fp32:
+        settings.update(fp16=args.fp16, bf16=args.bf16)
+    if args.steps is not None and not recipe_path:
+        settings["eval_steps"] = max(1, args.steps // 5)
+    for key, value in vars(args).items():
+        key = {"steps": "max_steps", "lr": "learning_rate", "grad_clip": "max_grad_norm"}.get(
+            key, key
+        )
+        if key in settings and value is not None and key not in ("bf16", "fp16"):
+            settings[key] = value
+    if not recipe_path:
+        options["group_size"] = settings["batch_size"]
+        base = replace(base, validation_tables=settings["batch_size"])
+    suffix = "-regression" if task == "regression" else ""
+    output = args.output or (
+        args.resume_from_checkpoint.parent
+        if args.resume_from_checkpoint
+        else Path("results/pretrain") / f"{args.model}-{name}{suffix}"
     )
-    logging.basicConfig(format="%(message)s")
-    logging.getLogger("tabkit.trainer").setLevel(logging.INFO)
-    torch.set_num_threads(1)
-    torch.manual_seed(args.seed)
-    name, config = model_config(args.model, args.task)
+    settings["output_dir"] = output
+    overrides = {
+        key: getattr(args, key)
+        for key in ("seed", "eval_suite", "eval_seed", "early_stopping_patience")
+        if getattr(args, key) is not None
+    }
+    if overrides.get("early_stopping_patience"):
+        settings["load_best_model_at_end"] = True
+    return replace(
+        base,
+        prior=tk.PriorConfig(name, options),
+        training=tk.TrainingArguments(**settings),
+        world_size=world_size,
+        **overrides,
+    )
+
+
+def run_pretraining(args, device):
+    main = not dist.is_initialized() or dist.get_rank() == 0
+    recipe = resolve_recipe(args, dist.get_world_size() if dist.is_initialized() else 1)
+    settings = recipe.training
+    output = Path(settings.output_dir)
+    if args.resume_from_checkpoint:
+        saved = tk.PretrainingRecipe.load(args.resume_from_checkpoint.parent / "recipe.json")
+        # Logging, checkpoint cadence and output location do not affect the data or updates.
+        compatible = replace(
+            saved.training,
+            logging_steps=settings.logging_steps,
+            save_steps=settings.save_steps,
+            output_dir=output,
+        )
+        if compatible.lr_scheduler_type == "constant":
+            compatible = replace(compatible, max_steps=settings.max_steps)
+        if replace(saved, training=compatible) != recipe:
+            raise ValueError("Resume with the original recipe, precision and world size")
+    random.seed(recipe.seed)
+    np.random.seed(recipe.seed % (2**32))
+    torch.manual_seed(recipe.seed)
+    stream, validation = recipe.datasets()
+    task = stream.task
+    name, config = model_config(args.model, task)
     factory = (
         tk.AutoModelForTabularClassification
-        if args.task == "classification"
+        if task == "classification"
         else tk.AutoModelForTabularRegression
     )
-    head = factory.from_config(config).to(args.device)
+    head = factory.from_config(config).to(device)
     count = sum(p.numel() for p in head.parameters())
-    print(
-        f"{type(head).__name__} | {count:,} parameters | {args.prior} prior | "
-        f"{args.optim} | {args.lr_scheduler_type} lr {args.lr:g}"
+    metadata = dict(
+        model=args.model,
+        parameters=count,
+        task=task,
+        prior=recipe.prior.name,
+        tables_per_step=recipe.tables_per_step,
+        world_size=recipe.world_size,
+        seed=recipe.seed,
+        eval_suite=recipe.eval_suite,
+        eval_seed=recipe.eval_seed,
     )
-
-    if args.prior == "gaussian":
-        stream = gaussian_tasks(args.task, args.seed + 1)
-    else:
-        layout = dict(
-            task=args.task,
-            num_rows=64,
-            num_columns=8,
-            support_fraction=0.75,
-            group_size=args.batch_size,
-            seed=args.seed + 1,
+    benchmark = None
+    tracking = nullcontext()
+    if main:
+        print(
+            f"{type(head).__name__} | {count:,} parameters | {stream.__class__.__name__} | "
+            f"{settings.optim} | {settings.lr_scheduler_type} lr {settings.learning_rate:g} | "
+            f"{recipe.tables_per_step} tables/update",
+            flush=True,
         )
-        classes = 2 if args.task == "classification" else None
-        if args.prior == "kumo":
-            prior = tk.KumoPrior(**layout, num_classes=classes, impute_missing=args.model != "kumo")
-        else:
-            prior = tk.TabICLV2Prior(**layout, max_classes=classes)
-        stream = iter(prior)
-    # Reserve the first batch. Continue consuming the very same iterator for training.
-    validation = list(islice(stream, args.batch_size))
-    suffix = "-regression" if args.task == "regression" else ""
-    output = args.output or Path("results/pretrain") / f"{args.model}-{args.prior}{suffix}"
-    with tracking_run(args, stage="pretrain", parameters=count, folds=5, rf_trees=100) as run:
-        benchmark = ForestBenchmark(args.task, args.eval_suite, output, seed=args.eval_seed)
-
+        benchmark = ForestBenchmark(task, recipe.eval_suite, output, seed=recipe.eval_seed)
+        tracking = tracking_run(
+            args,
+            stage="pretrain",
+            folds=5,
+            rf_trees=100,
+            **metadata,
+            **{**asdict(settings), "output_dir": str(output)},
+        )
+    callbacks = [benchmark] if main else []
+    if recipe.early_stopping_patience:
+        callbacks.append(tk.EarlyStoppingCallback(recipe.early_stopping_patience))
+    with tracking as run:
         trainer = tk.Trainer(
             head,
             settings,
             train_dataset=stream,
             eval_dataset=validation,
-            eval_metrics=benchmark,
+            callbacks=callbacks,
             log_fn=run.log if run is not None else None,
         )
-        trainer.train()
-        head.save_pretrained(output)
-        print(f"Saved {output}")
-        evaluate(name, args.task, output, args.device)
+        if main:
+            recipe.save(output / "recipe.json")
+            recipe.prior.save_pretrained(output)
+            (output / "run.json").write_text(
+                json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
+            )
+        result = trainer.train(resume_from_checkpoint=args.resume_from_checkpoint)
+        if main:
+            head.save_pretrained(output)
+            print(f"Saved {output}")
+            evaluate(name, task, output, device)
+    return result
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    for plugin in args.plugin:
+        tk.load_plugin(plugin)
+    if args.resume_from_checkpoint:
+        previous = json.loads(
+            (args.resume_from_checkpoint.parent / "run.json").read_text(encoding="utf-8")
+        )
+        if args.model and previous["model"] != args.model:
+            raise ValueError("Checkpoint requires the original model")
+        args.model = previous["model"]
+    args.model = args.model or "kumo"
+    logging.basicConfig(format="%(message)s")
+    logging.getLogger("tabkit.trainer").setLevel(logging.INFO)
+    torch.set_num_threads(1)
+    with tk.distributed_training(args.device) as device:
+        return run_pretraining(args, device)
 
 
 if __name__ == "__main__":

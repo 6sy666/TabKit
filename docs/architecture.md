@@ -48,7 +48,8 @@ Use [model metadata](models.md#find-a-model) to check declared capabilities. Aft
 | Transformer blocks | [Projections and residuals](../src/tabkit/nn/transformer.py), [RoPE](../src/tabkit/nn/rotary.py), [query scaling](../src/tabkit/nn/ssmax.py), [SwiGLU](../src/tabkit/nn/swiglu.py) |
 | Attention, KV formats and compilation | [Attention dispatcher](../src/tabkit/nn/attention.py), [KV codecs](../src/tabkit/nn/kv_cache.py), [compile regions](../src/tabkit/compilation.py) |
 | Pretraining, fine-tuning and validation | [Trainer](../src/tabkit/trainer.py), [TrainingArguments](../src/tabkit/training_args.py) and [single-table fine-tuning](../src/tabkit/training.py) |
-| Training data | [Online priors](../src/tabkit/prior/), [TableEpisode and TabularBatch](../src/tabkit/batch.py) |
+| Precision, DDP, events and recovery | [Runtime](../src/tabkit/trainer_runtime.py), [callbacks](../src/tabkit/trainer_callback.py), [checkpoint state](../src/tabkit/trainer_checkpoint.py) |
+| Training data | [Pretraining recipes](../src/tabkit/pretraining.py), [Online priors](../src/tabkit/prior/), [TableEpisode and TabularBatch](../src/tabkit/batch.py) |
 | Optimizers and schedules | [Registry and parameter grouping](../src/tabkit/trainer_optimizer.py), [MuonAdamW and learning rate schedules](../src/tabkit/optimization.py) |
 | Checkpoints, fitted snapshots and Hub distribution | [Persistence](../src/tabkit/persistence.py) and [Hub](../src/tabkit/hub.py) |
 

@@ -1,5 +1,6 @@
 """From-scratch examples and the optional Kumo data source."""
 
+from dataclasses import asdict
 from itertools import islice
 
 import numpy as np
@@ -23,8 +24,21 @@ def test_gaussian_tasks_are_fresh_and_scaled_on_support():
 
 
 @pytest.mark.parametrize("model", ["tabpfn", "tabicl", "kumo"])
+def test_pretraining_tasks_share_backbone(model):
+    def backbone(task):
+        _, config = pretrain.model_config(model, task)
+        fields = asdict(config)
+        fields.pop("task")
+        fields.pop("max_num_classes", None)
+        fields.get("architecture", {}).pop("max_classes", None)
+        return fields
+
+    assert backbone("classification") == backbone("regression")
+
+
+@pytest.mark.parametrize("model", ["tabpfn", "tabicl", "kumo"])
 @pytest.mark.parametrize("task", ["classification", "regression"])
-def test_tiny_pretraining_roundtrip(model, task, tmp_path):
+def test_pretraining_roundtrip(model, task, tmp_path):
     name, config = pretrain.model_config(model, task)
     factory = (
         tk.AutoModelForTabularClassification
@@ -34,6 +48,15 @@ def test_tiny_pretraining_roundtrip(model, task, tmp_path):
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(42)
         head = factory.from_config(config)
+        if model == "tabpfn":
+            assert (head.network.emsize, head.network.nhead, len(head.network.blocks)) == (96, 4, 3)
+        elif model == "tabicl":
+            blocks = head.network.icl_predictor.tf_icl.blocks
+            assert [block.attn.num_heads for block in blocks] == [4] * 4
+        else:
+            assert [layer.attn.heads for layer in head.network.icl_block.layers] == [4] * 4
+        if task == "classification" and model != "tabpfn":
+            assert sum(p.numel() for p in head.parameters()) == pytest.approx(2_500_000, rel=0.05)
         before = [p.detach().clone() for p in head.parameters()]
         stream = pretrain.gaussian_tasks(task, seed=43)
         valid = list(islice(stream, 2))
@@ -48,6 +71,7 @@ def test_tiny_pretraining_roundtrip(model, task, tmp_path):
     assert any(not torch.equal(a, b) for a, b in zip(before, head.parameters(), strict=True))
     head.save_pretrained(tmp_path)
     restored = factory.from_pretrained(tmp_path, device="cpu")
+    assert restored.config == head.config
     batch = tk.TabularBatch(task, tuple(valid))
     with torch.no_grad():
         torch.testing.assert_close(restored.forward_batch(batch), head.forward_batch(batch))

@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from itertools import batched
+from itertools import batched, chain, islice
 from math import isfinite
 from time import perf_counter
 
@@ -13,6 +13,15 @@ from . import trainer_optimizer
 from .batch import TableEpisode, TabularBatch
 from .optimization import get_scheduler
 from .task import TabularTask
+from .trainer_callback import (
+    EvaluationCallback,
+    LoggingCallback,
+    TrainerCallback,
+    TrainerControl,
+    TrainerState,
+)
+from .trainer_checkpoint import load_checkpoint, restore_rng, rng_state, save_checkpoint
+from .trainer_runtime import TrainingRuntime
 from .training_args import TrainingArguments
 
 logger = logging.getLogger(__name__)
@@ -60,6 +69,7 @@ class Trainer:
         optimizer_cls_and_kwargs: tuple[Callable, dict] | None = None,
         log_fn: Callable | None = None,
         eval_metrics: Callable | None = None,
+        callbacks: Iterable[TrainerCallback] = (),
     ):
         self.model = model
         self.args = args or TrainingArguments()
@@ -84,6 +94,14 @@ class Trainer:
         self.optimizer_cls_and_kwargs = optimizer_cls_and_kwargs
         self.log_fn = log_fn
         self.eval_metrics = eval_metrics
+        self.state = TrainerState()
+        self.callbacks = []
+        if eval_metrics is not None:
+            self.callbacks.append(EvaluationCallback(eval_metrics))
+        self.callbacks.extend(callbacks)
+        if log_fn is not None:
+            self.callbacks.append(LoggingCallback(log_fn))
+        self.has_eval = eval_dataset is not None or eval_fn is not None
         if eval_fn is not None and eval_dataset is not None:
             raise ValueError("Supply either eval_dataset or eval_fn")
         if eval_dataset is not None and (
@@ -188,8 +206,151 @@ class Trainer:
         finally:
             self.model.train(training)
 
+    def _event(self, event, **kwargs):
+        if self.runtime.rank == 0:
+            for callback in self.callbacks:
+                getattr(callback, event)(
+                    self.args, self.state, self.control, model=self.model, **kwargs
+                )
+        if event in self.sync_events:
+            self.control = self.runtime.broadcast(self.control)
+
+    @torch.no_grad()
+    def _validate(self, metrics):
+        model, state = self.model, self.state
+        step = state.global_step
+        training = model.training
+        model.eval()
+        try:
+            score = self.runtime.broadcast(self.evaluate() if self.runtime.rank == 0 else None)
+            if step and self.metric_schedule:
+                self.lr_scheduler.step(score)
+            if self.runtime.rank == 0:
+                logger.info("step %d | validation %.5f", step, score)
+            metrics["eval/score" if self.eval_fn else "eval/loss"] = score
+            state.validation.append(score)
+            state.validation_steps.append(step)
+            best = state.best_score
+            if best is None or (score > best if self.greater_is_better else score < best):
+                state.best_epoch, state.best_step, state.best_score = state.epoch, step, score
+                if self.args.load_best_model_at_end:
+                    self.best_weights = {
+                        k: v.detach().to("cpu", copy=True) for k, v in model.state_dict().items()
+                    }
+            self._event(
+                "on_evaluate",
+                score=score,
+                metrics=metrics,
+                greater_is_better=self.greater_is_better,
+            )
+        finally:
+            model.train(training)
+
+    def _report(self, metrics):
+        if self.control.should_evaluate:
+            self._validate(metrics)
+        if self.control.should_log:
+            self._event("on_log", metrics=metrics)
+        if self.control.should_save:
+            path = save_checkpoint(self)
+            self._event("on_save", checkpoint=path)
+
+    def _epoch_batches(self, resume_rng):
+        state, runtime = self.state, self.runtime
+        if resume_rng is None:
+            state.epoch += 1
+            state.batches_seen = state.epoch_rows = 0
+            state.epoch_loss_sum = 0.0
+            self.epoch_rng = rng_state(runtime.device)
+        else:
+            restore_rng(self.epoch_rng, runtime.device)
+        dataset = self.train_dataset
+        if callable(dataset):
+            dataset = dataset(state.epoch - 1)
+        batches, stride = runtime.stream(dataset, self._batches)
+        if resume_rng is not None:
+            skipped = sum(1 for _ in islice(batches, state.batches_seen))
+            if skipped != state.batches_seen:
+                raise ValueError("Cannot replay train_dataset up to the saved batch")
+            restore_rng(resume_rng, runtime.device)
+        return batches, stride
+
+    def _train_epoch(self, resume_rng):
+        state, args = self.state, self.args
+        self.model.train()
+        batches, stride = self._epoch_batches(resume_rng)
+        last_epoch = args.max_steps is None and state.epoch == args.epochs
+        pending = None
+        while state.global_step != args.max_steps:
+            source = batches if pending is None else chain((pending,), batches)
+            window, consumed = self.runtime.window(source, stride)
+            pending = None
+            if not window:
+                break
+            state.batches_seen += consumed
+            start = perf_counter()
+            lr = float(self.optimizer.param_groups[0]["lr"])
+            result = self.runtime.update(window, self.optimizer)
+            if result is None:
+                # A scaled FP16 gradient overflow consumed data but did not update the model.
+                continue
+            if not self.metric_schedule:
+                self.lr_scheduler.step()
+            total, rows, tables, norm = result
+            state.global_step += 1
+            step = state.global_step
+            state.epoch_loss_sum += total
+            state.epoch_rows += rows
+            state.tables += tables
+            state.query_rows += rows
+            state.train_seconds += perf_counter() - start
+            metrics = {
+                "train/loss": total / rows,
+                "train/learning_rate": lr,
+                "train/grad_norm": norm,
+                "train/tables": state.tables,
+                "train/query_rows": state.query_rows,
+                "train/seconds": state.train_seconds,
+            }
+            scheduled = self.has_eval and bool(args.eval_steps and step % args.eval_steps == 0)
+            self.control = TrainerControl(
+                should_log=step % args.logging_steps == 0 or scheduled,
+                should_evaluate=scheduled,
+                should_save=bool(args.save_steps and step % args.save_steps == 0),
+                should_training_stop=step == args.max_steps,
+            )
+            self._event("on_step_end", metrics=metrics)
+            finished = self.control.should_training_stop or step == args.max_steps
+            # Probe only if an epoch-end check may need to join this log.
+            # Never pull the next table beyond a fixed optimizer budget.
+            if (
+                self.has_eval
+                and not finished
+                and not scheduled
+                and (args.eval_steps is None or last_epoch)
+            ):
+                pending = next(batches, None)
+                if pending is None:
+                    self.control.should_evaluate = True
+            if finished and self.has_eval:
+                self.control.should_evaluate = True
+            if self.control.should_evaluate:
+                self.control.should_log = True
+            self._report(metrics)
+            if self.control.should_training_stop:
+                break
+        if not state.epoch_rows:
+            raise ValueError(
+                "Empty or exhausted train_dataset. Supply a repeatable source or epoch factory"
+            )
+        state.train_loss.append(state.epoch_loss_sum / state.epoch_rows)
+        return (
+            self.control.should_training_stop or state.global_step == args.max_steps or last_epoch
+        )
+
     @torch.enable_grad()
-    def train(self) -> TrainResult:
+    def train(self, resume_from_checkpoint=None) -> TrainResult:
+        """Train or continue from a checkpoint directory using the same replayable source."""
         model, args = self.model, self.args
         if not getattr(model, "supports_training", False) or getattr(model, "task", None) not in (
             "classification",
@@ -199,129 +360,55 @@ class Trainer:
         params = [p for p in model.parameters() if p.requires_grad]
         if not params or torch.is_inference_mode_enabled():
             raise ValueError("Training requires trainable parameters outside inference mode")
-        # Do not initialize AdamW moments in a checkpoint's inference dtype.
         if any(p.dtype in (torch.float16, torch.bfloat16) for p in params):
             model.float()
-            params = [p for p in model.parameters() if p.requires_grad]
+        self.runtime = TrainingRuntime(model, args, self.compute_loss)
         self.create_optimizer_and_scheduler(args.max_steps)
-        metric_schedule = isinstance(self.lr_scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau)
-        has_eval = self.eval_dataset is not None or self.eval_fn is not None
-        if metric_schedule and not has_eval:
+        self.metric_schedule = isinstance(
+            self.lr_scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau
+        )
+        if self.metric_schedule and not self.has_eval:
             raise ValueError("ReduceLROnPlateau requires evaluation data or eval_fn")
-
-        losses, validation, validation_steps = [], [], []
-        epoch = steps = tables = 0
-        train_seconds = 0.0
-        metrics = {}
-        best_epoch = best_step = best_score = best_weights = None
-
-        def report():
-            nonlocal metrics
-            if self.log_fn is not None and metrics:
-                self.log_fn(metrics, step=steps)
-            metrics = {}
-
-        def validate():
-            nonlocal best_epoch, best_step, best_score, best_weights
-            score = self.evaluate()
-            if steps and metric_schedule:
-                self.lr_scheduler.step(score)
-            logger.info("step %d | validation %.5f", steps, score)
-            metrics["eval/score" if self.eval_fn else "eval/loss"] = score
-            if self.eval_metrics is not None:
-                training = model.training
-                model.eval()
-                try:
-                    with torch.no_grad():
-                        metrics.update(self.eval_metrics(model, steps))
-                finally:
-                    model.train(training)
-            validation.append(score)
-            validation_steps.append(steps)
-            if best_score is None or (
-                score > best_score if self.greater_is_better else score < best_score
-            ):
-                best_epoch, best_step, best_score = epoch, steps, score
-                if args.load_best_model_at_end:
-                    best_weights = {
-                        k: v.detach().to("cpu", copy=True) for k, v in model.state_dict().items()
-                    }
-
+        # Only synchronize controls for events handled by user callbacks.
+        events = {
+            name
+            for name in vars(TrainerCallback)
+            if name.startswith("on_")
+            for cb in self.callbacks
+            if not isinstance(cb, (LoggingCallback, EvaluationCallback))
+            and getattr(type(cb), name) is not getattr(TrainerCallback, name)
+        }
+        self.sync_events = self.runtime.broadcast(events) if self.runtime.world_size > 1 else set()
+        self.state, self.control = TrainerState(), TrainerControl()
+        self.best_weights = None
+        self.epoch_rng = None
         model.invalidate_contexts()
         try:
-            if has_eval:
-                validate()
-                report()
-            while True:
-                dataset = self.train_dataset
-                if callable(dataset):
-                    dataset = dataset(epoch)
-                epoch += 1
-                model.train()
-                total, rows = 0.0, 0
-                for batch in self._batches(dataset):
-                    if metrics:
-                        report()
-                    start = perf_counter()
-                    self.optimizer.zero_grad(set_to_none=True)
-                    loss = self.compute_loss(batch)
-                    if not torch.isfinite(loss):
-                        raise FloatingPointError("Non-finite training loss")
-                    loss.backward()
-                    # Check the global norm before any parameter update.
-                    norm = torch.nn.utils.clip_grad_norm_(
-                        params, args.max_grad_norm, error_if_nonfinite=True
-                    )
-                    if self.log_fn is not None:
-                        lr = float(self.optimizer.param_groups[0]["lr"])
-                    self.optimizer.step()
-                    if not metric_schedule:
-                        self.lr_scheduler.step()
-                    steps += 1
-                    count = sum(e.query_rows for e in batch.episodes)
-                    value = loss.detach().item()
-                    total += value * count
-                    tables += len(batch.episodes)
-                    if self.log_fn is not None:
-                        train_seconds += perf_counter() - start
-                        metrics = {
-                            "train/loss": value,
-                            "train/learning_rate": lr,
-                            "train/grad_norm": norm.item(),
-                            "train/tables": tables,
-                            "train/seconds": train_seconds,
-                        }
-                    rows += count
-                    if has_eval and args.eval_steps and steps % args.eval_steps == 0:
-                        validate()
-                    # Keep the last update until epoch-end validation can join
-                    # the same record. Scheduled checks can be logged immediately.
-                    if not has_eval or validation_steps[-1] == steps:
-                        report()
-                    if steps == args.max_steps:
-                        break
-                if not rows:
-                    raise ValueError(
-                        "Empty or exhausted train_dataset. Supply a repeatable source or epoch factory"
-                    )
-                losses.append(total / rows)
-                finished = (
-                    steps == args.max_steps if args.max_steps is not None else epoch == args.epochs
-                )
-                if (
-                    has_eval
-                    and (args.eval_steps is None or finished)
-                    and validation_steps[-1] != steps
-                ):
-                    validate()
-                report()
-                if finished:
+            resume_rng = None
+            if resume_from_checkpoint is not None:
+                resume_rng = load_checkpoint(self, resume_from_checkpoint)
+            self._event("on_train_begin", has_eval=self.has_eval)
+            if self.has_eval and resume_rng is None:
+                self.control.should_evaluate = self.control.should_log = True
+                self._report({})
+            if self.state.epoch == 0:
+                resume_rng = None
+            while not self.control.should_training_stop:
+                if self._train_epoch(resume_rng):
                     break
-            if best_weights is not None and best_step != steps:
-                model.load_state_dict(best_weights)
+                resume_rng = None
+            state = self.state
+            if self.best_weights is not None and state.best_step != state.global_step:
+                model.load_state_dict(self.best_weights)
+            self._event("on_train_end")
         finally:
             self.optimizer.zero_grad(set_to_none=True)
             model.eval()
         return TrainResult(
-            tuple(losses), steps, tuple(validation), tuple(validation_steps), best_step, best_epoch
+            tuple(state.train_loss),
+            state.global_step,
+            tuple(state.validation),
+            tuple(state.validation_steps),
+            state.best_step,
+            state.best_epoch,
         )

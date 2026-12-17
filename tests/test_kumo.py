@@ -11,6 +11,17 @@ from tabkit import (
 from tabkit import AutoModelForTabularClassification as AutoClassifier
 
 
+def test_icl_head_count_defaults_and_overrides():
+    for size, heads in (("small", 8), ("medium", 8), ("large", 16)):
+        assert KumoConfig(size=size).num_icl_heads == heads
+    with pytest.raises(ValueError, match="positive integer"):
+        KumoConfig(num_icl_heads=0)
+    with pytest.raises(ValueError, match="ICL width"):
+        KumoConfig(icl_channels=64, num_icl_heads=3)
+    with pytest.raises(ValueError, match="divisible by 2"):
+        KumoConfig(size="medium", icl_channels=48, num_icl_heads=3)
+
+
 def test_named_size_rejects_another_checkpoint(tmp_path):
     # The size is encoded by the tensor dimensions even if the file is renamed.
     path = tmp_path / "renamed.pt"

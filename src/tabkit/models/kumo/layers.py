@@ -339,7 +339,7 @@ class ICLBlock(LabelEmbedding):
         width = config.icl_channels
         super().__init__(width, config.task == "classification")
         backend = configured_group_backend(config, "icl", native="sdpa")
-        heads = config.preset.num_icl_heads
+        heads = config.num_icl_heads
         self.query_kv_heads = config.preset.query_kv_heads
         self.fp8_min_context = config.fp8_min_context
         self.kv_cache_dtype = group_setting(config.kv_cache_dtype, "icl")

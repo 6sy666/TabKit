@@ -59,7 +59,20 @@ Choose a [registered optimizer](trainer.md#choose-an-optimizer) with `optim`. Fo
 
 ## Use Trainer directly
 
-`head.finetune` uses [Trainer](trainer.md) internally. It also evaluates on a separate table split and restores the best accuracy or RMSE when you pass `validation_data`. To control the optimizer or combine multiple tables, construct the trainer directly. For a single table, this epoch factory generates fresh splits with the same settings as the convenience method.
+`head.finetune` uses [Trainer](trainer.md) internally. It also evaluates on a separate table split and restores the best accuracy or RMSE when you pass `validation_data`. Pass `training_args=tk.TrainingArguments(...)` to configure [precision, accumulation and saving](trainer.md#mixed-precision-and-distributed-training). This replaces the `epochs`, `lr` and `optim` shortcuts and uses the explicit `load_best_model_at_end` setting. `callbacks` and `resume_from_checkpoint` work through the same training loop. Keep `batch_size=1` because `training_batches` already yields assembled batches.
+
+```python
+settings = tk.TrainingArguments(
+    epochs=10, gradient_accumulation_steps=2, load_best_model_at_end=True,
+    output_dir="results/adaptation", save_steps=5,
+)
+history = head.finetune(
+    X_train, y_train, validation_data=(X_val, y_val), training_args=settings,
+    callbacks=[tk.EarlyStoppingCallback(patience=2)],
+)
+```
+
+To combine multiple tables, construct the trainer directly. For a single table, this epoch factory generates fresh splits with the same settings as the convenience method.
 
 ```python
 def batches(epoch):

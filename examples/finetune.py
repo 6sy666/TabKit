@@ -55,7 +55,8 @@ def main():
     if classification:
         score = np.mean(prediction.labels == test_y.to_numpy())
     else:
-        score = np.sqrt(np.mean((prediction.mean - test_y.to_numpy()) ** 2))
+        point = prediction if isinstance(prediction, np.ndarray) else prediction.mean
+        score = np.sqrt(np.mean((point - test_y.to_numpy()) ** 2))
     print(f"Test {result.metric} = {score:.4f}")
     if args.output:
         head.save_pretrained(args.output)

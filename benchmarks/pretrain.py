@@ -105,10 +105,10 @@ def _scores(task, target, predictions):
     if task == "classification":
         if pred.shape[1] == 2:
             pred = pred[:, 1]
-        return {"roc_auc": roc_auc_score(y, pred, multi_class="ovr")}
+        return {"roc_auc": float(roc_auc_score(y, pred, multi_class="ovr"))}
     return {
-        "r2": r2_score(y, pred),
-        "nrmse": np.sqrt(np.mean((y - pred) ** 2)) / np.std(y),
+        "r2": float(r2_score(y, pred)),
+        "nrmse": float(np.sqrt(np.mean((y - pred) ** 2)) / np.std(y)),
     }
 
 
@@ -140,11 +140,11 @@ class EvaluationTable:
                 # Probability columns must follow the encoded classes 0, ..., C-1.
                 predictions.append(output.probabilities[:, np.argsort(output.classes)])
             else:
-                predictions.append(output.mean)
+                predictions.append(output if isinstance(output, np.ndarray) else output.mean)
         return _scores(head.task, [y for _, y in self.splits], predictions)
 
 
-class ForestBenchmark:
+class ForestBenchmark(tk.TrainerCallback):
     """Fit each forest once and evaluate successive weights on the same folds."""
 
     def __init__(self, task, suite, output, seed=11):
@@ -153,6 +153,15 @@ class ForestBenchmark:
         ]
         self.output = output
         self.rows = []
+
+    def on_evaluate(self, args, state, control, *, model, metrics, **kwargs):
+        metrics.update(self(model, state.global_step))
+
+    def state_dict(self):
+        return {"rows": self.rows}
+
+    def load_state_dict(self, state):
+        self.rows = state["rows"]
 
     def __call__(self, head, step):
         rows = []

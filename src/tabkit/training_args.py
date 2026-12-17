@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from math import isfinite
+from pathlib import Path
 
 from .trainer_optimizer import list_optimizers
 
@@ -10,7 +11,7 @@ from .trainer_optimizer import list_optimizers
 class TrainingArguments:
     """Use epochs for finite data or max_steps for a fixed update budget.
 
-    batch_size counts independent tasks per update. Leave it at one for
+    batch_size counts independent tasks per device and microbatch. Leave it at one for
     sources that already emit TabularBatch objects. optim="muon_adamw"
     applies Kumo's parameter split. Scheduling is independent of the
     optimizer. Set max_steps to use the linear or cosine schedule.
@@ -19,6 +20,12 @@ class TrainingArguments:
     epochs: int = 1
     max_steps: int | None = None
     batch_size: int = 1
+    gradient_accumulation_steps: int = 1
+    bf16: bool = False
+    fp16: bool = False
+    output_dir: str | Path = "results/training"
+    save_steps: int | None = None
+    logging_steps: int = 1
     optim: str = "adamw"
     optim_args: dict = field(default_factory=dict)
     learning_rate: float = 1e-5
@@ -35,9 +42,19 @@ class TrainingArguments:
     load_best_model_at_end: bool = False
 
     def __post_init__(self):
-        for key in ("epochs", "batch_size", "max_steps", "eval_steps"):
+        if self.bf16 and self.fp16:
+            raise ValueError("Choose only one of bf16 and fp16")
+        for key in (
+            "epochs",
+            "batch_size",
+            "gradient_accumulation_steps",
+            "logging_steps",
+            "max_steps",
+            "eval_steps",
+            "save_steps",
+        ):
             value = getattr(self, key)
-            if value is None and key in ("max_steps", "eval_steps"):
+            if value is None and key in ("max_steps", "eval_steps", "save_steps"):
                 continue
             if type(value) is not int or value < 1:
                 raise ValueError(f"{key} must be a positive integer")

@@ -119,11 +119,10 @@ class _KumoHead(KumoModel):
             categorical_columns,
             stream_from_cpu=stream_from_cpu,
         )
-        preset = self.config.preset
         state.cache_mode = icl_cache_mode(
             cache_mode,
-            preset.num_icl_heads,
-            preset.query_kv_heads,
+            self.config.num_icl_heads,
+            self.config.preset.query_kv_heads,
             kv_dtype=self.network.icl_block.kv_cache_dtype,
         )
         state.fit()

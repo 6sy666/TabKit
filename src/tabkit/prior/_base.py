@@ -1,6 +1,6 @@
 """Shared layout and worker settings for online table priors."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from torch.utils.data import IterableDataset
 
@@ -21,6 +21,12 @@ class OnlinePrior(IterableDataset[TableEpisode]):
     seed: int = 0
 
     is_infinite = True
+
+    def for_rank(self, rank: int, world_size: int):
+        """Build a deterministic local stream without generating other ranks' tables."""
+        if not 0 <= rank < world_size:
+            raise ValueError("rank must be in [0, world_size)")
+        return replace(self, seed=self.seed + rank * 100_003)
 
     def __post_init__(self):
         if self.task not in ("classification", "regression"):

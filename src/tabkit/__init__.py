@@ -34,10 +34,16 @@ _MODULES = {
     "weights": ("Checkpoint", "HubWeights"),
     "batch": ("TabularBatch", "TableEpisode"),
     "trainer": ("Trainer", "TrainResult"),
+    "trainer_callback": ("TrainerCallback", "TrainerControl", "TrainerState", "EarlyStoppingCallback"),
+    "trainer_runtime": ("distributed_training",),
+    "pretraining": ("PretrainingRecipe",),
     "training_args": ("TrainingArguments",),
     "trainer_optimizer": ("list_optimizers", "register_optimizer"),
     "optimization": ("MuonAdamW", "get_scheduler"),
-    "prior": ("KumoPrior", "TabICLV2Prior"),
+    "prior": (
+        "AutoPrior", "GaussianPrior", "KumoPrior", "OnlinePrior", "PriorConfig",
+        "TabICLV2Prior", "list_priors", "register_prior",
+    ),
     "training": ("FineTuneResult", "training_batches"),
     "table_tensor": ("TableTensor",),
     "selection": (

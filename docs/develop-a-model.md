@@ -14,13 +14,52 @@ python -m examples.pretrain
 trackio show --project tabkit
 ```
 
-The default run initializes a **scaled-down Kumo** with 31,944 parameters, trains for 300 steps on batches of eight binary classification tasks, and saves the final weights under `results/pretrain/kumo-gaussian/`. It needs no downloaded weights or datasets. For a quick check, pass `--steps 2 --batch-size 2`. With only the base package installed, use `--no-trackio`. Use `--device cuda` to train on a GPU.
+The default run initializes a **scaled-down Kumo** with 2,477,714 parameters, trains for 300 steps on batches of eight binary classification tasks, and saves the final weights under `results/pretrain/kumo-gaussian/`. It needs no downloaded weights or datasets. For a quick check, pass `--steps 2 --batch-size 2`. With only the base package installed, use `--no-trackio`. Use `--device cuda` to train on a GPU.
 
 Read the output in three stages.
 
 1. **Step 0** measures query cross-entropy on a fixed validation batch before any updates. A model assigning equal probability to both classes has loss about 0.693.
-2. **Training** draws fresh tables at each step. The validation loss always uses the first batch, which never contributes gradients. At the same checkpoints, the example compares the network to a random forest using five-fold cross-validation.
+2. **Training** draws fresh tables at each step. The validation loss uses a fixed batch drawn with a separate seed. These tables never contribute gradients. At the same checkpoints, the example compares the network to a random forest using five-fold cross-validation.
 3. **Transfer** reloads the final checkpoint and calls `fit` and `predict` on a stratified split of scikit-learn's breast cancer dataset. Here `fit` supplies labeled rows with the network frozen. The last quarter of the real dataset is held out of all the learning-curve evaluations. This last check uses accuracy for classification or RMSE on the diabetes dataset for regression.
+
+## Compare architectures with one recipe
+
+The [Gaussian](../examples/recipes/gaussian.json), [Kumo SCM](../examples/recipes/kumo.json) and [TabICLv2 graph](../examples/recipes/tabiclv2.json) recipes specify the data and optimization budget independently of the model. Run the same file for each architecture. This example uses the Kumo generator and the three small networks.
+
+```bash
+python -m pip install -e '.[kumo-prior,tabpfn-v2-native,tabiclv2]'
+for model in kumo tabpfn tabicl; do
+    python -m examples.pretrain --model "$model" --recipe examples/recipes/kumo.json \
+        --output "results/comparison/$model" --no-trackio
+done
+```
+
+Each reference run requests 300 updates of eight binary tasks, 64 rows per table, eight input columns before filtering and 48 support rows. This gives 2,400 training tables and 38,400 query targets with full updates. The initialization seed is 42. Training uses seed 43 and eight held-out tables use seed 44. All models see the same validation tasks and Random Forest folds. Performance comparisons still need parameter counts, training time and hardware. A shared table budget can require different amounts of compute.
+
+Use `--task regression` for the continuous version. `--steps`, `--batch-size` and other explicit flags override the recipe. With `--recipe` the example adjusts the per-device batch size for the world size, unless `--batch-size` is supplied. Changing accumulation changes the effective batch. Keep the same number of ranks, accumulation, seeds, group size and generator versions to replay the same data. The console prints the resulting global tables per update.
+
+```python
+import tabkit as tk
+
+recipe = tk.PretrainingRecipe.load("examples/recipes/gaussian.json")
+training, validation = recipe.datasets()
+print(recipe.tables_per_step, recipe.training.max_steps)
+```
+
+Each run writes `recipe.json` with the effective settings, `prior_config.json` for `tk.AutoPrior.from_pretrained` and `run.json` with the model, parameter count and global batch size. Reuse the saved `recipe.json` with another `--model` and a fresh `--output`. The example loads registry entries from explicitly selected installed packages with `--plugin NAME`. See [register a generator](trainer.md#register-a-generator) for user-defined priors.
+
+### Resume an interrupted run
+
+```bash
+python -m examples.pretrain --model kumo --steps 100 --save-steps 20 \
+    --output results/experiment --no-trackio
+python -m examples.pretrain --resume-from-checkpoint results/experiment/checkpoint-40 \
+    --no-trackio
+```
+
+The second command recovers the model name, recipe and training state. Keep the run metadata alongside the checkpoint directories. Use the same launcher and device settings. The first 40 updates still count towards the original budget. To continue in another directory, add `--output`. The Random Forest callback restores the curve through the saved step. Trackio starts a new run with the resumed step numbers. For a fixed-budget comparison keep early stopping disabled. To select weights on synthetic validation loss, set `--early-stopping-patience 3`.
+
+See [mixed precision and distributed training](trainer.md#mixed-precision-and-distributed-training) for `--bf16`, `--fp16`, `--gradient-accumulation-steps` and `torchrun`. See [checkpoint replay](trainer.md#save-and-restore-optimization-state) for data-source requirements.
 
 ## Choose an optimizer
 
@@ -80,7 +119,7 @@ The checkpoint directory also contains `evaluation.csv` with one row per dataset
 
 ## Design a network
 
-Start by changing one dimension in `model_config`. For instance, increase the depth of Kumo's in-context learner from two to three layers. Keep the initialization seed and the stream of training tasks fixed to make comparisons easier.
+Start by changing one dimension in `model_config`. For instance, add one layer to Kumo's in-context learner. Keep the initialization seed and the stream of training tasks fixed to make comparisons easier.
 
 ```python
 from dataclasses import replace
@@ -92,7 +131,7 @@ from examples.pretrain import gaussian_tasks, model_config
 torch.set_num_threads(1)
 torch.manual_seed(42)
 _, config = model_config("kumo")
-config = replace(config, num_icl_layers=3)
+config = replace(config, num_icl_layers=config.num_icl_layers + 1)
 head = tk.AutoModelForTabularClassification.from_config(config)
 trainer = tk.Trainer(
     head,
@@ -103,11 +142,32 @@ trainer.train()
 head.save_pretrained("results/pretrain/deeper-kumo")
 ```
 
-To design an architecture of your own, start with the [model registration example](../examples/add_model.py).
+### Train an original architecture
 
-1. Give your `tk.NumericalICLConfig` subclass a unique `model_type` and declare dimensions as dataclass fields so they survive checkpoint reloads.
-2. Subclass `tk.NumericalICLModel`, point `config_class` to that config and define the layers in `__init__`. Implement `forward(x, y)` with the shapes below. For reusable support state, see the [cached model example](../examples/add_model.py).
-3. Register the head with `tk.register_family(catalog_name="MyTFM", classification=MyTFM)`. Add your config to `model_config` and expose it in the CLI choices. Register once per process before using the Auto API.
+The [Similarity example](../examples/similarity/) lives entirely outside the built-in catalog. It learns a cell encoder, compares row embeddings and retrieves support labels. The same two methods implement joint training and cached prediction. Try either task without pretrained weights.
+
+```bash
+python -m examples.similarity --recipe examples/recipes/gaussian.json --steps 5 --no-trackio
+python -m examples.similarity --task regression --steps 5 --no-trackio
+```
+
+1. Copy the [configuration](../examples/similarity/configuration_similarity.py) and choose a unique `model_type`. Declare layer dimensions as dataclass fields so saved checkpoints carry them.
+2. Write a [network](../examples/similarity/modeling_similarity.py). Use `tk.NumericalICLModel.forward(x, y)` for a joint pass or implement `encode_support` and `decode_query` on `tk.CachedNumericalICLModel`. Both inherit the training loss, fine-tuning interface, table preprocessing and checkpoint support. Put family-specific transformations in `processing_<family>.py` when needed.
+3. [Register](../examples/similarity/__init__.py) the supported task heads with `tk.register_family` once in each process. The [entry point](../examples/similarity/__main__.py) supplies the registered name to the regular pretraining script. The script uses `tk.AutoConfig.for_model` for external families. No changes to the trainer, example CLI choices or built-in catalog are required.
+4. Test gradients, fine-tuning, checkpoint reload and predictions with the [external model tests](../tests/test_pretraining_recipe.py). The registration also lets you use the usual estimator in another process.
+
+```python
+import tabkit as tk
+from examples.similarity import register
+
+register(cell_dim=8)
+model = tk.AutoModel.from_name(
+    "Similarity", task="classification", device="cpu", num_estimators=1,
+    pretrained_dir="results/pretrain/Similarity-gaussian",
+)
+model.fit([[0., 0.], [0., 1.], [3., 3.], [3., 4.]], ["A", "A", "B", "B"])
+print(model.predict_proba([[0.2, 0.3], [3.1, 3.5]]))
+```
 
 ## Define a training task
 
@@ -136,11 +196,18 @@ python -m examples.pretrain --model tabicl
 python -m examples.pretrain --model kumo
 ```
 
-| `--model` | Architecture | Main settings |
-|---|---|---|
-| `tabpfn` | TabPFNv2 | Width 32, four heads, two layers |
-| `tabicl` | TabICLv2 | Width 16, one column block, one row block, two ICL blocks |
-| `kumo` | Kumo | Cell width 16, ICL width 32, one embedding layer, two ICL layers |
+Each family uses the same backbone configuration for classification and regression. The counts below include the task head.
+
+| `--model` | Architecture | Classification | Regression |
+|---|---|---:|---:|
+| `tabpfn` | TabPFNv2 | 486,538 | 867,688 |
+| `tabicl` | TabICLv2 | 2,580,210 | 3,084,687 |
+| `kumo` | Kumo | 2,477,714 | 2,982,191 |
+
+The classifiers keep ten outputs. Regression has more parameters because TabPFNv2 predicts 1,000 buckets and TabICLv2 and Kumo each predict 999 quantiles.
+
+- **TabPFNv2** uses width 96, four heads and three transformer layers.
+- **TabICLv2** uses width 64, two column blocks and two row blocks. **Kumo** uses cell width 64 and two embedding layers. Both use four readout tokens and four ICL layers with width 256 and four heads. The Kumo example sets `num_icl_heads=4` explicitly. Leaving it unset uses the published size preset.
 
 The names in `model_config` select the corresponding table estimators when reloading. The saved config determines the actual network dimensions. All three recipes support binary classification and regression. Pass `--task regression` to predict a continuous target and check transfer on the diabetes dataset. A short run on these tasks gives no estimate of the released models' quality.
 
@@ -158,16 +225,16 @@ python -m examples.pretrain --model tabicl --prior kumo --task regression --step
 
 `tk.KumoPrior` adapts [NVIDIA's Kumo recipe](https://github.com/NVIDIA/structured-data-models/tree/5560e8ab8274ec941e16c68030109e5e531457f4/train/kumo/tabular). The following parameters accept fixed values or `(low, high)` pairs.
 
-| Parameter | Default for classification | Tiny example |
+| Parameter | Default for classification | Pretraining example |
 |---|---|---|
 | `num_rows` | 1,024 | 64 |
 | `num_columns` | 2–100 | 8 |
 | `num_classes` | 2–10 | 2 |
 | `support_fraction` | 0.3–0.9 | 0.75 |
 
-For regression, set `task="regression"` and omit `num_classes`. The sampler drops constant columns, can reject unlearnable tasks and returns unpadded tables. `group_size` controls how many consecutive tables share a sampled layout. `TrainingArguments.batch_size` controls how many contribute to each optimizer update. The example sets both to eight.
+For regression, set `task="regression"` and omit `num_classes`. The sampler drops constant columns, can reject unlearnable tasks and returns unpadded tables. `group_size` controls how many consecutive tables share a sampled layout. `TrainingArguments.batch_size` controls the number of tables in a per-device microbatch. The example sets both to eight.
 
-Kumo receives the categorical mask and original missing values. For heads that need finite features, set `impute_missing=True` to replace missing standardized values with zero. The example does this for TabICLv2 and TabPFNv2. To vary the generator, pass probability overrides such as `prior_options={"mcar_missingness_prob": 0.1}`. Keep the seed, task settings and group size fixed when comparing architectures.
+`tk.KumoPrior` preserves the categorical mask and missing values by default. The comparison recipe uses `impute_missing=True` for every architecture, replacing missing standardized values with zero. To vary the generator, pass probability overrides such as `prior_options={"mcar_missingness_prob": 0.1}`. Keep the seed, task settings and group size fixed when comparing architectures.
 
 ## Use the TabICLv2 data engine
 
@@ -182,7 +249,7 @@ python -m examples.pretrain --model tabicl --prior tabiclv2 --task regression --
 
 `tk.TabICLV2Prior` calls [TabICL 2.2.1's PriorDataset](https://github.com/soda-inria/tabicl/tree/v2.2.1/src/tabicl/prior) with `prior_type="graph_scm"` on CPU. It uses the graph and dataset predictability filters from the upstream [classification](https://github.com/soda-inria/tabicl/blob/v2.2.1/scripts/train_v2_clf_stage1.sh) and [regression](https://github.com/soda-inria/tabicl/blob/v2.2.1/scripts/train_v2_reg_stage1.sh) scripts. The optional extra includes XGBoost because the upstream prior module imports it. Native TabICLv2 inference needs only the separate `tabiclv2` model extra.
 
-| Parameter | Stage 1 defaults | Tiny example |
+| Parameter | Stage 1 defaults | Pretraining example |
 |---|---|---|
 | `num_rows` | 1,024 | 64 |
 | `num_columns` | 1–100 | 8 |
@@ -209,7 +276,7 @@ model.fit([[0., 0.], [0., 1.], [3., 3.], [3., 4.]], ["A", "A", "B", "B"])
 print(model.predict_proba([[0.2, 0.3], [3.1, 3.5]]))
 ```
 
-For direct PyTorch access, use `tk.AutoModelForTabularClassification.from_pretrained(path)`. Each directory contains the config and final parameters. Save separate runs with `--output` to avoid replacing an earlier checkpoint. Exact training resumption also needs optimizer, step and random generator state, which this example omits.
+For direct PyTorch access, use `tk.AutoModelForTabularClassification.from_pretrained(path)`. Each directory contains the config and final parameters. Save separate runs with `--output` to avoid replacing an earlier checkpoint. Use `--save-steps` to write separate [training checkpoints](#resume-an-interrupted-run).
 
 ## Check an original model
 
