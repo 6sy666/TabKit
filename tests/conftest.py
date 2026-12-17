@@ -119,6 +119,16 @@ def tiny_weights(tmp_path, monkeypatch):
     return weights
 
 
+@pytest.fixture
+def tiny_classifier(tiny_weights):
+    """An unfitted classifier for extensions that operate on a public estimator."""
+    from tabkit import AutoModel
+
+    return AutoModel.from_name(
+        "Kumo-Small", task="classification", weights=tiny_weights, device="cpu", num_estimators=1
+    )
+
+
 @pytest.fixture(scope="session")
 def arena_runner():
     pytest.importorskip("tabarena")

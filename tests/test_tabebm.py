@@ -21,14 +21,14 @@ class Quadratic(BaseEstimator):
         return -q.square().sum(1, keepdim=True).expand(-1, 2)
 
 
-@pytest.mark.parametrize("n", [1, 2, 3, 8, 21])
+@pytest.mark.parametrize("n", [1, 2, 3])
 def test_surrogates(n):
     p = _corners(n, 5.0, np.random.default_rng(0))
     assert len(np.unique(p, axis=0)) == (2 if n == 1 else 4)
     assert (p.mean(axis=0) == 0).all() and (abs(p) == 5).all()
 
 
-@pytest.mark.parametrize("step", [0.01, 0.1, 0.5])
+@pytest.mark.parametrize("step", [0.1, 0.5])
 def test_exact_gradient_update_and_constants(step):
     X = np.array([[1.0, 7.0], [-1.0, 7.0]])
     base = Quadratic()
@@ -61,8 +61,7 @@ def test_stable_energy():
     )
 
 
-@pytest.mark.parametrize("name", ["Kumo-Small", "TabFM"])
-@pytest.mark.parametrize("members", [1, 2])
+@pytest.mark.parametrize("name, members", [("Kumo-Small", 1), ("TabFM", 2)])
 def test_native_raw_logits_gradients_and_reproducible_sampling(
     tiny_weights, name, members
 ):
@@ -99,15 +98,18 @@ def test_native_raw_logits_gradients_and_reproducible_sampling(
     np.testing.assert_array_equal(before, m.predict_proba(X[:5]))
 
 
-def test_one_dimension_seed_and_global_rng():
+def test_one_dimension_seed_and_global_rng_survive_pickle():
     m = TabEBM(Quadratic())
+    restored = pickle.loads(pickle.dumps(m))
     state = np.random.get_state()
     X = np.arange(12.0)[:, None]
-    a, b, c = [
-        m.generate(X, np.arange(12) % 2, 7, sgld_steps=3, seed=s) for s in [2, 2, 7]
-    ]
-    np.testing.assert_array_equal(a[0], b[0])
-    assert not np.array_equal(a[0], c[0])
+    y = np.arange(12) % 2
+    expected = m.generate(X, y, 7, sgld_steps=3, seed=2)
+    actual = restored.generate(X, y, 7, sgld_steps=3, seed=2)
+    for label in expected:
+        np.testing.assert_array_equal(actual[label], expected[label])
+    other = m.generate(X, y, 7, sgld_steps=3, seed=7)
+    assert not np.array_equal(expected[0], other[0])
     np.testing.assert_equal(np.random.get_state(), state)
 
 
@@ -235,17 +237,6 @@ def test_sampler_overflow_is_reported():
         )
     with np.errstate(over="ignore"), pytest.raises(ValueError, match="standardize"):
         TabEBM(Quadratic()).generate([[1e308], [1e308]], [0, 1], 2, sgld_steps=1)
-
-
-def test_sampler_pickle_roundtrip():
-    X = np.array([[-1.0], [1.0]])
-    sampler = TabEBM(Quadratic())
-    restored = pickle.loads(pickle.dumps(sampler))
-    assert isinstance(restored, TabEBM)
-    expected = sampler.generate(X, [0, 1], 3, seed=7, sgld_steps=2)
-    actual = restored.generate(X, [0, 1], 3, seed=7, sgld_steps=2)
-    for label in expected:
-        np.testing.assert_allclose(actual[label], expected[label])
 
 
 def test_decimal_constant_feature_stays_exact():

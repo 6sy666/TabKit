@@ -229,12 +229,16 @@ TabKit's original code is licensed under [Apache 2.0](LICENSE). [Third-party cod
 
 ## Acknowledgements
 
-We thank the maintainers and contributors of four projects that helped shape TabKit.
+We thank the maintainers and contributors of the following projects for helping shape TabKit.
 
 - [Hugging Face Transformers](https://github.com/huggingface/transformers) inspired our unified model interface and the way we organize model families.
 - [NVIDIA Structured Data Models](https://github.com/NVIDIA/structured-data-models) provided the basis for parts of our attention and KV caching code.
+- [TabICL](https://github.com/soda-inria/tabicl) provided the original code for both model generations and the synthetic data generator we use for TabICLv2 pretraining.
+- [modded-nanoTabPFN](https://github.com/borawhocodess/modded-nanotabpfn) inspired our comparison against Random Forest during pretraining and the choice of evaluation tasks.
 - [TabPFN Extensions](https://github.com/PriorLabs/tabpfn-extensions) provided interpretability and unsupervised learning tools that we adapted for multiple model families.
 - [Lattice](https://github.com/hachure-ai/Lattice) contributed methods we adapted for ensemble weighting, permutation importance and decision thresholds.
+- [TabArena](https://github.com/autogluon/tabarena) provides the evaluation protocols and leaderboard tools we use for TabArena-Lite and BeyondArena.
+- [TALENT](https://github.com/LAMDA-Tabular/TALENT.git) provides the data loaders, timing and scoring routines for our fixed-split benchmarks.
 
 ## Citation
 

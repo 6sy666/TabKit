@@ -106,7 +106,7 @@ def test_released_tabarena_profiles_fit_predict_and_reload(arena_model, model, t
     np.testing.assert_allclose(predict(query), expected, rtol=2e-5, atol=2e-5)
 
 
-def test_lightpfn_many_class_table(tmp_path):
+def test_lightpfn_many_class_table():
     from tabkit import AutoModelForTabularClassification
 
     root = os.environ.get("RELEASED_MODELS_WEIGHTS")

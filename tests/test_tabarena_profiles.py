@@ -383,7 +383,7 @@ def test_operator_overrides_are_native_only(arena_model):
 
 @pytest.mark.parametrize("name", ["TabSwift", "OrionMSP"])
 @pytest.mark.parametrize("phase", ["validation", "refit"])
-def test_default_processing_reaches_prediction(arena_model, name, phase, tmp_path, monkeypatch):
+def test_default_processing_reaches_prediction(arena_model, name, phase, tmp_path):
     import importlib
 
     from tabkit.auto import native_family

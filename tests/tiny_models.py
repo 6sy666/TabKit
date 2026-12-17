@@ -54,6 +54,22 @@ def small_kumo_architecture(**options):
     ) | options
 
 
+def small_kumo_head(task="classification"):
+    """Build a trainable head without depending on the pretraining example's size."""
+    import torch
+    import tabkit as tk
+
+    config = tk.KumoConfig(task=task, **small_kumo_architecture())
+    factory = (
+        tk.AutoModelForTabularClassification
+        if task == "classification"
+        else tk.AutoModelForTabularRegression
+    )
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(42)
+        return factory.from_config(config)
+
+
 def small_tabfm_architecture(**options):
     return dict(
         channels=8, num_icl_layers=2, num_embedding_layers=1,

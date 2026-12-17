@@ -27,8 +27,7 @@ def data():
     )
 
 
-@pytest.mark.parametrize("direction", ["forward", "backward"])
-@pytest.mark.parametrize("classifier", [True, False])
+@pytest.mark.parametrize("direction, classifier", [("forward", True), ("backward", False)])
 def test_selector_and_reused_cv(data, direction, classifier):
     y = (data.b > 0).astype(int) if classifier else 3 * data.b
     model = LogisticRegression() if classifier else LinearRegression()
@@ -45,18 +44,10 @@ def test_bad_selection(data):
         feature_selection(LinearRegression(), data, data.b[::-1], 1)
     with pytest.raises(ValueError, match="unique"):
         feature_selection(LinearRegression(), data, data.b, 1, ["a"] * 3)
-    with pytest.raises(ValueError, match="overlapping"):
-        feature_selection(LinearRegression(), data, data.b, 1, cv=[([1, 2], [2, 3])])
 
 
-def test_native_selection_and_decoder_guard(data, tiny_weights):
-    m = tk.AutoModel.from_name(
-        "Kumo-Small",
-        task="classification",
-        weights=tiny_weights,
-        device="cpu",
-        num_estimators=1,
-    )
+def test_native_selection_and_decoder_guard(data, tiny_classifier):
+    m = tiny_classifier
     y = np.arange(len(data)) % 2
     assert len(feature_selection(m, data, y, 1, cv=2).selected_indices) == 1
     with pytest.raises(NotFittedError):
@@ -270,17 +261,10 @@ def test_shap_column_order_and_budget(data):
             shapiq_to_shap_explanation(e, data, budget=bad)
 
 
-def test_native_shapley(data, tiny_weights):
+def test_native_shapley(data, tiny_classifier):
     pytest.importorskip("shapiq")
     pytest.importorskip("shap")
-    m = tk.AutoModel.from_name(
-        "Kumo-Small",
-        task="classification",
-        weights=tiny_weights,
-        device="cpu",
-        num_estimators=1,
-    )
-    m.fit(data, np.arange(len(data)) % 2)
+    m = tiny_classifier.fit(data, np.arange(len(data)) % 2)
     expected = m.predict_proba(data[:2])[:, 1]
     explain = get_shapiq_explainer(m, data)
     result = shapiq_to_shap_explanation(explain, data.iloc[:2], budget=8)

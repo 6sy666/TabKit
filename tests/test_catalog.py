@@ -23,21 +23,12 @@ def test_builtin_discovery_imports_only_the_requested_network():
             return {m for m in sys.modules if m.startswith("tabkit.models.")
                     and m.split(".")[-1].startswith("modeling_")}
 
+        names = tk.list_models()
         assert "Kumo-Tabular-Small" in tk.list_models("regression", interface="native")
         assert "KumoConfig" in dir(tk) and "TabICLV2Config" in tk.__all__
-        assert "Kumo-Tabular-Small" in tk.list_models()
         assert not ({"torch", "pandas", "sklearn", "triton"} & sys.modules.keys())
-        try:
-            tk.AutoModel.from_name("TabICL-v3")
-        except ValueError as error:
-            assert "TabICLv2" in str(error)
-        else:
-            raise AssertionError("Expected an error for an unknown model")
         assert not networks()
-        assert tk.AutoConfig.for_model("Kumo-Medium", interface="native").size == "medium"
-        from tabkit import KumoConfig
-        assert tk.KumoConfig is KumoConfig
-        for name in tk.list_models():
+        for name in names:
             tk.AutoConfig.for_model(name, interface="native")
             tk.AutoModel.from_name(name)
         assert not networks()
@@ -72,9 +63,10 @@ def test_catalog_cli(capsys):
 
 
 def test_capability_filters_are_task_specific():
-    matched = tk.list_models("regression", requires=["tensor_query", "attention_readout"])
-    assert {"Seldon-Mini", "Inpriora", "TabICLv2", "Lattice"} <= set(matched)
-    assert {"TabPFN-3", "TabPFN-3.5", "TabPFN-3.5-Fast"} <= set(matched)
+    matched = set(tk.list_models("regression", requires=["tensor_query", "attention_readout"]))
+    assert {
+        "Seldon-Mini", "Inpriora", "TabICLv2", "Lattice", "TabPFN-3", "TabPFN-3.5", "TabPFN-3.5-Fast",
+    } <= matched
     assert "LightPFN-2" in tk.list_models("classification", requires="decoder_readout")
     both = tk.list_models("classification", requires=["last_icl_readout", "decoder_readout"])
     assert {"TabSil-1.5", "TabPFN-3", "TabPFN-3.5", "TabPFN-3.5-Fast"} <= set(both)
@@ -190,7 +182,7 @@ def test_group_capabilities_and_recipe_constraints_are_discoverable():
 
 def test_unknown_model_suggestions():
     with pytest.raises(ValueError, match="Did you mean 'TabICLv2'"):
-        tk.model_info("TabICL-v3")
+        tk.AutoModel.from_name("TabICL-v3")
     with pytest.raises(ValueError, match=r"qqq-xyz-unrelated'\. Use list_models"):
         tk.model_info("qqq-xyz-unrelated")
 

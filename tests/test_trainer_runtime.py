@@ -8,10 +8,10 @@ import numpy as np
 import pytest
 import torch
 import torch.distributed as dist
+from tiny_models import small_kumo_head
 from torch import nn
 
 import tabkit as tk
-from examples.pretrain import model_config
 
 
 class LinearHead(nn.Module):
@@ -175,9 +175,6 @@ def test_resume_replays_epoch_factory_and_rng_including_last_batch(tmp_path, che
 
 
 def test_resume_online_muon_schedule(tmp_path):
-    def create():
-        return tk.AutoModelForTabularClassification.from_config(model_config("kumo")[1])
-
     args = tk.TrainingArguments(
         max_steps=4,
         optim="muon_adamw",
@@ -185,17 +182,25 @@ def test_resume_online_muon_schedule(tmp_path):
         gradient_accumulation_steps=2,
         save_steps=2,
         lr_scheduler_type="cosine",
+        warmup_steps=1,
         output_dir=tmp_path,
     )
     dataset = tk.GaussianPrior(seed=9)
-    trainer = tk.Trainer(create(), args, train_dataset=dataset)
+    trainer = tk.Trainer(small_kumo_head(), args, train_dataset=dataset)
     expected = trainer.train()
-    resumed = tk.Trainer(create(), replace(args, save_steps=None), train_dataset=dataset)
+    resumed = tk.Trainer(small_kumo_head(), replace(args, save_steps=None), train_dataset=dataset)
     assert resumed.train(tmp_path / "checkpoint-2") == expected
-    torch.testing.assert_close(
-        resumed.model.state_dict(), trainer.model.state_dict(), rtol=0, atol=0
-    )
-    changed = tk.Trainer(create(), replace(args, batch_size=2), train_dataset=dataset)
+    torch.testing.assert_close(resumed.model.state_dict(), trainer.model.state_dict(), rtol=0, atol=0)
+    assert resumed.lr_scheduler.state_dict() == trainer.lr_scheduler.state_dict()
+    assert isinstance(resumed.optimizer, tk.MuonAdamW)
+    original, restored = trainer.optimizer.state_dict(), resumed.optimizer.state_dict()
+    assert set(restored) == {"state", "param_groups"}
+    assert any("momentum_buffer" in state for state in restored["state"].values())
+    assert any("exp_avg_sq" in state for state in restored["state"].values())
+    assert original["param_groups"] == restored["param_groups"]
+    torch.testing.assert_close(original["state"], restored["state"], rtol=0, atol=0)
+
+    changed = tk.Trainer(small_kumo_head(), replace(args, batch_size=2), train_dataset=dataset)
     with pytest.raises(ValueError, match="batch_size"):
         changed.train(tmp_path / "checkpoint-2")
 

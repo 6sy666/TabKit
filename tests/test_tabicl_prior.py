@@ -7,9 +7,9 @@ from itertools import islice
 import numpy as np
 import pytest
 import torch
+from tiny_models import small_kumo_head
 
 import tabkit as tk
-from examples import pretrain
 
 
 def test_tabicl_prior_dependency_is_optional(monkeypatch):
@@ -99,14 +99,8 @@ def test_tabicl_prior_matches_upstream_and_trains_a_kumo_head(task):
             assert episode.classes == ()
             torch.testing.assert_close(labels, (y - y[:split].mean()) / y[:split].std(correction=0))
 
-    factory = (
-        tk.AutoModelForTabularClassification
-        if task == "classification"
-        else tk.AutoModelForTabularRegression
-    )
-    _, config = pretrain.model_config("kumo", task)
     result = tk.Trainer(
-        factory.from_config(config),
+        small_kumo_head(task),
         tk.TrainingArguments(max_steps=1, batch_size=2),
         train_dataset=prior,
         eval_dataset=episodes[2:],

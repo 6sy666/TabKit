@@ -369,17 +369,16 @@ def test_native_model_and_cache_without_sdk(table, tiny_architecture, task, monk
         ("TabPFN-3.5-Fast", "TABPFN35_FAST_CHECKPOINT"),
     ],
 )
-@pytest.mark.parametrize("check_move", [False, True])
 def test_official_fold_sharing_and_point_prediction(
-    table, tmp_path, check_move, model_name, variable
+    table, tmp_path, model_name, variable
 ):
     pytest.importorskip("skrub")
     pytest.importorskip("autogluon.tabular")
     from tabkit.integrations.tabarena import NativeTabArenaModel
 
     path = os.environ.get(variable)
-    if not path or (check_move and not torch.cuda.is_available()):
-        pytest.skip("Local checkpoint and, for device relocation, CUDA required")
+    if not path:
+        pytest.skip(f"Set {variable} to the published checkpoint")
     x, q = table
     y = pd.Series(targets(x, "regression"), index=x.index)
 
@@ -411,7 +410,8 @@ def test_official_fold_sharing_and_point_prediction(
     )
     other = b.predict(q)
     assert not np.array_equal(other, expected)
-    if check_move:
+    np.testing.assert_array_equal(a.predict(q), expected)
+    if torch.cuda.is_available():
         a.set_device("cuda")
         assert a.get_device().startswith("cuda") and b.get_device() == "cpu"
         assert a.model.head.network is not b.model.head.network
@@ -419,7 +419,7 @@ def test_official_fold_sharing_and_point_prediction(
         assert np.isfinite(a.predict(q)).all()
         a.set_device("cpu")
         np.testing.assert_array_equal(b.predict(q), other)
-    np.testing.assert_array_equal(a.predict(q), expected)
+        np.testing.assert_array_equal(a.predict(q), expected)
     restored = NativeTabArenaModel.load(b.save())
     np.testing.assert_array_equal(restored.predict(q), other)
 

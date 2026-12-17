@@ -45,25 +45,26 @@ def test_registered_prior_roundtrip(monkeypatch, tmp_path):
 def test_recipe_budget_and_roundtrip(name, tmp_path):
     recipe = tk.PretrainingRecipe.load(RECIPES / f"{name}.json")
     assert recipe.training.max_steps == 300 and recipe.tables_per_step == 8
-    assert recipe.for_world_size(2).tables_per_step == 8
-    with pytest.raises(ValueError, match="evenly"):
-        recipe.for_world_size(3)
     recipe.save(tmp_path / "recipe.json")
     assert tk.PretrainingRecipe.load(tmp_path / "recipe.json") == recipe
     prior = tk.AutoPrior.from_config(recipe.prior)
     assert prior.num_rows == 64 and prior.num_columns == 8 and prior.seed == 43
     args = ["--recipe", str(RECIPES / f"{name}.json"), "--task", "regression"]
-    settings = [
-        pretrain.resolve_recipe(pretrain.parse_args([*args, "--model", model]))
-        for model in ("kumo", "tabpfn", "tabicl")
-    ]
-    assert settings[0].prior == settings[1].prior == settings[2].prior
-    assert tk.AutoPrior.from_config(settings[0].prior).task == "regression"
+    other = pretrain.resolve_recipe(pretrain.parse_args(args))
+    assert tk.AutoPrior.from_config(other.prior).task == "regression"
 
 
-@pytest.mark.parametrize("world_size", [1, 2, 4, 8])
-def test_default_pretraining_matches_small_stage_one(world_size):
-    recipe = pretrain.resolve_recipe(pretrain.parse_args([]), world_size)
+def test_explicit_recipe_keeps_the_same_prior_across_models():
+    # Only the implicit Stage 1 recipe adjusts missingness for non-Kumo models.
+    path = RECIPES / "kumo-stage1.json"
+    expected = tk.PretrainingRecipe.load(path).prior
+    for model in ("kumo", "tabpfn", "tabicl"):
+        args = pretrain.parse_args(["--recipe", str(path), "--model", model])
+        assert pretrain.resolve_recipe(args).prior == expected
+
+
+def test_default_pretraining_matches_small_stage_one():
+    recipe = pretrain.resolve_recipe(pretrain.parse_args([]))
     prior = tk.AutoPrior.from_config(recipe.prior)
     assert isinstance(prior, tk.KumoPrior)
     assert prior.num_rows == 1024 and prior.num_columns == (2, 100)
@@ -81,7 +82,7 @@ def test_default_pretraining_matches_small_stage_one(world_size):
     assert recipe.tables_per_step == 64
     settings = recipe.training
     assert settings.batch_size == prior.group_size == 8
-    assert settings.gradient_accumulation_steps == 8 // world_size
+    assert settings.gradient_accumulation_steps == 8
     assert settings.max_steps == 600 and settings.eval_steps == 120
     assert settings.optim == "muon_adamw" and settings.learning_rate == 3e-4
     assert settings.weight_decay == 0.01 and settings.max_grad_norm == 10
@@ -92,25 +93,11 @@ def test_default_pretraining_matches_small_stage_one(world_size):
 
 
 def test_stage_one_cli_overrides():
-    args = pretrain.parse_args(
-        [
-            "--prior",
-            "kumo",
-            "--task",
-            "regression",
-            "--steps",
-            "10",
-            "--batch-size",
-            "2",
-            "--gradient-accumulation-steps",
-            "1",
-            "--optim",
-            "adamw",
-            "--lr",
-            "0.0001",
-            "--fp32",
-        ]
-    )
+    args = pretrain.parse_args([
+        "--prior", "kumo", "--task", "regression", "--steps", "10",
+        "--batch-size", "2", "--gradient-accumulation-steps", "1",
+        "--optim", "adamw", "--lr", "0.0001", "--fp32",
+    ])
     recipe = pretrain.resolve_recipe(args, world_size=4)
     prior = tk.AutoPrior.from_config(recipe.prior)
     assert prior.num_classes is None and prior.prior_options["y_heavy_tail_prob"] == 0
@@ -119,30 +106,28 @@ def test_stage_one_cli_overrides():
     assert not recipe.training.bf16 and recipe.training.eval_steps == 2
 
 
-def test_explicit_accumulation_allows_other_world_sizes():
+def test_world_size_and_accumulation_preserve_the_table_budget():
+    recipe = tk.PretrainingRecipe.load(RECIPES / "gaussian.json")
+    assert recipe.for_world_size(2).tables_per_step == recipe.tables_per_step
+    with pytest.raises(ValueError, match="evenly"):
+        recipe.for_world_size(3)
+
+    defaults = pretrain.parse_args([])
+    for world_size in (2, 4, 8):
+        scaled = pretrain.resolve_recipe(defaults, world_size)
+        assert scaled.tables_per_step == 64
+        assert scaled.training.gradient_accumulation_steps == 8 // world_size
     with pytest.raises(ValueError, match="gradient-accumulation-steps"):
-        pretrain.resolve_recipe(pretrain.parse_args([]), world_size=3)
+        pretrain.resolve_recipe(defaults, world_size=3)
     args = pretrain.parse_args(["--gradient-accumulation-steps", "2"])
     assert pretrain.resolve_recipe(args, world_size=3).tables_per_step == 48
 
 
 def test_recipe_held_out_seed_and_cli_overrides():
-    args = pretrain.parse_args(
-        [
-            "--model",
-            "kumo",
-            "--prior",
-            "gaussian",
-            "--steps",
-            "10",
-            "--seed",
-            "12",
-            "--gradient-accumulation-steps",
-            "2",
-            "--optim",
-            "muon_adamw",
-        ]
-    )
+    args = pretrain.parse_args([
+        "--model", "kumo", "--prior", "gaussian", "--steps", "10", "--seed", "12",
+        "--gradient-accumulation-steps", "2", "--optim", "muon_adamw",
+    ])
     recipe = pretrain.resolve_recipe(args)
     assert recipe.tables_per_step == 16
     assert recipe.training.learning_rate == 3e-4
@@ -190,45 +175,16 @@ def test_external_recipe_run_and_resume_preserves_forest_history(tmp_path, isola
     register(cell_dim=4)
     first = tmp_path / "first"
     resumed = tmp_path / "resumed"
-    history = pretrain.main(
-        [
-            "--model",
-            "Similarity",
-            "--recipe",
-            str(RECIPES / "gaussian.json"),
-            "--task",
-            "regression",
-            "--steps",
-            "2",
-            "--eval-steps",
-            "1",
-            "--workers",
-            "2",
-            "--batch-size",
-            "2",
-            "--no-trackio",
-            "--save-steps",
-            "1",
-            "--output",
-            str(first),
-        ]
-    )
+    history = pretrain.main([
+        "--model", "Similarity", "--recipe", str(RECIPES / "gaussian.json"),
+        "--task", "regression", "--steps", "2", "--eval-steps", "1",
+        "--workers", "2", "--batch-size", "2", "--no-trackio",
+        "--save-steps", "1", "--output", str(first),
+    ])
+    resume = ["--resume-from-checkpoint", str(first / "checkpoint-1")]
     with pytest.raises(ValueError, match="worker count"):
-        pretrain.main(
-            ["--resume-from-checkpoint", str(first / "checkpoint-1"), "--workers", "0"]
-        )
-    assert (
-        pretrain.main(
-            [
-                "--resume-from-checkpoint",
-                str(first / "checkpoint-1"),
-                "--no-trackio",
-                "--output",
-                str(resumed),
-            ]
-        )
-        == history
-    )
+        pretrain.main([*resume, "--workers", "0"])
+    assert pretrain.main([*resume, "--no-trackio", "--output", str(resumed)]) == history
     scores = pd.read_csv(first / "evaluation.csv")
     assert scores.step.tolist() == [0, 1, 2]
     pd.testing.assert_frame_equal(scores, pd.read_csv(resumed / "evaluation.csv"))

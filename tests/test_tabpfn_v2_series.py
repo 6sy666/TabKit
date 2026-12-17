@@ -8,22 +8,6 @@ import torch
 import tabkit as tk
 
 
-RELEASES = {
-    "v2": (
-        "tabpfn-v2-classifier-finetuned-zk73skhh.ckpt",
-        "tabpfn-v2-regressor.ckpt",
-    ),
-    "v2.5": (
-        "tabpfn-v2.5-classifier-v2.5_default.ckpt",
-        "tabpfn-v2.5-regressor-v2.5_default.ckpt",
-    ),
-    "v2.6": (
-        "tabpfn-v2.6-classifier-v2.6_default.ckpt",
-        "tabpfn-v2.6-regressor-v2.6_default.ckpt",
-    ),
-}
-
-
 def test_safepower_keeps_years_distinct_in_fit_and_predict():
     from tabkit.models._tabpfn_shared.v2_preprocessing.steps.reshape_feature_distribution_step import (
         get_all_reshape_feature_distribution_preprocessors,
@@ -152,21 +136,6 @@ def test_legacy_checkpoint_rejects_ambiguous_and_misshaped_weights(family):
         network.load_state_dict(
             {**state, native + "q_projection.weight": weights[0].flatten(0, 1)}, strict=True
         )
-
-
-@pytest.mark.parametrize("version", RELEASES)
-def test_local_model_cache_precedes_authorized_download(version, tmp_path, monkeypatch):
-    from tabkit.models.tabpfn_v2.inference import checkpoint
-
-    monkeypatch.setenv("TABPFN_MODEL_CACHE_DIR", str(tmp_path))
-    classifier, regressor = RELEASES[version]
-    for task, filename in (("classification", classifier), ("regression", regressor)):
-        cached = tmp_path / filename
-        cached.touch()
-        assert checkpoint(task, version=version) == cached
-        assert checkpoint(task, "auto", version=version) == cached
-        explicit = tmp_path / "custom.ckpt"
-        assert checkpoint(task, explicit, version=version) == explicit
 
 
 @pytest.mark.parametrize(

@@ -6,6 +6,7 @@ from itertools import islice
 import numpy as np
 import pytest
 import torch
+from tiny_models import small_kumo_head
 
 import tabkit as tk
 from examples import pretrain
@@ -121,15 +122,12 @@ def test_kumo_prior_is_reproducible_and_trainable(task):
     if task == "classification":
         assert tuple(first.y_context.unique().tolist()) == first.classes
         assert set(first.y_query.tolist()) == set(first.classes)
-        factory = tk.AutoModelForTabularClassification
     else:
         assert first.classes == ()
         assert first.y_context.mean().abs() < 1e-5
         assert first.y_context.std(correction=0).item() == pytest.approx(1)
-        factory = tk.AutoModelForTabularRegression
-    _, config = pretrain.model_config("kumo", task)
     result = tk.Trainer(
-        factory.from_config(config),
+        small_kumo_head(task),
         tk.TrainingArguments(max_steps=1, batch_size=2),
         train_dataset=prior,
     ).train()

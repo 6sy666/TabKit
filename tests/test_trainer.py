@@ -5,17 +5,14 @@ from itertools import repeat
 import numpy as np
 import pytest
 import torch
-from tiny_models import small_kumo_architecture
+from tiny_models import small_kumo_head
 
 import tabkit as tk
 
 
 @pytest.fixture
 def head():
-    config = tk.KumoConfig(**small_kumo_architecture())
-    with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(42)
-        return tk.AutoModelForTabularClassification.from_config(config)
+    return small_kumo_head()
 
 
 def tables():
@@ -126,149 +123,3 @@ def test_training_log_merges_periodic_and_last_validation(head):
     assert records[5]["train/seconds"] >= records[1]["train/seconds"] > 0
     assert records[1]["train/learning_rate"] == 1e-5
     assert records[1]["train/grad_norm"] >= 0
-
-
-@pytest.mark.parametrize("optim", ["adamw", "muon_adamw"])
-def test_finetune_logs_once_per_step(head, optim):
-    records = []
-    x = np.random.default_rng(17).normal(size=(24, 3))
-    y = [0, 1] * 12
-    result = head.finetune(
-        x,
-        y,
-        epochs=2,
-        validation_data=(x[:4], y[:4]),
-        max_rows=14,
-        optim=optim,
-        log_fn=lambda data, step: records.append((step, data)),
-    )
-    assert [step for step, _ in records] == list(range(result.steps + 1))
-    assert tuple(m["eval/score"] for _, m in records if "eval/score" in m) == result.validation
-
-
-@pytest.mark.parametrize("task", ["classification", "regression"])
-def test_kumo_muon_adamw_partition_and_schedule(task):
-    from examples.pretrain import gaussian_tasks, model_config
-
-    factory = (
-        tk.AutoModelForTabularClassification
-        if task == "classification"
-        else tk.AutoModelForTabularRegression
-    )
-    model = factory.from_config(model_config("kumo", task)[1])
-    model.network.icl_block.norm.requires_grad_(False)
-    projection = model.network.icl_block.layers[0].attn.qkv_lin.weight
-    output = model.network.head[0].weight
-    before = projection.detach().clone(), output.detach().clone()
-    lrs = []
-
-    def log(metrics, step):
-        lrs.append(metrics["train/learning_rate"])
-        assert all(
-            g["lr"] == pytest.approx(trainer.optimizer.param_groups[0]["lr"])
-            for opt in trainer.optimizers
-            for g in opt.param_groups
-        )
-
-    args = tk.TrainingArguments(
-        max_steps=4,
-        optim="muon_adamw",
-        learning_rate=0.001,
-        max_grad_norm=10,
-        lr_scheduler_type="cosine",
-        warmup_ratio=0.25,
-        lr_end_factor=0.2,
-    )
-    trainer = tk.Trainer(model, args, train_dataset=gaussian_tasks(task, 43), log_fn=log)
-    assert trainer.train().steps == 4
-    assert lrs == pytest.approx([0, 0.001, 0.0008, 0.0004])
-    muon, adamw = trainer.optimizers
-    assert isinstance(muon, torch.optim.Muon) and isinstance(adamw, torch.optim.AdamW)
-    assert muon.param_groups[0]["adjust_lr_fn"] == "match_rms_adamw"
-    groups = [*muon.param_groups, *adamw.param_groups]
-    assert [g["weight_decay"] for g in groups] == [0.01, 0.01, 0.0]
-    assert all(g["lr"] == pytest.approx(0.0002) for g in groups)
-    updates, decay, no_decay = [set(g["params"]) for g in groups]
-    assert updates | decay | no_decay == {p for p in model.parameters() if p.requires_grad}
-    assert sum(len(g["params"]) for g in groups) == len(updates | decay | no_decay)
-    assert projection in updates and output in decay
-    assert all(p.ndim == 2 for p in updates)
-    assert not torch.equal(projection, before[0]) and not torch.equal(output, before[1])
-    assert all(p.grad is None for p in model.parameters())
-    for name, p in model.named_parameters():
-        if any(part in name for part in (".y_emb.", ".y_lin.", ".query_scaling.")):
-            assert p in decay
-        elif name.endswith((".num_freq", ".cat_freq", ".bias")):
-            assert p in no_decay
-
-
-@pytest.mark.parametrize("branch", ["head", "matrix"])
-def test_muon_adamw_with_only_one_trainable_branch(head, branch):
-    head.requires_grad_(False)
-    if branch == "head":
-        param = head.network.head[0].weight
-        expected = torch.optim.AdamW
-    else:
-        param = head.network.icl_block.layers[0].attn.qkv_lin.weight
-        expected = torch.optim.Muon
-    param.requires_grad_(True)
-    trainer = tk.Trainer(head, tk.TrainingArguments(optim="muon_adamw"), train_dataset=tables())
-    trainer.train()
-    assert len(trainer.optimizers) == 1 and isinstance(trainer.optimizer, expected)
-    assert set(trainer.optimizer.state) == {param}
-
-
-def test_muon_adamw_rejects_nonfinite_gradients_before_either_update(head):
-    before = {k: v.detach().clone() for k, v in head.named_parameters()}
-    head.network.head[0].weight.register_hook(lambda g: torch.full_like(g, float("nan")))
-    trainer = tk.Trainer(head, tk.TrainingArguments(optim="muon_adamw"), train_dataset=tables())
-    with pytest.raises(RuntimeError, match="non-finite"):
-        trainer.train()
-    assert all(not opt.state for opt in trainer.optimizers)
-    for name, p in head.named_parameters():
-        assert p.grad is None and torch.equal(before[name], p)
-
-
-def test_optimizer_arguments(head):
-    with pytest.raises(ValueError, match="optim"):
-        tk.TrainingArguments(optim="unknown")
-    with pytest.raises(ValueError, match="weight_decay"):
-        tk.TrainingArguments(weight_decay=-1)
-    with pytest.raises(ValueError, match="max_steps"):
-        tk.TrainingArguments(lr_scheduler_type="cosine")
-    with pytest.raises(ValueError, match="warmup_ratio"):
-        tk.TrainingArguments(warmup_ratio=1)
-    with pytest.raises(ValueError, match="lr_end_factor"):
-        tk.TrainingArguments(lr_end_factor=1.1)
-    with pytest.raises(ValueError, match="custom optimizer"):
-        tk.Trainer(
-            head,
-            tk.TrainingArguments(optim="muon_adamw"),
-            train_dataset=tables(),
-            optimizer=torch.optim.SGD(head.parameters(), lr=0.1),
-        )
-
-
-def test_batched_muon_matches_individual_matrix_updates():
-    model = torch.nn.ModuleList(
-        [torch.nn.Linear(n, m, bias=False) for n, m in [(4, 8), (8, 4), (4, 8)]]
-    )
-    args = tk.TrainingArguments(optim="muon_adamw", learning_rate=3e-4)
-    optimizer = tk.Trainer(model, args, train_dataset=[]).create_optimizer()
-    copies = [p.detach().clone().requires_grad_() for p in model.parameters()]
-    reference = torch.optim.Muon(
-        copies,
-        lr=args.learning_rate,
-        weight_decay=args.weight_decay,
-        adjust_lr_fn="match_rms_adamw",
-    )
-    rng = torch.Generator().manual_seed(4)
-    for step in range(3):
-        for i, (param, other) in enumerate(zip(model.parameters(), copies, strict=True)):
-            grad = None if i == step else torch.randn(param.shape, generator=rng)
-            param.grad = grad
-            other.grad = None if grad is None else grad.clone()
-        optimizer.step()
-        reference.step()
-        for param, other in zip(model.parameters(), copies, strict=True):
-            torch.testing.assert_close(param, other, atol=1e-5, rtol=0)

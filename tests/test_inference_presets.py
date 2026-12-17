@@ -177,17 +177,29 @@ def test_query_budget_preserves_family_limits_and_accounts_for_wide_inputs():
 def test_tabpfn_releases_use_local_cache_without_sdk(monkeypatch, tmp_path, block_model_sdks):
     monkeypatch.setenv("TABPFN_MODEL_CACHE_DIR", str(tmp_path))
     block_model_sdks("tabpfn")
-    for name, version in (
-        ("TabPFNv2", "v2"), ("RealTabPFN-2.5", "v2.5"), ("TabPFN-2.6", "v2.6"),
-        ("TabPFN-3", "v3"), ("TabPFN-3.5-Fast", "v3.5"),
-    ):
+    releases = {
+        "TabPFNv2": ("tabpfn-v2-classifier-finetuned-zk73skhh.ckpt", "tabpfn-v2-regressor.ckpt"),
+        "RealTabPFN-2.5": (
+            "tabpfn-v2.5-classifier-v2.5_default.ckpt", "tabpfn-v2.5-regressor-v2.5_default.ckpt",
+        ),
+        "TabPFN-2.6": (
+            "tabpfn-v2.6-classifier-v2.6_default.ckpt", "tabpfn-v2.6-regressor-v2.6_default.ckpt",
+        ),
+        "TabPFN-3": ("tabpfn-v3-classifier-v3_default.ckpt", "tabpfn-v3-regressor-v3_default.ckpt"),
+        "TabPFN-3.5-Fast": ("tabpfn-v3.5-fast-20260909.safetensors",) * 2,
+    }
+    explicit = tmp_path / "custom.ckpt"
+    for name, filenames in releases.items():
         preset = tk.inference_preset(name)
-        path = preset.checkpoint("regression", tmp_path)
-        assert version in path.name
-        if version.startswith("v2"):
+        if name in ("TabPFNv2", "RealTabPFN-2.5", "TabPFN-2.6"):
             assert preset.num_estimators_for_features("classification", 32) == 8
-        path.touch()
-        assert preset.resolve_weights("regression", None) == path
+        for task, filename in zip(("classification", "regression"), filenames, strict=True):
+            cached = tmp_path / filename
+            cached.touch()
+            assert preset.checkpoint(task, tmp_path) == cached
+            assert preset.checkpoint(task, "auto") == cached
+            assert preset.checkpoint(task, explicit) == explicit
+            assert preset.resolve_weights(task, None) == cached
 
 
 @pytest.mark.parametrize(

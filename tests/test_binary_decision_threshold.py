@@ -8,7 +8,6 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import balanced_accuracy_score, fbeta_score
 from tiny_models import Member
 
-import tabkit as tk
 from tabkit.decisions import BinaryDecisionThreshold
 from tabkit.ensemble import FittedClassifierEnsemble
 
@@ -175,18 +174,14 @@ def test_malformed_probability_outputs():
 
 
 @pytest.mark.parametrize("ensemble", [True, False])
-def test_native_classifier_and_fitted_ensemble(tiny_weights, ensemble):
+def test_native_classifier_and_fitted_ensemble(tiny_classifier, ensemble):
     X = pd.DataFrame({"x": np.random.default_rng(42).normal(size=60)})
     y = np.where(X.x > 0, "yes", "no")
-    m = tk.AutoModel.from_name(
-        "Kumo-Small",
-        task="classification",
-        weights=tiny_weights,
-        device="cpu",
-        num_estimators=1,
-    ).fit(X[:30], y[:30])
-    other = LogisticRegression().fit(X[:30], y[:30])
-    model = FittedClassifierEnsemble([m, other], weights=[2, 1]) if ensemble else m
+    m = tiny_classifier.fit(X[:30], y[:30])
+    model = m
+    if ensemble:
+        other = LogisticRegression().fit(X[:30], y[:30])
+        model = FittedClassifierEnsemble([m, other], weights=[2, 1])
     before = model.predict_proba(X[50:])
     rule = BinaryDecisionThreshold(model, positive_label="no").tune(X[30:50], y[30:50])
     np.testing.assert_array_equal(rule.predict_proba(X[50:]), before)

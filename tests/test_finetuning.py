@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from tiny_models import small_kumo_head
 
 import tabkit as tk
 
@@ -72,3 +73,21 @@ def test_validation_can_restore_pretrained_weights(tiny_weights):
         torch.testing.assert_close(value, before[key], atol=0, rtol=0)
     with pytest.raises(ValueError, match="trainable"):
         head.requires_grad_(False).finetune(x, y)
+
+
+def test_finetune_logs_once_per_step():
+    head = small_kumo_head()
+    records = []
+    x = np.random.default_rng(17).normal(size=(24, 3))
+    y = [0, 1] * 12
+    result = head.finetune(
+        x,
+        y,
+        epochs=2,
+        validation_data=(x[:4], y[:4]),
+        max_rows=14,
+        optim="muon_adamw",
+        log_fn=lambda data, step: records.append((step, data)),
+    )
+    assert [step for step, _ in records] == list(range(result.steps + 1))
+    assert tuple(m["eval/score"] for _, m in records if "eval/score" in m) == result.validation
