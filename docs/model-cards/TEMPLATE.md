@@ -1,12 +1,14 @@
 # [Model family]
 
-<!-- Copy to docs/model-cards/<family>.md and link it from the catalog. Replace the prompts, add rows for each variant and remove unused sections. Use "pending" for planned releases and "N/A" for inapplicable items. -->
+<!-- Copy to docs/model-cards/<family>.md and link it from the catalog. Replace the prompts and add rows for each variant. Complete the weight and evaluation sections before merge. -->
 
 Describe what the model predicts, who should use it and what distinguishes it from related models.
 
 ## Model and weights
 
-| TabKit name | Task | Parameters | Checkpoint and revision | Access and weight license |
+Give a download link or Hub ID for each trained checkpoint. Specify the exact revision and filename. For gated models, link the publisher's access instructions.
+
+| TabKit name | Task | Parameters | Weight URL or Hub ID, revision and filename | Access and weight license |
 |---|---|---:|---|---|
 | | | | | |
 
@@ -37,7 +39,7 @@ print(model.predict(X_test.head()))
 
 ## Evaluation
 
-Report each variant and implementation separately. Link the run commands, settings, score files and baseline snapshot. Include the method pool, hardware, software versions, precision, ensemble size, warmup and cache settings.
+For every variant, report TabKit results on both suites using the [weights listed above](#model-and-weights). Add separate rows for upstream comparisons when available. Link the run commands, settings, score files and baseline snapshot. Include the method pool, hardware, software versions, precision, ensemble size, warmup and cache settings.
 
 | Suite | Variant / implementation | Completed / applicable splits | Elo ↑ | Improvability (%) ↓ | Fit s/1k ↓ | Infer s/1k ↓ |
 |---|---|---:|---:|---:|---:|---:|

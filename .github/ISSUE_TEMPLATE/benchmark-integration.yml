@@ -1,0 +1,30 @@
+name: Benchmark integration
+description: Propose a new evaluation suite or protocol for TabKit.
+title: "[Benchmark] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [existing benchmarks](https://github.com/LAMDA-Tabular/TabKit/blob/main/benchmarks/README.md).
+        If your integration is ready, follow the [integration guide](https://github.com/LAMDA-Tabular/TabKit/blob/main/CONTRIBUTING.md#add-a-benchmark) and submit a PR directly.
+  - type: textarea
+    id: suite
+    attributes:
+      label: Suite and scope
+      description: Link the upstream release, describe the tasks and explain what this benchmark adds.
+    validations:
+      required: true
+  - type: textarea
+    id: protocol
+    attributes:
+      label: Data and evaluation protocol
+      description: Describe data access and terms, splits, validation, refitting, scoring and timing.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: How will you verify the integration?
+      description: Pick a small dataset and a model. Explain how to compare split IDs and scores with the upstream evaluator.
+    validations:
+      required: true

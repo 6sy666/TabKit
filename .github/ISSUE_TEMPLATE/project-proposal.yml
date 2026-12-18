@@ -4,7 +4,10 @@ title: "[Issue] "
 body:
   - type: markdown
     attributes:
-      value: Include a small reproducible example. Please keep private data, tokens and restricted weights out of the report. Link a related model issue if relevant.
+      value: |
+        Use this form to report a bug or discuss a feature. If you have a fix or a complete implementation, you can
+        [open a PR directly](https://github.com/LAMDA-Tabular/TabKit/blob/main/CONTRIBUTING.md#pull-requests).
+        Keep private data, tokens and weight files out of the report.
   - type: textarea
     id: problem
     attributes:

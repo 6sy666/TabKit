@@ -11,6 +11,8 @@ Choose the smallest integration that fits your model. All four options use the s
 | An integration distributed in another Python package | [Publish a plugin](#distribute-a-plugin) |
 | A new architecture for the TabKit catalog | [Add a built-in family](#add-a-built-in-family) and [verify it](#verify-a-model) |
 
+You can discuss an adaptation in a [model integration issue](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml) or submit a completed implementation directly as a PR. Before merge, each new catalog entry needs released weights and measured TabKit results on both suites in the [model contribution checklist](../CONTRIBUTING.md#add-a-model). You can prototype a model with local weights using the external registration API below.
+
 ## Register a model outside the repository
 
 Run [`python -m examples.add_model`](../examples/add_model.py) offline on CPU. It registers a numerical model for both tasks, loads local weights and differentiates a query.
@@ -127,17 +129,20 @@ Check declared support using `tk.model_info` and actual calls, packed reads and 
 ## Verify a model
 
 1. Run the [CPU suite](../CONTRIBUTING.md#local-checks). Cover mixed columns, missing values, unseen categories and reordered columns.
-2. Exercise each task and size with the checkpoint you plan to ship. Check label order, normalized probabilities, original target units and ordered quantiles where supported.
+2. Load the released checkpoint for each task and size using the access steps in the model card. Check label order, normalized probabilities, original target units and ordered quantiles where supported.
 3. Compare joint and cached predictions, repeated queries, batches, save/reload and traces. Test input gradients where supported. Set `TABKIT_CHECK_MODELS` to comma-separated names or `all`.
-4. Link the [model card](model-cards/TEMPLATE.md) from the [catalog](models.md) and request review from a maintainer or another coding agent.
+4. Record a command and its prediction output in the [model card](model-cards/TEMPLATE.md). Link the card from the [catalog](models.md).
+
+For example, run a [prediction check](../scripts/check_model.py) and the inference tests with the Kumo extra installed. Substitute your registered name and supported task.
 
 ```bash
+python scripts/check_model.py Kumo-Small classification --options '{"device":"cpu"}'
 TABKIT_CHECK_MODELS=Kumo-Small python -m pytest tests/test_inference_contracts.py
 ```
 
 ## Evaluate a model
 
-Run the TabKit defaults on all supported splits in both suites. When an upstream adapter exists, run it separately on the same GPU with matching checkpoints, CPU budgets, warmup and compilation cache state. [Pair the scores](../benchmarks/tabarena/README.md#compare-and-score) within each suite. If an adapter is unavailable, mark its row N/A.
+Use the checkpoint revisions from the model card and run the TabKit defaults on all supported splits in both suites. When an upstream adapter exists, run it separately on the same GPU with matching checkpoints, CPU budgets, warmup and compilation cache state. [Pair the scores](../benchmarks/tabarena/README.md#compare-and-score) within each suite. If an adapter is unavailable, mark its row N/A.
 
 Record the leaderboard snapshot, method pool, hardware, environment, weights and commands. Link `scores.csv`, `experiments.yaml`, `run.json`, leaderboard files and any paired results in the PR. Report coverage, failures and exclusions alongside median Fit s/1k and Infer s/1k.
 

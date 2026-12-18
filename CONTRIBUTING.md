@@ -1,12 +1,23 @@
 # Contributing to TabKit
 
-Search [existing issues](https://github.com/LAMDA-Tabular/TabKit/issues) and the [model catalog](docs/models.md) first. Choose the form that fits your contribution.
+You can help with code, documentation, experiments and reviews. For a first contribution, try a [Quickstart](docs/quickstart.md) example, clarify a step that tripped you up or reproduce a reported bug.
 
-| Open an issue | What to include |
+## Where to start
+
+Search [issues](https://github.com/LAMDA-Tabular/TabKit/issues) and [pull requests](https://github.com/LAMDA-Tabular/TabKit/pulls) for related work. If someone is already working on the change, share a reproduction or review their patch.
+
+- **Open an issue** to report a bug, request a feature or discuss a design. We recommend discussing new models, benchmarks, data priors, training strategies and major architecture changes before starting substantial work.
+- **Open a [pull request](#pull-requests) directly** for a documentation fix, a bug fix with a regression test, a performance improvement with before-and-after measurements or any completed implementation. This includes new models and benchmarks. No prior issue is required.
+- **Open a draft PR** if you have working code and want feedback while you finish tests, training or evaluation.
+
+| Issue template | What to include |
 |---|---|
 | [Original model](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=original-model.yml) | Explain the architecture, training data or prior, budget and validation plan. You can propose an idea before training the first checkpoint. |
-| [Model integration](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml) | Identify the upstream implementation, revision, checkpoint, supported tasks and license terms. |
-| [Bug report or proposal](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=project-proposal.yml) | Share a minimal reproduction or proposed change and how to verify it. |
+| [Model integration](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml) | Check the [catalog](docs/models.md). Describe the architecture, target tasks and implementation plan. Link the paper, upstream code, weights and reference results where available. |
+| [Benchmark integration](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=benchmark-integration.yml) | Describe the suite, data access, split protocol and scoring. See [Add a benchmark](#add-a-benchmark). |
+| [Bug report or proposal](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=project-proposal.yml) | Include a minimal reproduction and environment for a bug, or a use case and verification plan for a feature. |
+
+To contribute code or documentation, [fork TabKit](https://github.com/LAMDA-Tabular/TabKit/fork), clone your fork and create a branch from `main`. Make one focused change, run the relevant checks below and open a PR from your branch to `LAMDA-Tabular/TabKit:main`.
 
 ## Local checks
 
@@ -42,10 +53,43 @@ The [Documentation workflow](.github/workflows/docs.yml) builds documentation ch
 
 ## Pull requests
 
-- Fill in the [PR template](.github/PULL_REQUEST_TEMPLATE.md). Describe the change, link the issue and give a minimal reproduction. Omit the model section for other changes.
-- Report tests and any skips. For timings, match hardware, precision, workload, warmup and timing boundaries. Include quality metrics.
+- Fill in the [PR template](.github/PULL_REQUEST_TEMPLATE.md). Explain the change, link any related issue and give reviewers a command they can run. For a bug fix, include a regression test that fails on `main` and passes with the fix.
+- Report tests and any skips. For performance changes, compare quality and timing before and after on the same workload, hardware and precision. Match warmup and timing boundaries.
 - Write documentation and comments in English. Update relevant examples. For an extension, add a runnable guide with inputs, outputs and limitations to the [extension index](docs/extensions/README.md).
-- Exclude private data, weights, credentials, snapshots and local paths. Review logs before sharing.
+- Keep private data, weight files, credentials, fitted snapshots and local paths out of Git. Review logs before sharing.
+- Check CI and respond to review comments. To help review another PR, try its reproduction steps and share specific findings, including any unexpected output.
+
+## Licensing and attribution
+
+Original contributions to TabKit use the [Apache License 2.0](LICENSE). When adapting external code, identify the upstream source and revision, retain its copyright and license notices, and describe the changes in the modified files. Keep license texts and notices alongside the relevant model or shared component. Update the [third-party index](THIRD_PARTY_LICENSES.md) and check that the `license-files` patterns in [pyproject.toml](pyproject.toml) include them in both the source distribution and the wheel. Document separate checkpoint terms on their own.
+
+## Add a model
+
+You can propose an idea before training or submit a completed model directly as a PR. **The same merge requirements apply to every new model and variant**, including original architectures and adaptations. Reviewers must be able to load the released weights and reproduce the TabKit results on TabArena-Lite and BeyondArena Quickstart.
+
+1. **Implement and test.** For an [original architecture](docs/develop-a-model.md), include a reproducible training recipe and [check training and reload](docs/develop-a-model.md#check-an-original-model). For an [adaptation](docs/native-model-adaptation.md), identify the upstream revision, reuse shared components and compare predictions with the original implementation where available.
+2. **Link the weights.** For each supported task and size, give the checkpoint URL or Hub ID, exact revision and filename, license and access steps. Link to the publisher's release for an adaptation. For gated weights, explain how reviewers can obtain access. Keep the files outside the repository.
+3. **Verify the release.** Run the [model checks](docs/native-model-adaptation.md#verify-a-model) with those weights. Include a runnable loading and prediction example with expected output. Tiny random checkpoints are useful for unit tests only.
+4. **Report measured results.** Run TabKit with the same checkpoint revision on every applicable split of both suites. Link the completed tables, commands and split-level results in the PR. Report median fit and inference seconds per 1,000 rows separately.
+5. **Update the catalog.** Copy the [model card template](docs/model-cards/TEMPLATE.md) to `docs/model-cards/<family>.md` or extend the family card. Match each variant to its weights and results. Link the card from the [catalog](docs/models.md) and update the [README model list](README.md#supported-models).
+
+| Suite | Protocol and coverage | PR results |
+|---|---|---|
+| [TabArena-Lite](benchmarks/tabarena/README.md#run-a-benchmark) | 51 `r0f0` splits, eight validation folds and full refit. Report Elo only for 51/51. | [Lite table](.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md) |
+| [BeyondArena Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart) | 40 splits, task-specific validation and refit. Report Improvability (%), Elo and the baseline pool. | [Quickstart table](.github/PULL_REQUEST_TEMPLATE/beyondarena-quickstart.md) |
+
+TabKit (`native`) results are required for both suites. Where an upstream adapter (`official`) exists, [pair the runs](docs/native-model-adaptation.md#evaluate-a-model) on matching hardware, checkpoints and splits. If the adapter is unavailable, mark only the upstream row N/A. Label partial runs, list failed or excluded splits and share split errors and timings. Keep each suite's scores separate.
+
+## Add a benchmark
+
+Use [TALENT](benchmarks/talent/README.md) as an example for fixed splits or [TabArena and BeyondArena](benchmarks/tabarena/README.md) for protocols with validation and refitting.
+
+1. **Describe the protocol.** In a [benchmark proposal](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=benchmark-integration.yml) or directly in your PR, link the upstream release and describe the datasets, access terms, tasks, splits, metrics and aggregation rules.
+2. **Connect the estimator.** If the suite needs an adapter, wrap TabKit's [public estimator](docs/inference.md) in `src/tabkit/integrations/`, as in the [TALENT adapter](src/tabkit/integrations/talent.py). Put suite dependencies under `[dependency-groups]` in [pyproject.toml](pyproject.toml).
+3. **Implement the runner.** Keep dataset selection, validation, refitting and scoring under `benchmarks/<suite>/`. Follow the [TALENT runner](benchmarks/talent/main.py) to reuse [shared inference options](benchmarks/_inference.py) and support a small run with `--datasets`. Keep test labels out of fitting and model selection.
+4. **Record results.** Use the [shared helpers](benchmarks/_common.py) to write the protocol, environment and model settings to `run.json` and one row per split to `scores.csv`. Include the task metric and [timing fields](benchmarks/README.md#read-the-results) `fit_s_1k` and `infer_s_1k`. Document what each timer includes and which row counts you use.
+5. **Verify the protocol.** Check split IDs against the upstream suite and score the same predictions with both evaluators. Add [CPU tests](tests/test_talent.py) with local data for split selection, metric direction and timing.
+6. **Document and submit.** Add setup instructions and a runnable example to `benchmarks/<suite>/README.md`. Link it from the [benchmark index](benchmarks/README.md) and [documentation sidebar](website/.vitepress/pages.mts). In the PR, include the command, checkpoint, results, completed and expected split counts, and any failures or exclusions.
 
 ## Publish a release
 
@@ -56,32 +100,3 @@ TabKit ships on PyPI as `tfmkit` and imports as `tabkit`. Keep Git dependencies 
 3. Publish a GitHub Release at the tested commit with a tag such as `v0.1.0`. `setuptools-scm` derives the package version from the tag. The workflow checks the version, tests the installed wheel and uploads the tested wheel and source distribution through PyPI Trusted Publishing. Drafts, pre-releases and tag pushes alone do not publish packages.
 
 If a stable GitHub Release already exists and its version is missing from PyPI, run **Publish to PyPI** from `main` with `publish_tag` set to the exact tag, such as `v0.1.0`. This uploads to PyPI. The workflow checks out the tag and verifies the SHA-256 digests of the attached wheel and source distribution. If neither is attached, it builds both from the tag.
-
-## Licensing and attribution
-
-Original contributions to TabKit use the [Apache License 2.0](LICENSE). When adapting external code, identify the upstream source and revision, retain its copyright and license notices, and describe the changes in the modified files. Keep license texts and notices alongside the relevant model or shared component. Update the [third-party index](THIRD_PARTY_LICENSES.md) and check that the `license-files` patterns in [pyproject.toml](pyproject.toml) include them in both the source distribution and the wheel. Document separate checkpoint terms on their own.
-
-## Add a model
-
-1. For an [original architecture](docs/develop-a-model.md), include a reproducible training recipe and [check training and reload](docs/develop-a-model.md#check-an-original-model). For an [adaptation](docs/native-model-adaptation.md), implement the network in PyTorch and check predictions against the upstream release where possible.
-2. Register the model and [verify each supported task and size](docs/native-model-adaptation.md#verify-a-model) with the checkpoint you plan to ship. Include tests and usage notes.
-3. Copy the [model card template](docs/model-cards/TEMPLATE.md) to `docs/model-cards/<family>.md`, or extend the existing family card. Link the card from the [catalog](docs/models.md) and update the [README model list](README.md#supported-models).
-4. Run both suites below on all applicable splits. Include the completed results tables or link them in the PR. Report median fit and inference seconds per 1,000 rows separately.
-
-| Suite | Protocol and coverage | PR results |
-|---|---|---|
-| [TabArena-Lite](benchmarks/tabarena/README.md#run-a-benchmark) | 51 `r0f0` splits, eight validation folds and full refit. Report Elo only for 51/51. | [Lite table](.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md) |
-| [BeyondArena Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart) | 40 splits, task-specific validation and refit. Report Improvability (%), Elo and the baseline pool. | [Quickstart table](.github/PULL_REQUEST_TEMPLATE/beyondarena-quickstart.md) |
-
-Run TabKit (`native`) for both suites. Where an upstream adapter (`official`) exists, [pair the runs](docs/native-model-adaptation.md#evaluate-a-model) on matching hardware, checkpoints and splits. If no adapter exists, report native results and mark upstream N/A. Label partial runs, list failed or excluded splits and share split errors and timings. Keep each suite's scores separate.
-
-## Add a benchmark
-
-Use [TALENT](benchmarks/talent/README.md) as an example for fixed splits or [TabArena and BeyondArena](benchmarks/tabarena/README.md) for protocols with validation and refitting.
-
-1. **Describe the protocol.** In a [proposal](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=project-proposal.yml), link the upstream release and describe the datasets, access terms, tasks, splits, metrics and aggregation rules.
-2. **Connect the estimator.** If the suite needs an adapter, wrap TabKit's [public estimator](docs/inference.md) in `src/tabkit/integrations/`, as in the [TALENT adapter](src/tabkit/integrations/talent.py). Put suite dependencies under `[dependency-groups]` in [pyproject.toml](pyproject.toml).
-3. **Implement the runner.** Keep dataset selection, validation, refitting and scoring under `benchmarks/<suite>/`. Follow the [TALENT runner](benchmarks/talent/main.py) to reuse [shared inference options](benchmarks/_inference.py) and support a small run with `--datasets`. Keep test labels out of fitting and model selection.
-4. **Record results.** Use the [shared helpers](benchmarks/_common.py) to write the protocol, environment and model settings to `run.json` and one row per split to `scores.csv`. Include the task metric and [timing fields](benchmarks/README.md#read-the-results) `fit_s_1k` and `infer_s_1k`. Document what each timer includes and which row counts you use.
-5. **Verify the protocol.** Check split IDs against the upstream suite and score the same predictions with both evaluators. Add [CPU tests](tests/test_talent.py) with local data for split selection, metric direction and timing.
-6. **Document and submit.** Add setup instructions and a runnable example to `benchmarks/<suite>/README.md`. Link it from the [benchmark index](benchmarks/README.md) and [documentation sidebar](website/.vitepress/pages.mts). In the PR, include the command, checkpoint, results, completed and expected split counts, and any failures or exclusions.

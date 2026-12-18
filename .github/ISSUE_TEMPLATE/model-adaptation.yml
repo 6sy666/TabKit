@@ -1,31 +1,43 @@
 name: Model integration
-description: Propose a tabular foundation model and a plan for checking its predictions.
+description: Discuss how to integrate an existing model into TabKit.
 title: "[Model] "
 labels: ["model-adaptation"]
 body:
   - type: markdown
     attributes:
       value: |
-        Check the model catalog and open issues first. Preserve upstream license notices and include runnable tests in the pull request.
+        Check the [catalog](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/models.md) and related issues first.
+        If your integration is ready, you can [submit a PR directly](https://github.com/LAMDA-Tabular/TabKit/blob/main/CONTRIBUTING.md#add-a-model).
+        Each variant needs released weights and measured TabKit results on TabArena-Lite and BeyondArena Quickstart before merge.
         Developing a new architecture in TabKit? Use [Original model](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=original-model.yml).
   - type: input
     id: model
     attributes:
-      label: Model, release and upstream source
-      placeholder: Name, checkpoint revision and repository or model card URL
+      label: Model and source
+      placeholder: Name, version and link to the paper, repository or model card
     validations:
       required: true
   - type: textarea
+    id: weights
+    attributes:
+      label: Weight source and access
+      description: Link the checkpoint or Hub repository if available. Mention any access or license restrictions. Never share tokens or attach weights.
+  - type: textarea
+    id: results
+    attributes:
+      label: Reference results
+      description: Link any published results for this checkpoint or share an existing measurement with the dataset, split and metric.
+  - type: textarea
     id: scope
     attributes:
-      label: What will you implement?
-      description: Describe the supported tasks, architecture, target files, existing wrappers and any checkpoint access or license requirements.
+      label: Architecture and integration plan
+      description: Describe the target tasks and sizes, what distinguishes the architecture and which TabKit components you could reuse.
     validations:
       required: true
   - type: textarea
     id: verification
     attributes:
       label: How will you check the implementation?
-      description: Give an Auto API command for a released checkpoint. List supported tasks, sizes and applicable splits on TabArena-Lite and BeyondArena Quickstart. Identify available upstream adapters for paired comparisons.
+      description: Outline how you would check predictions and compare with the upstream implementation where available.
     validations:
       required: true

@@ -5,7 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Start here even if you have no paper, upstream repository or trained weights yet.
+        You can propose an idea before training or [submit a completed model directly as a PR](https://github.com/LAMDA-Tabular/TabKit/blob/main/CONTRIBUTING.md#add-a-model).
+        Each variant needs released weights and measured TabKit results on TabArena-Lite and BeyondArena Quickstart before merge.
         Check the [catalog](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/models.md) and
         [development guide](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/develop-a-model.md).
         To port an existing implementation, use [Model integration](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=model-adaptation.yml).
@@ -40,10 +41,8 @@ body:
   - type: textarea
     id: release
     attributes:
-      label: What will you release?
-      description: Describe the code, recipe, model card and checkpoint plans. Mention any data, code or weight restrictions. Mark undecided items as pending.
-    validations:
-      required: true
+      label: Release plans or existing checkpoints
+      description: Describe how you plan to share the weights or link any available checkpoints and results. Mention known access or license restrictions.
   - type: textarea
     id: references
     attributes:

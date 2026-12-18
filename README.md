@@ -271,9 +271,13 @@ The [research examples](examples/README.md#research-examples) show how to study 
 
 ## Contributing
 
-To develop a new architecture, open an [Original Model issue](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=original-model.yml) and try the [pretraining example](examples/pretrain.py). You can also [register an external model](examples/add_model.py) or [reuse an existing family](docs/native-model-adaptation.md#reuse-a-family).
+You can help by reproducing a bug, improving a guide, sharing a runnable example or reviewing a [pull request](https://github.com/LAMDA-Tabular/TabKit/pulls). [Open an issue](https://github.com/LAMDA-Tabular/TabKit/issues/new/choose) to discuss an idea, or [submit a PR directly](CONTRIBUTING.md#pull-requests) if your change is ready.
 
-See [Contributing](CONTRIBUTING.md) for tests and pull requests, including the [model card](docs/model-cards/TEMPLATE.md) and [both benchmark reports](CONTRIBUTING.md#add-a-model).
+- **Models.** [Propose an original architecture](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=original-model.yml), [adapt a published model](docs/native-model-adaptation.md) or [register an external model](examples/add_model.py).
+- **Training and inference.** Contribute a [data prior](docs/trainer.md#register-a-generator), a [processing step](docs/processing.md) or a [runtime optimization](docs/runtime.md).
+- **Benchmarks.** [Add a benchmark](CONTRIBUTING.md#add-a-benchmark) or reproduce [published results](benchmarks/README.md).
+
+Every [new model or variant in the catalog](CONTRIBUTING.md#add-a-model) requires **released weights and reproducible TabKit results** on TabArena-Lite and BeyondArena Quickstart.
 
 ## Licenses
 

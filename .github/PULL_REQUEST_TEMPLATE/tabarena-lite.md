@@ -1,6 +1,6 @@
 ## TabArena-Lite results
 
-- **Model, size and checkpoint revision** —
+- **Model, size and trained weights** — Link the checkpoint or model card entry with the exact revision and filename for each task.
 - **TabKit and TabArena revisions, baseline snapshot and method pool** —
 - **Hardware, software, precision, CPU budget and warmup** —
 - **Coverage** — List supported tasks, paired splits and reasons for exclusions or failures across the 51 `r0f0` splits.

@@ -43,4 +43,5 @@ Use the [PyTorch interface](pytorch.md) to work directly with a network. [`Train
 - [Inspect inference](runtime.md) to see which batches, caches and kernels a request used.
 - [Run benchmarks](../benchmarks/README.md) on TabArena, BeyondArena or TALENT.
 - [Add a model](native-model-adaptation.md) using the [architecture guide](architecture.md) and [offline example](../examples/add_model.py).
-- Prepare a [model card](model-cards/TEMPLATE.md) and follow the [contribution checklist](../CONTRIBUTING.md#add-a-model) for tests, TabArena-Lite and BeyondArena Quickstart results.
+- Follow the [model contribution checklist](../CONTRIBUTING.md#add-a-model) to link released weights, a [model card](model-cards/TEMPLATE.md) and results on TabArena-Lite and BeyondArena Quickstart.
+- [Add a benchmark](../CONTRIBUTING.md#add-a-benchmark) with a reproducible example and checks against its upstream evaluator.
