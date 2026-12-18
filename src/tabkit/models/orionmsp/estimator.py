@@ -1,7 +1,7 @@
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class OrionMSPModel(NativeTableModel):
+class OrionMSPModel(NativeTabEstimator):
     model_name = "OrionMSP"
     extra = "orionmsp"
     tasks = ("classification",)

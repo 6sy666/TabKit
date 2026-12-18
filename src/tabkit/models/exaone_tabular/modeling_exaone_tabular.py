@@ -8,7 +8,7 @@ from torch import nn
 from .configuration_exaone_tabular import EXAONETabularConfig, RegressionConfig
 from ...configuration import resolve_view_recipe
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import CachedSupportMixin, TabFoundationModel
+from ...modeling_utils import CachedSupportMixin, TabModel
 from .layers.runtime import FULL_FEATURE_ATTENTION_ROWS
 from .layers.encoders import FeatureEncoder, LabelEncoder, RegressionLabelEncoder
 from .layers.memory import PeakMemoryEstimate, PeakMemoryMode, estimated_peak
@@ -422,7 +422,7 @@ class _QuantileNetwork(_CASTNetwork):
             raise ValueError("feature_attention_row_chunk must be positive")
 
 
-class EXAONETabularBackbone(TabFoundationModel):
+class EXAONETabularBackbone(TabModel):
     """Encode each cell and support label, then alternate attention over rows and features."""
 
     supports_input_grad = True
@@ -534,9 +534,9 @@ class _EXAONEHead(CachedSupportMixin, EXAONETabularBackbone):
         return prepare_support(self, x, y, categorical_columns, recipe, **options)
 
 
-class EXAONETabularForClassification(_EXAONEHead):
+class EXAONETabularForTabClassification(_EXAONEHead):
     task = "classification"
 
 
-class EXAONETabularForRegression(_EXAONEHead):
+class EXAONETabularForTabRegression(_EXAONEHead):
     task = "regression"

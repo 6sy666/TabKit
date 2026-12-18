@@ -6,8 +6,8 @@ from typing import Protocol
 import pandas as pd
 import torch
 
-from .table_tensor import TableTensor
-from .task import TableSchema
+from .tab_tensor import TabTensor
+from .task import TabSchema
 
 
 class Processor(Protocol):
@@ -53,9 +53,9 @@ class Sequential:
         from .preprocessing.features import fit_features
         from .preprocessing.targets import fit_target
 
-        if isinstance(values, (pd.DataFrame, TableTensor)):
-            schema, table = TableSchema.fit(values, preserve_tensor=True)
-            n = table.support_rows if isinstance(table, TableTensor) else None
+        if isinstance(values, (pd.DataFrame, TabTensor)):
+            schema, table = TabSchema.fit(values, preserve_tensor=True)
+            n = table.support_rows if isinstance(table, TabTensor) else None
             if n is not None and n < len(table):
                 if n == 0:
                     raise ValueError("At least one support row is required")

@@ -8,12 +8,12 @@ import pandas as pd
 import torch
 from torch import nn
 
-from ..table_tensor import TableTensor, numeric_block_indices
+from ..tab_tensor import TabTensor, numeric_block_indices
 
 
 def fit_categories(frame):
     """Retain declared category order, including unused levels, from the support table."""
-    if isinstance(frame, TableTensor):
+    if isinstance(frame, TabTensor):
         return {name: frame.category_levels(name) for name in frame.category_columns}
     return {
         col: dtype.categories for col, dtype in frame.dtypes.items()
@@ -23,7 +23,7 @@ def fit_categories(frame):
 
 def category_counts(frame, name, *, first_seen=False):
     """Observed support labels and their aligned, non-null counts."""
-    if isinstance(frame, TableTensor):
+    if isinstance(frame, TabTensor):
         return frame.category_counts(name, first_seen=first_seen)
     values = frame[name]
     if first_seen and not isinstance(values.dtype, pd.CategoricalDtype):
@@ -38,7 +38,7 @@ def encode_category_codes(frame, vocabularies):
     """Apply support-table codes to discrete columns. Unseen and missing values get -1."""
     if not vocabularies:
         return frame
-    if isinstance(frame, TableTensor):
+    if isinstance(frame, TabTensor):
         return frame.with_category_codes(vocabularies)
     frame = frame.copy(deep=False)
     for col, categories in vocabularies.items():
@@ -47,7 +47,7 @@ def encode_category_codes(frame, vocabularies):
 
 
 def column_series(frame, name):
-    return frame.series(name) if isinstance(frame, TableTensor) else frame[name]
+    return frame.series(name) if isinstance(frame, TabTensor) else frame[name]
 
 
 def host_numeric_blocks(frame, positions=None):
@@ -56,7 +56,7 @@ def host_numeric_blocks(frame, positions=None):
     Yield original positions and a block that may share input storage. Callers
     must leave it unchanged and handle other columns with their fitted rules.
     """
-    if isinstance(frame, TableTensor):
+    if isinstance(frame, TabTensor):
         for indices, block in frame.numeric_blocks(positions):
             yield indices, block.numeric_array()
     elif isinstance(frame, pd.DataFrame):
@@ -89,7 +89,7 @@ def encoded_feature_matrix(frame, categorical, encode_column, *, order="C"):
     if names:
         numeric = (
             frame.numeric_values(names).detach().cpu().numpy()
-            if isinstance(frame, TableTensor)
+            if isinstance(frame, TabTensor)
             else frame.loc[:, names].to_numpy(dtype=np.float32, na_value=np.nan)
         )
         if not discrete:
@@ -107,7 +107,7 @@ def encoded_feature_matrix(frame, categorical, encode_column, *, order="C"):
 def categorical_columns(frame, *, include_constant=False):
     """Infer discrete columns, optionally including constant numeric support columns."""
     lower = 0 if include_constant else 1
-    if isinstance(frame, TableTensor):
+    if isinstance(frame, TabTensor):
         # Count up to four distinct values. NaN counts once, as in nunique(dropna=False).
         kinds = frame.types
         categorical = {k for k, kind in kinds.items() if kind != "numerical"}
@@ -192,19 +192,19 @@ class TensorOrdinalEncoder:
             self.fill = torch.nanmean(values, dim=0).nan_to_num(nan=0.0)
 
     def transform(self, x):
-        return TableTensor.from_tensor(self.query_values(x))
+        return TabTensor.from_tensor(self.query_values(x))
 
     def query_values(self, x):
         frame = self.schema.align(x, preserve_tensor=True)
-        if not isinstance(frame, TableTensor):
-            frame = TableTensor.from_pandas(frame)
+        if not isinstance(frame, TabTensor):
+            frame = TabTensor.from_pandas(frame)
         return self._values(frame)
 
     def query_tensor(self, x):
         return self._values(self.schema.tensor_query(x))
 
     def transform_tensor(self, frame):
-        return TableTensor.from_tensor(self._values(frame))
+        return TabTensor.from_tensor(self._values(frame))
 
     def _values(self, frame):
         return ordinal_values(
@@ -232,7 +232,7 @@ class InputColumns(nn.Module):
         self.schema = schema
         self.numeric = [c for c in schema.columns if c not in schema.categorical]
         # Raw categories are aligned by label, never by independently assigned query codes.
-        tensor = isinstance(frame, TableTensor)
+        tensor = isinstance(frame, TabTensor)
         self.vocabs = {}
         self.count_indices = []
         for col in schema.columns:
@@ -259,7 +259,7 @@ class InputColumns(nn.Module):
                 self.count_indices.append(i)
 
     def forward(self, frame, device):
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             numeric = frame.numeric_values(self.numeric).to(
                 device=device, dtype=torch.float64
             )
@@ -270,7 +270,7 @@ class InputColumns(nn.Module):
             numeric = torch.as_tensor(values, device=device).double()
         codes = [
             frame.category_codes(col, vocab).to(device)
-            if isinstance(frame, TableTensor)
+            if isinstance(frame, TabTensor)
             else torch.as_tensor(vocab.get_indexer(frame[col]), device=device)
             for col, vocab in self.vocabs.items()
         ]

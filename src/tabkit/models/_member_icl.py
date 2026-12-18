@@ -15,7 +15,7 @@ from ..preprocessing.ensemble import (
     member_ranges, ordered_member_outputs, shifted_member_batches, shifted_member_groups,
 )
 from ..preprocessing.transforms import fit_array_views
-from ..table_tensor import TableTensor
+from ..tab_tensor import TabTensor
 from ..task import DEFAULT_QUANTILES, ClassificationPrediction, RegressionPrediction
 
 # Bound host-side encoded inputs and intermediate member scores. The device
@@ -158,7 +158,7 @@ class MemberRecipeContext(MemberBatchContext):
         try:
             for mod, name, tensor in parked:
                 setattr(mod, name, tensor.to(device))
-            inputs = self._query_inputs(query, tensor=isinstance(query, TableTensor) and query.requires_grad)
+            inputs = self._query_inputs(query, tensor=isinstance(query, TabTensor) and query.requires_grad)
             for group in self.groups:
                 for i, values in zip(group, self._features(group, inputs), strict=True):
                     member = self.recipe.members[i]

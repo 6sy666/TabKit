@@ -83,7 +83,7 @@ def test_table_roundtrip(task, tmp_path):
     np.testing.assert_allclose(actual, expected, atol=2e-6)
     # Preserve the fitted hash, category expansion and numerical transforms.
     a = torch.tensor(q["a"].to_numpy(), requires_grad=True)
-    query = tk.TableTensor.from_pandas(reordered).with_numeric_columns({"a": a})
+    query = tk.TabTensor.from_pandas(reordered).with_numeric_columns({"a": a})
     scores = cached.predict_tensor(query).scores
     np.testing.assert_allclose(scores.detach(), expected, atol=2e-6)
     grad, = torch.autograd.grad(scores[0].flatten()[0], a)
@@ -97,7 +97,7 @@ def test_table_roundtrip(task, tmp_path):
 
 def test_tensor_checkpoint_and_overrides(tmp_path):
     write_checkpoint(tmp_path)
-    factory = tk.AutoModelForTabularClassification
+    factory = tk.AutoModelForTabClassification
     model = factory.from_native_checkpoint(
         MODEL,
         tmp_path,

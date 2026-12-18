@@ -10,7 +10,7 @@ import torch
 from ...context import CacheBlock, ManagedCache, PreparedContext
 from ...postprocessing import QuantileDistribution
 from ...preprocessing.columns import column_series, encoded_feature_matrix
-from ...task import RegressionPrediction, TableSchema, quantile_levels, regression_targets
+from ...task import RegressionPrediction, TabSchema, quantile_levels, regression_targets
 from .._numerical_support import CachedNumericalSupport
 from .configs import config_path
 from .layers.quantile_dist import quantile_dist_mean_numpy, quantile_dist_mean_simple
@@ -180,7 +180,7 @@ class NoriSupport(ManagedCache):
 def prepare_support(head, x, y, categorical_columns, recipe):
     if recipe != "official":
         raise ValueError(f"Unknown Nori inference recipe {recipe!r}")
-    schema, frame = TableSchema.fit(x, categorical_columns, preserve_tensor=True)
+    schema, frame = TabSchema.fit(x, categorical_columns, preserve_tensor=True)
     state = NoriSupport(head, schema, frame, regression_targets(y, len(frame)))
     return PreparedContext(state, kind="support", rows=len(frame), owner=head)
 

@@ -9,10 +9,9 @@ from pathlib import Path
 from safetensors import safe_open
 
 from .catalog import canonical_name, model_class, register_catalog_aliases
-from .configuration import EstimatorConfig, PFNConfig
+from .configuration import TabConfig, TabEstimatorConfig
 from .hub import resolve_pretrained
 from .inference import InferencePreset, resolve_device
-from .modeling_utils import TabFoundationModel as TabFoundationModel
 from .models import registry
 from .models.registry import BY_MODEL_TYPE, BY_NAME, AttentionSite
 from .nn.attention import validate_attention_backend
@@ -23,7 +22,7 @@ from .persistence import MANIFEST_NAME, verify_bundle
 class Family:
     """A selected variant. Resolve network types only when the caller needs them."""
 
-    config: type[PFNConfig]
+    config: type[TabConfig]
     _backbone: type | str | None
     _classification: type | str | None
     _regression: type | str | None
@@ -255,10 +254,10 @@ def register_family(
             raise ValueError(f"Family {model_type!r} already registered")
         if estimator is not None:
             from .catalog import register_model
-            from .estimator import NativeTableModel
+            from .estimator import NativeTabEstimator
 
-            if not isinstance(estimator, type) or not issubclass(estimator, NativeTableModel):
-                raise TypeError("estimator must be a NativeTableModel subclass")
+            if not isinstance(estimator, type) or not issubclass(estimator, NativeTabEstimator):
+                raise TypeError("estimator must be a NativeTabEstimator subclass")
             catalog_name = catalog_name or estimator.model_name or model_type
             register_model(catalog_name, estimator)
         family = Family(
@@ -336,11 +335,11 @@ class AutoConfig:
                 raise ValueError(f"No estimator registered for {model_type!r}")
             model_type = family.catalog_name
         if model_type == "table_estimator":
-            return EstimatorConfig(**fields)
+            return TabEstimatorConfig(**fields)
         if family is None or interface == "estimator":
             implementation = model_class(model_type)
             task = fields.pop("task", implementation.tasks[0])
-            return EstimatorConfig(name=model_type, task=task, options=fields)
+            return TabEstimatorConfig(name=model_type, task=task, options=fields)
         if family.tasks == ("regression",):
             fields.setdefault("task", "regression")
         return family.config(**family.bind_config(model_type, fields))
@@ -361,7 +360,7 @@ class AutoConfig:
             with safe_open(path / "model.safetensors", framework="pt") as snapshot:
                 return cls._from_snapshot(snapshot)
         config = cls.for_model(**json.loads((path / "config.json").read_text()))
-        if isinstance(config, EstimatorConfig) and (path / "head/model.safetensors").is_file():
+        if isinstance(config, TabEstimatorConfig) and (path / "head/model.safetensors").is_file():
             config = replace(config, options={**config.options, "pretrained_dir": str((path / "head").absolute())})
         return config
 
@@ -403,16 +402,16 @@ class AutoModel:
         if name in BY_NAME or name in registry.EXTRA_NATIVE:
             # A registered estimator class may serve more than one catalog name.
             options["model_name"] = name
-        from .estimator import TableModel
+        from .estimator import TabEstimator
 
         estimator = model_class(name)(task=task, **options)
-        if isinstance(estimator, TableModel):
+        if isinstance(estimator, TabEstimator):
             estimator._validate_task()
         return estimator
 
     @classmethod
     def from_config(cls, config):
-        if isinstance(config, EstimatorConfig):
+        if isinstance(config, TabEstimatorConfig):
             return cls.from_name(config.name, task=config.task, **config.options)
         family = _architecture(config.model_type)
         if family is None or not isinstance(config, family.config):
@@ -531,7 +530,7 @@ class AutoModel:
             directory / MANIFEST_NAME
         ).is_file():
             config = AutoConfig.from_pretrained(directory)
-            if not isinstance(config, EstimatorConfig):
+            if not isinstance(config, TabEstimatorConfig):
                 raise ValueError("Expected an estimator configuration alongside the head")
             options = {**config.options, **overrides, "device": device}
             return cls.from_name(config.name, task=config.task, **options)
@@ -550,18 +549,18 @@ class AutoModel:
         return model.to(resolve_device(device)).eval()
 
 
-class AutoModelForTabularClassification(AutoModel):
+class AutoModelForTabClassification(AutoModel):
     role = "classification"
 
 
-class AutoModelForTabularRegression(AutoModel):
+class AutoModelForTabRegression(AutoModel):
     role = "regression"
 
 
 def task_head_factory(task):
     """Auto factory used by both single-table and benchmark checkpoint loaders."""
     if task == "classification":
-        return AutoModelForTabularClassification
+        return AutoModelForTabClassification
     if task == "regression":
-        return AutoModelForTabularRegression
+        return AutoModelForTabRegression
     raise ValueError(f"Unknown prediction task {task!r}")

@@ -4,6 +4,20 @@ A [model family](../src/tabkit/models/) defines its PyTorch network, weight mapp
 
 [Source map](#where-to-make-a-change) · [Context implementations](#choose-a-reusable-context) · [Add a model](native-model-adaptation.md)
 
+## TabKit types
+
+Shared table abstractions use `Tab`. A `TabEstimator` exposes `fit` and `predict`. A `TabModel` is a PyTorch network that can run a forward pass or update its weights through the trainer.
+
+| Role | Types |
+|---|---|
+| Feature values and column metadata | `TabTensor`, `TabSchema` |
+| Support and query rows | `TabTask` for raw inputs, `TabEpisode` for one encoded task, `TabBatch` for a group of episodes |
+| PyTorch network | `TabConfig` or `TabProcessingConfig`, `TabModel`, `TabModelOutput` |
+| Estimator | `TabEstimatorConfig`, `TabEstimator`, `NativeTabEstimator` |
+| Task factories | `AutoModelForTabClassification`, `AutoModelForTabRegression` |
+
+Model names such as `TabPFNv2` and `Kumo-Tabular-Small` identify published architectures and sizes. Use `tk.list_models()` to find names accepted by `tk.AutoModel.from_name`.
+
 ## Follow one prediction
 
 For `tk.AutoModel.from_name("Kumo-Small", task="classification")`, follow these steps in order.
@@ -11,8 +25,8 @@ For `tk.AutoModel.from_name("Kumo-Small", task="classification")`, follow these 
 | Step | Responsibility | Source |
 |---|---|---|
 | Select a model | Resolve the name and task without loading weights. | [Registry](../src/tabkit/models/registry.py) · [Auto](../src/tabkit/auto.py) |
-| Fit a table | Validate columns and labels. Select support rows before fitting transforms. | [Estimator](../src/tabkit/estimator.py) · [TableInference](../src/tabkit/inference/table.py) · [Selectors](../src/tabkit/selection.py) |
-| Prepare the context | Load the task head, plan member groups and retain reusable support state. | [Loading](../src/tabkit/inference/loading.py) · [FittedTable](../src/tabkit/inference/runtime.py) |
+| Fit a table | Validate columns and labels. Select support rows before fitting transforms. | [Estimator](../src/tabkit/estimator.py) · [TabInference](../src/tabkit/inference/table.py) · [Selectors](../src/tabkit/selection.py) |
+| Prepare the context | Load the task head, plan member groups and retain reusable support state. | [Loading](../src/tabkit/inference/loading.py) · [TabInferenceState](../src/tabkit/inference/runtime.py) |
 | Predict | Batch queries, run the network, pool members and restore class order or target units. | [Kumo](../src/tabkit/models/kumo/modeling_kumo.py) · [Pooling](../src/tabkit/postprocessing.py) |
 
 The [TabArena adapter](../src/tabkit/integrations/tabarena.py) adds validation, refit and AutoGluon output conventions. See [cache policies](../benchmarks/tabarena/README.md#default-refit-caches) for differences between stages.
@@ -37,7 +51,7 @@ Use [model metadata](models.md#find-a-model) to check declared capabilities. Aft
 | Discovery and capability reporting | [Catalog](../src/tabkit/catalog.py), [model registry](../src/tabkit/models/registry.py), [plugins](../src/tabkit/plugins.py) |
 | Checkpoint sources, memory estimates and defaults | Family `inference.py`, [InferencePreset](../src/tabkit/inference/presets.py), [profiles](../src/tabkit/inference/profiles.json) and [resolution](../src/tabkit/inference/profiles.py) |
 | Inspectable experiment settings | [InferenceRecipe](../src/tabkit/inference/recipe.py) and family `processing_defaults` |
-| Inputs and structured outputs | [TableTensor](../src/tabkit/table_tensor.py), [PreparedQuery](../src/tabkit/prepared_query.py), [TabularModelOutput and OutputMetadata](../src/tabkit/modeling_outputs.py) |
+| Inputs and structured outputs | [TabTensor](../src/tabkit/tab_tensor.py), [PreparedQuery](../src/tabkit/prepared_query.py), [TabModelOutput and OutputMetadata](../src/tabkit/modeling_outputs.py) |
 | Composable transformations | [Processor, Sequential, Dispatch and Choice](../src/tabkit/processors.py), [ProcessingRecipe](../src/tabkit/processing_config.py) |
 | Feature and target processing | [Table steps](../src/tabkit/preprocessing/features.py), [column encoding](../src/tabkit/preprocessing/columns.py), [target transforms](../src/tabkit/preprocessing/targets.py) |
 | Per-member views and order | [NumericalViews](../src/tabkit/preprocessing/transforms.py), [EnsembleMember and fit_feature_orders](../src/tabkit/preprocessing/ensemble.py), [gather_columns](../src/tabkit/preprocessing/column_ops.py) |
@@ -49,7 +63,7 @@ Use [model metadata](models.md#find-a-model) to check declared capabilities. Aft
 | Attention, KV formats and compilation | [Attention dispatcher](../src/tabkit/nn/attention.py), [KV codecs](../src/tabkit/nn/kv_cache.py), [compile regions](../src/tabkit/compilation.py) |
 | Pretraining, fine-tuning and validation | [Trainer](../src/tabkit/trainer.py), [TrainingArguments](../src/tabkit/training_args.py) and [single-table fine-tuning](../src/tabkit/training.py) |
 | Precision, DDP, events and recovery | [Runtime](../src/tabkit/trainer_runtime.py), [callbacks](../src/tabkit/trainer_callback.py), [checkpoint state](../src/tabkit/trainer_checkpoint.py) |
-| Training data | [Pretraining recipes](../src/tabkit/pretraining.py), [Online priors](../src/tabkit/prior/), [TableEpisode and TabularBatch](../src/tabkit/batch.py) |
+| Training data | [Pretraining recipes](../src/tabkit/pretraining.py), [Online priors](../src/tabkit/prior/), [TabEpisode and TabBatch](../src/tabkit/batch.py) |
 | Optimizers and schedules | [Registry and parameter grouping](../src/tabkit/trainer_optimizer.py), [MuonAdamW and learning rate schedules](../src/tabkit/optimization.py) |
 | Checkpoints, fitted snapshots and Hub distribution | [Persistence](../src/tabkit/persistence.py) and [Hub](../src/tabkit/hub.py) |
 

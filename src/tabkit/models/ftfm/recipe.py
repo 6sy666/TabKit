@@ -15,16 +15,16 @@ from sklearn.preprocessing import OrdinalEncoder, PowerTransformer
 
 from ...preprocessing.columns import ordinal_values
 from ...preprocessing.power import apply_power
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 
 
-class TableEncoder:
+class TabEncoder:
     """Fit ordinal codes and missingness indicators on support rows only."""
 
     def __init__(self, frame, categorical):
         self.datetimes = (
             tuple(name for name, kind in frame.types.items() if kind == "datetime")
-            if isinstance(frame, TableTensor)
+            if isinstance(frame, TabTensor)
             else tuple(
                 name
                 for name, dtype in frame.dtypes.items()
@@ -59,16 +59,16 @@ class TableEncoder:
         self.exempt = self.category_mask | (self.kept >= initial.shape[1])
 
     def _categories(self, frame):
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             return frame.host_array(self.categorical)
         values = frame.loc[:, list(self.categorical)].astype(object)
         return values.mask(values.isna(), np.nan)
 
     def _raw(self, frame):
-        if isinstance(frame, TableTensor) and not self.datetimes:
+        if isinstance(frame, TabTensor) and not self.datetimes:
             values = frame.host_array(self.numeric).astype(np.float32, copy=False)
         else:
-            numeric = frame.to_pandas() if isinstance(frame, TableTensor) else frame
+            numeric = frame.to_pandas() if isinstance(frame, TabTensor) else frame
             numeric = numeric.loc[:, list(self.numeric)].copy()
             for name in self.datetimes:
                 values = numeric[name]

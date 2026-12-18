@@ -1,7 +1,7 @@
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class TabFMModel(NativeTableModel):
+class TabFMModel(NativeTabEstimator):
     model_name = "TabFM"
     extra = "tabfm"
 

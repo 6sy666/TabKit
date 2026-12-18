@@ -7,12 +7,12 @@ import numpy as np
 import pandas as pd
 import torch
 
-from .table_tensor import TableTensor
-from .task import TableSchema, classification_labels, context_labels, regression_targets
+from .tab_tensor import TabTensor
+from .task import TabSchema, classification_labels, context_labels, regression_targets
 
 
 @dataclass(frozen=True)
-class TableEpisode:
+class TabEpisode:
     """One encoded task. x contains support followed by query rows.
 
     categorical is a boolean feature mask. For classification, classes maps
@@ -32,9 +32,9 @@ class TableEpisode:
 
 
 @dataclass(frozen=True)
-class TabularBatch:
+class TabBatch:
     task: str
-    episodes: tuple[TableEpisode, ...]
+    episodes: tuple[TabEpisode, ...]
 
     @classmethod
     def from_tasks(cls, tasks, *, task="classification"):
@@ -83,16 +83,16 @@ def _tensor_episode(context, query, schema):
 
 
 def _episode_features(context, query, schema):
-    if isinstance(context, TableTensor) and isinstance(query, TableTensor):
+    if isinstance(context, TabTensor) and isinstance(query, TabTensor):
         if all(
             kind == "numerical" or col in schema.categorical
             for table in (context, query)
             for col, kind in table.types.items()
         ):
             return _tensor_episode(context, query, schema)
-    if isinstance(context, TableTensor):
+    if isinstance(context, TabTensor):
         context = context.to_pandas()
-    if isinstance(query, TableTensor):
+    if isinstance(query, TabTensor):
         query = query.to_pandas()
     cols = []
     for col in schema.columns:
@@ -117,8 +117,8 @@ def _encode(task, kind):
         isinstance(t, torch.Tensor) or (isinstance(t, np.ndarray) and t.dtype.kind in "iuf")
         for t in (x, q)
     ):
-        x, q = (TableTensor.from_tensor(torch.as_tensor(t)) for t in (x, q))
-    schema, context = TableSchema.fit(x, task.categorical_columns, preserve_tensor=True)
+        x, q = (TabTensor.from_tensor(torch.as_tensor(t)) for t in (x, q))
+    schema, context = TabSchema.fit(x, task.categorical_columns, preserve_tensor=True)
     query = schema.align(q, preserve_tensor=True)
     if not len(query):
         raise ValueError("Expected query rows")
@@ -162,7 +162,7 @@ def _encode(task, kind):
         if task.y_query is not None:
             q = regression_targets(task.y_query, len(query))
             target = torch.as_tensor((q - center) / scale, dtype=torch.float32)
-    return TableEpisode(
+    return TabEpisode(
         x,
         y.to(x.device),
         mask,

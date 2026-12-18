@@ -18,7 +18,7 @@ from ....task import RegressionPrediction
 from ..cache import cache_precision_options
 from ..processing import _pack, _unpack
 from ..runtime import PerformanceOptions
-from .members import TableEncoder
+from .members import TabEncoder
 from .numerics import _generate_class_permutations
 from .targets import (
     SafePowerTransformer,
@@ -69,7 +69,7 @@ class ReleaseEnsemble:
         self.member_class = heads[0].release_member_class
         self.criterion = getattr(heads[0], "criterion", None)
         self.task = heads[0].task_type
-        self.encoder = TableEncoder(self.network_config, categorical)
+        self.encoder = TabEncoder(self.network_config, categorical)
         self.n_estimators_ = (
             self.network_config["N_ESTIMATORS"]
             if n_estimators == "auto"

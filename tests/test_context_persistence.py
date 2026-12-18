@@ -11,7 +11,7 @@ import pytest
 import torch
 from tiny_models import small_kumo_architecture
 
-from tabkit import AutoModelForTabularClassification, KumoConfig
+from tabkit import AutoModelForTabClassification, KumoConfig
 
 
 def test_fitted_members_from_before_shared_feature_processing():
@@ -68,7 +68,7 @@ def test_tabpfn_execution_weights_roundtrip_as_independently_movable_aliases():
 
 
 def test_fitted_context_roundtrip_and_invalidation():
-    head = AutoModelForTabularClassification.from_config(
+    head = AutoModelForTabClassification.from_config(
         KumoConfig(**small_kumo_architecture())
     ).eval()
     x = pd.DataFrame({"n": range(12)})
@@ -96,7 +96,7 @@ def _fit_tiny_kumo(
     from tabkit.integrations.tabarena import NativeTabArenaModel
 
     def tiny_head(self, params, target):
-        return AutoModelForTabularClassification.from_config(
+        return AutoModelForTabClassification.from_config(
             KumoConfig(num_estimators=3, estimator_batch_size=2, **small_kumo_architecture())
         ).to(target)
 

@@ -42,9 +42,9 @@ def test_pretraining_tasks_share_backbone(model):
 def test_pretraining_roundtrip(model, task, tmp_path):
     name, config = pretrain.model_config(model, task)
     factory = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if task == "classification"
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(42)
@@ -73,7 +73,7 @@ def test_pretraining_roundtrip(model, task, tmp_path):
     head.save_pretrained(tmp_path)
     restored = factory.from_pretrained(tmp_path, device="cpu")
     assert restored.config == head.config
-    batch = tk.TabularBatch(task, tuple(valid))
+    batch = tk.TabBatch(task, tuple(valid))
     with torch.no_grad():
         torch.testing.assert_close(restored.forward_batch(batch), head.forward_batch(batch))
 

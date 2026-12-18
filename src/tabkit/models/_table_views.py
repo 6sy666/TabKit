@@ -17,16 +17,16 @@ from ..preprocessing import OrdinalFrameEncoder
 from ..preprocessing.columns import query_frame
 from ..preprocessing.transforms import fit_member_views, fit_numerical
 from ..processing_config import PostprocessingConfig, PreprocessingConfig
-from ..table_tensor import TableTensor
+from ..tab_tensor import TabTensor
 from ..task import (
     ClassificationPrediction,
     RegressionPrediction,
-    TableSchema,
+    TabSchema,
     predict_point,
 )
 
 
-class TableViewEnsemble(ManagedCache):
+class TabViewEnsemble(ManagedCache):
     """Fit one native member per support-fitted numeric view, preserving named categories."""
 
     # Each fitted table below executes just one member at a time.
@@ -36,14 +36,14 @@ class TableViewEnsemble(ManagedCache):
         config = head.config
         pre = config.preprocessing or PreprocessingConfig(transforms=("identity",))
         self.post = config.postprocessing or PostprocessingConfig()
-        self.schema, frame = TableSchema.fit(
+        self.schema, frame = TabSchema.fit(
             x, categorical_columns, preserve_tensor=True
         )
         self.encoder, frame = OrdinalFrameEncoder.fit_optional(frame, self.schema, pre)
         categories = self.schema.categorical if self.encoder is None else ()
         numeric = (
             (name for name, kind in frame.types.items() if kind == "numerical")
-            if isinstance(frame, TableTensor)
+            if isinstance(frame, TabTensor)
             else frame.select_dtypes(include=[np.number, "bool"]).columns
         )
         self.columns = [name for name in numeric if name not in categories]
@@ -79,10 +79,10 @@ class TableViewEnsemble(ManagedCache):
 
     @staticmethod
     def _member_input(frame):
-        return frame if isinstance(frame, TableTensor) else frame.copy(deep=False)
+        return frame if isinstance(frame, TabTensor) else frame.copy(deep=False)
 
     def _numeric(self, frame):
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             return frame.numeric_values(self.columns, dtype=torch.float64)
         return torch.from_numpy(frame[self.columns].to_numpy(dtype=np.float64, na_value=np.nan))
 
@@ -90,7 +90,7 @@ class TableViewEnsemble(ManagedCache):
         if view is None:
             return frame
         transformed = view(values)
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             return frame.with_numeric_columns(dict(zip(self.columns, transformed.unbind(1), strict=True)))
         transformed = transformed.detach().cpu().numpy()
         result = frame.copy(deep=False)
@@ -220,7 +220,7 @@ def with_table_views(prepare):
         categorical = bound.pop("categorical_columns", None)
         if extra is not None:
             bound.update(bound.pop(extra, {}))
-        state = TableViewEnsemble(prepare, head, x, y, categorical, bound)
+        state = TabViewEnsemble(prepare, head, x, y, categorical, bound)
         return PreparedContext(state, kind=state.kind, rows=len(x), owner=head)
 
     return wrapped

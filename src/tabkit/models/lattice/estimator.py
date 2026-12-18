@@ -1,7 +1,7 @@
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class LatticeModel(NativeTableModel):
+class LatticeModel(NativeTabEstimator):
     model_name = "Lattice"
     supports_distribution = True
     extra = "lattice"

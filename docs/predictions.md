@@ -7,7 +7,7 @@ Start with a [fitted estimator](inference.md) and [check model support](models.m
 | Extract features for a downstream model | [`get_embeddings`](#query-embeddings) |
 | See how ensemble members contributed | [`predict_members`](#inspect-ensemble-members) |
 | Estimate quantiles, probabilities or densities | [`predict_distribution`](#regression-distributions) |
-| Predict different columns from one table | [`ConditionalTable`](#conditional-prediction) |
+| Predict different columns from one table | [`TabConditionalPredictor`](#conditional-prediction) |
 | Inspect raw scores or input gradients | [PyTorch interface](pytorch.md) |
 
 ## Query embeddings
@@ -105,11 +105,11 @@ gain = d.expected_improvement(y[:72].min(), maximize=False)
 
 ## Conditional prediction
 
-Use [`ConditionalTable`](extensions/conditional-prediction.md) to predict one column given others. The [Wine example](../examples/conditional.py) predicts a categorical and a numerical column, then combines distributions. Keep test rows out of the reference table.
+Use [`TabConditionalPredictor`](extensions/conditional-prediction.md) to predict one column given others. The [Wine example](../examples/conditional.py) predicts a categorical and a numerical column, then combines distributions. Keep test rows out of the reference table.
 
-- `tk.ConditionalTable.from_name` copies the reference table and defaults to `cache_context=False`. Each target uses only rows with an observed target. Eligible models reuse frozen weights.
+- `tk.TabConditionalPredictor.from_name` copies the reference table and defaults to `cache_context=False`. Each target uses only rows with an observed target. Eligible models reuse frozen weights.
 - `given` defaults to all other columns. Use `predict` for a point estimate and `predict_distribution` for sampling or scoring.
-- You can also supply separate estimators with `tk.ConditionalTable(reference, classifier=clf, regressor=reg)`. Their existing fits remain intact.
+- You can also supply separate estimators with `tk.TabConditionalPredictor(reference, classifier=clf, regressor=reg)`. Their existing fits remain intact.
 - For repeated queries with the same target and features, [prepare a reusable context](extensions/conditional-prediction.md#reuse-a-context). For sequential generation, supply the first column's marginal distribution.
 
 ### Sampling and mixtures

@@ -6,7 +6,7 @@ import torch
 
 from ...modeling_outputs import FeatureSite
 from ...context import PreparedContext, icl_cache_mode
-from ...modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from ...nn.attention import configure_attention_layer, group_setting
 from ...nn._backends import configure_operators
 from .network import TabICLNetwork
@@ -14,7 +14,7 @@ from .processing import TabICLContext
 from .inference import stage_config
 
 
-class TabICLFamilyBackbone(TabFoundationModel):
+class TabICLFamilyBackbone(TabModel):
     """Each generation supplies its checkpoint configuration and shared network options."""
 
     supports_input_grad = True

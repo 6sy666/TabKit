@@ -231,7 +231,7 @@ class TabPFN3Backbone(TabPFNV3Backbone):
         return model.eval()
 
 
-class TabPFN3ForClassification(TabPFNTaskMixin, TabPFN3Backbone):
+class TabPFN3ForTabClassification(TabPFNTaskMixin, TabPFN3Backbone):
     task = "classification"
     class_capacity = TabPFNV3Config.max_num_classes
     attention_readouts = {
@@ -240,6 +240,6 @@ class TabPFN3ForClassification(TabPFNTaskMixin, TabPFN3Backbone):
     }
 
 
-class TabPFN3ForRegression(TabPFNTaskMixin, TabPFN3Backbone):
+class TabPFN3ForTabRegression(TabPFNTaskMixin, TabPFN3Backbone):
     task = "regression"
     supports_distribution = True

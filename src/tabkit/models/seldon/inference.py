@@ -10,7 +10,7 @@ import pandas as pd
 from ...batching import ServingBatchSizing
 from ...inference import InferencePreset
 from ...preprocessing.columns import categorical_columns as infer_categories
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 from ...weights import HubWeights
 
 REVISIONS = {
@@ -84,7 +84,7 @@ def release_member_batch(rows, columns, count):
 
 
 def categorical_columns(frame):
-    if isinstance(frame, TableTensor):
+    if isinstance(frame, TabTensor):
         return infer_categories(frame)
     return tuple(
         col

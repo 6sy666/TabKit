@@ -11,14 +11,14 @@ from torch import nn
 from ...context import PreparedContext, icl_cache_mode
 from ...modeling_outputs import FeatureSite
 from ...nn.attention import ICLRowAttention
-from .._released_table import ReleasedTableBackbone
+from .._released_table import ReleasedTabBackbone
 from .checkpoint import resolve_checkpoint
 from .layers.config import TabH2OConfig as NetworkConfig
 from .layers.model import TabH2OModel as Network
 from .configuration_tabh2o import V11_ARCHITECTURE, TabH2OConfig
 
 
-class TabH2OBackbone(ReleasedTableBackbone):
+class TabH2OBackbone(ReleasedTabBackbone):
     feature_embedding_site = FeatureSite("network", columns_first=True, explicit=True)
     icl_layer_path = "network.icl_predictor.tf_icl.blocks"
     row_embedding_site = ("network.icl_predictor.ln", None)
@@ -26,7 +26,7 @@ class TabH2OBackbone(ReleasedTableBackbone):
     config_class = TabH2OConfig
     supports_member_cache = True
     tensor_query_requires = {"preprocessing": {"backend": "torch"}}
-    supports_table_tensor = True
+    supports_tab_tensor = True
 
     @staticmethod
     def read_checkpoint(path):
@@ -138,12 +138,12 @@ class TabH2OBackbone(ReleasedTableBackbone):
         )
 
 
-class TabH2OForTabularClassification(TabH2OBackbone):
+class TabH2OForTabClassification(TabH2OBackbone):
     task = "classification"
     classification_output = "logits"
 
 
-class TabH2OForTabularRegression(TabH2OBackbone):
+class TabH2OForTabRegression(TabH2OBackbone):
     task = "regression"
     regression_output = "quantiles"
 

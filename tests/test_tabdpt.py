@@ -72,13 +72,13 @@ def native_head(name, factory, **options):
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_forward_batch_with_narrow_tables(name, task):
     factory = (
-        tk.AutoModelForTabularClassification if task == "classification"
-        else tk.AutoModelForTabularRegression
+        tk.AutoModelForTabClassification if task == "classification"
+        else tk.AutoModelForTabRegression
     )
     head = native_head(name, factory)
     rng = np.random.default_rng(481)
     episodes = [
-        tk.TabularTask(
+        tk.TabTask(
             rng.normal(size=(16, 5)),
             np.arange(16) % 3 if task == "classification" else rng.normal(size=16),
             rng.normal(size=(3, 5)),
@@ -86,7 +86,7 @@ def test_forward_batch_with_narrow_tables(name, task):
         for _ in range(2)
     ]
     with torch.inference_mode():
-        batch = tk.TabularBatch.from_tasks(episodes, task=task)
+        batch = tk.TabBatch.from_tasks(episodes, task=task)
         x = torch.stack([e.x for e in batch.episodes])
         y = torch.stack([e.y_context for e in batch.episodes])
         outputs = head.forward_batch(batch)
@@ -94,7 +94,7 @@ def test_forward_batch_with_narrow_tables(name, task):
         for episode, output in zip(episodes, outputs, strict=True):
             assert output.shape[0] == 3
             assert torch.isfinite(output).all()
-            (single,) = head.forward_batch(tk.TabularBatch.from_tasks([episode], task=task))
+            (single,) = head.forward_batch(tk.TabBatch.from_tasks([episode], task=task))
             torch.testing.assert_close(output, single, atol=1e-5, rtol=1e-5)
 
 
@@ -103,7 +103,7 @@ def test_v13_flash_regression_distribution(table):
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("Requires Ampere or newer for FlashAttention")
     head = native_head(
-        "TabDPT-1.3", tk.AutoModelForTabularRegression, device="cuda", num_estimators=1,
+        "TabDPT-1.3", tk.AutoModelForTabRegression, device="cuda", num_estimators=1,
     )
     frame, _, query, signal = table
     autocast = []
@@ -136,7 +136,7 @@ def test_v13_distribution_under_outer_autocast():
 
 def test_v13_regression_distribution_for_constant_targets(table):
     frame, _, query, _ = table
-    head = native_head("TabDPT-1.3", tk.AutoModelForTabularRegression, num_estimators=1)
+    head = native_head("TabDPT-1.3", tk.AutoModelForTabRegression, num_estimators=1)
     targets = np.full(len(frame), 1_000_000.0)
     with head.prepare_support(frame, targets) as support:
         result = support.predict(query, levels=LEVELS)
@@ -146,7 +146,7 @@ def test_v13_regression_distribution_for_constant_targets(table):
 
 @pytest.mark.parametrize("name", RELEASES)
 def test_regression_with_one_support_row(name):
-    head = native_head(name, tk.AutoModelForTabularRegression, num_estimators=1)
+    head = native_head(name, tk.AutoModelForTabRegression, num_estimators=1)
     rows = np.random.default_rng(481).normal(size=(4, 5))
     with head.prepare_support(rows[:1], [1.5]) as support:
         np.testing.assert_allclose(support.predict_point(rows[1:]), [1.5] * 3, atol=1e-5, rtol=0)
@@ -158,7 +158,7 @@ def test_regression_with_one_support_row(name):
 
 @pytest.mark.parametrize("name", RELEASES)
 def test_legacy_fitted_tabdpt_recipe_retains_category_encoding(name, table):
-    head = native_head(name, tk.AutoModelForTabularClassification, num_estimators=1)
+    head = native_head(name, tk.AutoModelForTabClassification, num_estimators=1)
     frame, labels, query, _ = table
     frame = frame.astype({"group": "category"})
     query = query.loc[:, frame.columns]
@@ -186,7 +186,7 @@ def test_legacy_fitted_tabdpt_recipe_retains_category_encoding(name, table):
 
 @pytest.mark.parametrize("name", RELEASES)
 def test_concurrent_tabdpt_predictions_keep_queries_separate(name, table, monkeypatch):
-    head = native_head(name, tk.AutoModelForTabularClassification, num_estimators=1)
+    head = native_head(name, tk.AutoModelForTabClassification, num_estimators=1)
     frame, labels, query, _ = table
     frame = frame.astype({"group": "category"})
     options = {"context_size": 16, "inf_batch_size": 16}
@@ -235,7 +235,7 @@ def test_tabdpt_reducer_preserves_the_native_retrieval_plan(checkpoint, table, m
 def test_checkpoint_roundtrip(checkpoint, tmp_path, table, num_classes, block_model_sdks):
     block_model_sdks("tabdpt", "faiss")
     frame, labels, query, signal = table
-    factory = tk.AutoModelForTabularClassification if num_classes else tk.AutoModelForTabularRegression
+    factory = tk.AutoModelForTabClassification if num_classes else tk.AutoModelForTabRegression
     if num_classes == 12:
         labels = np.arange(len(frame)) % num_classes
     targets = labels if num_classes else signal
@@ -272,8 +272,8 @@ def test_query_batches_use_fitted_categories(checkpoint, table, task, context_si
     query = query.assign(constant=1.0)
     query.iloc[0, query.columns.get_loc("c")] = np.nan
     factory = (
-        tk.AutoModelForTabularClassification if task == "classification"
-        else tk.AutoModelForTabularRegression
+        tk.AutoModelForTabClassification if task == "classification"
+        else tk.AutoModelForTabRegression
     )
     model = factory.from_name(
         "TabDPT", model_path=checkpoint, device=device,
@@ -338,8 +338,8 @@ def test_ensemble_reuses_neighbors_only_within_a_prediction(
 ):
     frame, labels, query, signal = table
     factory = (
-        tk.AutoModelForTabularClassification if task == "classification"
-        else tk.AutoModelForTabularRegression
+        tk.AutoModelForTabClassification if task == "classification"
+        else tk.AutoModelForTabRegression
     )
     model = factory.from_name(
         "TabDPT", model_path=checkpoint, device="cpu", n_estimators=3,
@@ -384,7 +384,7 @@ def test_checkpoint_and_fitted_support(name, classes, device, tmp_path, block_mo
     query = frame.iloc[:7].loc[:, frame.columns[::-1]].copy()
     query.loc[query.index[0], "group"] = "unknown"
     query.loc[query.index[0], "a"] = np.nan
-    factory = tk.AutoModelForTabularClassification if classes else tk.AutoModelForTabularRegression
+    factory = tk.AutoModelForTabClassification if classes else tk.AutoModelForTabRegression
     targets = np.arange(len(frame)) % classes if classes else (frame.a + frame.b / 3).to_numpy()
     network = factory.from_name(name, interface="native").network
     checkpoint = tmp_path / "release.safetensors"

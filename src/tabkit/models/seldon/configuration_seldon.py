@@ -4,13 +4,13 @@ from dataclasses import dataclass, field
 from math import isfinite
 from typing import ClassVar
 
-from ...configuration import ProcessingPFNConfig
+from ...configuration import TabProcessingConfig
 from ...nn.attention import FP8ICLConfigMixin
 from .inference import REVISIONS
 
 
 @dataclass(frozen=True, kw_only=True)
-class SeldonConfig(FP8ICLConfigMixin, ProcessingPFNConfig):
+class SeldonConfig(FP8ICLConfigMixin, TabProcessingConfig):
     member_choices = {
         "class_shuffle": {"shift": True, "none": False},
         "feature_shuffle": {"latin": "latin", "random": "random", "none": None},

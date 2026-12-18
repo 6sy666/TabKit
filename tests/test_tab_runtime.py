@@ -36,7 +36,7 @@ def episode(task, n=36, q=5, h=3):
     target = frame[0].to_numpy(copy=True)
     if task == "classification":
         target = np.where(target > 0.2, "higher", "lower")
-    return tk.TabularTask(
+    return tk.TabTask(
         frame.iloc[:n], target[:n], frame.iloc[n:, ::-1], y_query=target[n:]
     )
 
@@ -73,15 +73,15 @@ def small_config(name, task="classification"):
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_training_batch(name, task):
     factory = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if task == "classification"
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     )
     assert tk.model_info(name)["native"]["trainable"]
     model = factory.from_name(name, interface="native", **small_config(name, task)).train().to(
-        os.getenv("TEST_PFN_DEVICE", "cpu")
+        os.getenv("TEST_TAB_DEVICE", "cpu")
     )
-    batch = tk.TabularBatch.from_tasks(
+    batch = tk.TabBatch.from_tasks(
         [episode(task), episode(task, 18, 3, 2), episode(task)], task=task
     )
     assert batch.episodes[0].x[36, -1] == -1
@@ -103,7 +103,8 @@ def test_batch_context_only_processing():
     query = table.x_query.copy()
     query[0] = 1e8
     other = replace(table, x_query=query, y_query=np.zeros(len(query)))
-    a, b = tk.TabularBatch.from_tasks([table, other], task="regression").episodes
+    a, b = tk.TabBatch.from_tasks([table, other], task="regression").episodes
+    assert isinstance(a, tk.TabEpisode)
     torch.testing.assert_close(a.x[:36], b.x[:36])
     assert a.x[0, 0].item() == pytest.approx(np.nanmedian(table.x_context[0]))
     torch.testing.assert_close(a.y_context, b.y_context)
@@ -114,7 +115,7 @@ def test_batch_context_only_processing():
 @torch.no_grad()
 def test_batch_first_tensor_forward_and_hooks(name):
     options = dict(dim=32, num_heads=2, num_layers=2) if name == "FTFM" else small_config(name)
-    head = tk.AutoModelForTabularClassification.from_name(
+    head = tk.AutoModelForTabClassification.from_name(
         name, interface="native", **options
     ).eval()
     x = torch.randn(2, 19, 5)
@@ -139,19 +140,19 @@ def test_batch_first_tensor_forward_and_hooks(name):
     assert calls == [1]
     assert actual.shape[:2] == (2, 3)
     torch.testing.assert_close(actual, expected)
-    tables = [tk.TableTensor.from_tensor(rows, categorical_columns=[0]) for rows in x]
+    tables = [tk.TabTensor.from_tensor(rows, categorical_columns=[0]) for rows in x]
     torch.testing.assert_close(head.forward_tables(tables, y), expected)
 
 
 def test_independent_tables_preserve_labels_and_gradients():
     name = "Inpriora"
-    head = tk.AutoModelForTabularClassification.from_name(
+    head = tk.AutoModelForTabClassification.from_name(
         name, interface="native", **small_config(name)
     ).eval()
     x = torch.randn(2, 16, 3, requires_grad=True)
     q = torch.randn(2, 4, 3, requires_grad=True)
-    batch = tk.TabularBatch.from_tasks([
-        tk.TabularTask(x[i], [a, b] * 8, q[i])
+    batch = tk.TabBatch.from_tasks([
+        tk.TabTask(x[i], [a, b] * 8, q[i])
         for i, (a, b) in enumerate([("apple", "pear"), ("blue", "red")])
     ])
     a, b = head.forward_batch(batch, output_hidden_states=True, output_row_embeddings=True)
@@ -164,11 +165,11 @@ def test_independent_tables_preserve_labels_and_gradients():
 
 def test_stacked_tables_have_independent_vocabularies_and_scoped_conversions():
     tables = [
-        tk.TableTensor.from_pandas(pd.DataFrame({"col": col}))
+        tk.TabTensor.from_pandas(pd.DataFrame({"col": col}))
         for col in (["a", "b", "b"], ["b", "c", "a"])
     ]
     with tk.record_inference() as trace:
-        rows, mask = tk.TableTensor.stack(tables, support_rows=2)
+        rows, mask = tk.TabTensor.stack(tables, support_rows=2)
         assert rows[:, -1, 0].tolist() == [1, -1] and mask.all()
         assert not trace.table_conversions
         tables[0].to_pandas()
@@ -177,15 +178,15 @@ def test_stacked_tables_have_independent_vocabularies_and_scoped_conversions():
         assert nested.table_conversions == {"cpu->numpy": 1}
     assert trace.metrics()["table_conversions"] == "cpu->pandas=1"
     with pytest.raises(ValueError, match="equal shapes"):
-        tk.TableTensor.stack([tables[0], tables[1][:2]])
+        tk.TabTensor.stack([tables[0], tables[1][:2]])
     # The held-out category may have a lower original ID than the support.
     shuffled = tables[1][[2, 1, 0]]
-    rows, _ = tk.TableTensor.stack([shuffled], support_rows=2)
+    rows, _ = tk.TabTensor.stack([shuffled], support_rows=2)
     assert rows[0, :, 0].tolist() == [0, 1, -1]
 
 
 def test_dense_table_input_contract():
-    head = tk.AutoModelForTabularClassification.from_name("TabDPT", interface="native")
+    head = tk.AutoModelForTabClassification.from_name("TabDPT", interface="native")
     x, y = torch.ones(2, 6, 3), torch.ones(2, 4)
     with pytest.raises(ValueError, match="batch"):
         head.forward_tables(x, y[:1])
@@ -232,7 +233,7 @@ def test_cache_info_counts_shared_storage_and_does_not_retain_it():
                 raise RuntimeError("transfer failed")
             self.tensor = self.tensor.to(device)
 
-    owner = tk.TabFoundationModel(tk.KumoConfig())
+    owner = tk.TabModel(tk.KumoConfig())
     owner.weight = torch.nn.Parameter(torch.ones(1))
     state = State()
     ref = weakref.ref(state.tensor)
@@ -266,8 +267,8 @@ def test_ensemble_cache_migration(name, prefix):
     path = os.getenv(prefix + "_CLASSIFIER")
     if not path:
         pytest.skip(f"Provide {prefix}_CLASSIFIER checkpoint")
-    device = os.getenv("TEST_PFN_DEVICE", "cpu")
-    model = tk.AutoModelForTabularClassification.from_native_checkpoint(
+    device = os.getenv("TEST_TAB_DEVICE", "cpu")
+    model = tk.AutoModelForTabClassification.from_native_checkpoint(
         name, path, device=device, num_estimators=3
     )
     table = episode("classification")
@@ -314,8 +315,8 @@ def test_custom_attention_receives_context_keys(name, monkeypatch):
     monkeypatch.setattr(attention, "_BACKENDS", dict(attention._BACKENDS))
     tk.register_attention_backend("test_rows", backend)
     kwargs = small_config(name)
-    make = tk.AutoModelForTabularClassification.from_name
-    device = os.getenv("TEST_PFN_DEVICE", "cpu")
+    make = tk.AutoModelForTabClassification.from_name
+    device = os.getenv("TEST_TAB_DEVICE", "cpu")
     native = make(name, interface="native", **kwargs).to(device)
     custom = make(
         name,
@@ -325,7 +326,7 @@ def test_custom_attention_receives_context_keys(name, monkeypatch):
         query_chunk_size=2,
     ).to(device)
     custom.load_state_dict(native.state_dict())
-    batch = tk.TabularBatch.from_tasks([episode("classification")])
+    batch = tk.TabBatch.from_tasks([episode("classification")])
     x = native.batch_loss(batch)
     y = custom.batch_loss(batch)
     torch.testing.assert_close(x, y, atol=2e-5, rtol=2e-5)
@@ -346,7 +347,7 @@ def test_attention_groups_dispatch_and_reload(name, tmp_path):
     from tabkit.nn.attention import record_attention_backends
 
     groups = tk.model_info(name)["native"]["attention_groups"]
-    factory = tk.AutoModelForTabularClassification
+    factory = tk.AutoModelForTabClassification
     cfg = tk.AutoConfig.for_model(name, interface="native", **small_config(name))
     native = factory.from_config(cfg).eval()
     native.save_pretrained(tmp_path)
@@ -358,7 +359,7 @@ def test_attention_groups_dispatch_and_reload(name, tmp_path):
     restored = factory.from_pretrained(tmp_path).eval()
     assert restored.config.attention_backend == selected
 
-    batch = tk.TabularBatch.from_tasks([episode("classification", n=11, q=3)])
+    batch = tk.TabBatch.from_tasks([episode("classification", n=11, q=3)])
     with torch.no_grad():
         (expected,) = native.forward_batch(batch)
         with record_attention_backends() as calls:
@@ -386,12 +387,12 @@ def test_tabicl_backbone_features_reconstruct_head(task):
     cfg = tk.AutoConfig.for_model("tabicl_v2", task=task, **small_config("TabICLv2"))
     backbone = tk.AutoModel.from_config(cfg)
     head = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if task == "classification"
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     ).from_config(cfg)
     head.load_state_dict(backbone.state_dict())
-    batch = tk.TabularBatch.from_tasks([episode(task)], task=task)
+    batch = tk.TabBatch.from_tasks([episode(task)], task=task)
     (features,) = backbone.forward_batch(batch)
     (expected,) = head.forward_batch(batch)
     torch.testing.assert_close(head.network.icl_predictor.decoder(features), expected)
@@ -420,11 +421,11 @@ def test_released_weights(name, prefix, task, suffix, tmp_path):
     if not path:
         pytest.skip(f"Provide {prefix}_{suffix} checkpoint")
     factory = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if task == "classification"
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     )
-    device = os.getenv("TEST_PFN_DEVICE", "cpu")
+    device = os.getenv("TEST_TAB_DEVICE", "cpu")
     # Compare query batch sizes at fixed precision. AMP may choose different kernels by shape.
     precision = {"inference_precision": torch.float32} if prefix.startswith("TABPFN") else {}
     native = factory.from_native_checkpoint(name, path, device=device, **precision)

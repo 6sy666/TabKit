@@ -96,7 +96,7 @@ def folds(x, y, task, seed):
         if classification:
             encoder = LabelEncoder().fit(labels)
             labels, truth = encoder.transform(labels), encoder.transform(truth)
-        yield tk.TabularTask(support, labels, features), truth
+        yield tk.TabTask(support, labels, features), truth
 
 
 def _scores(task, target, predictions):

@@ -27,8 +27,8 @@ def _checkpoint(root, model, task):
 def test_released_context_device_roundtrip_preserves_fit(model, task, monkeypatch):
     import torch
 
-    from tabkit import AutoModelForTabularClassification, AutoModelForTabularRegression
-    from tabkit.models._released_table import _ReleasedTable
+    from tabkit import AutoModelForTabClassification, AutoModelForTabRegression
+    from tabkit.models._released_table import _ReleasedTabEstimator
 
     root = os.environ.get("RELEASED_MODELS_WEIGHTS")
     device = os.environ.get("RELEASED_MODELS_DEVICE", "cpu")
@@ -39,7 +39,7 @@ def test_released_context_device_roundtrip_preserves_fit(model, task, monkeypatc
         pytest.skip(f"Official checkpoint unavailable: {checkpoint}")
     X, y, query = mixed_table(task)
     classification = task == "classification"
-    auto = AutoModelForTabularClassification if classification else AutoModelForTabularRegression
+    auto = AutoModelForTabClassification if classification else AutoModelForTabRegression
     head = auto.from_native_checkpoint(model, checkpoint, device="cuda")
     options = {"cache_context": True} if model == "LightPFN" else {}
 
@@ -60,7 +60,7 @@ def test_released_context_device_roundtrip_preserves_fit(model, task, monkeypatc
         y[:] = np.roll(y, 7)
         X.loc[:, "a"] = 1000
         np.testing.assert_array_equal(predict(context), expected)
-        monkeypatch.setattr(_ReleasedTable, "fit", refit)
+        monkeypatch.setattr(_ReleasedTabEstimator, "fit", refit)
         context.move_with_owner("cpu")
         assert head.device.type == "cpu"
         assert np.isfinite(predict(context)).all()
@@ -107,7 +107,7 @@ def test_released_tabarena_profiles_fit_predict_and_reload(arena_model, model, t
 
 
 def test_lightpfn_many_class_table():
-    from tabkit import AutoModelForTabularClassification
+    from tabkit import AutoModelForTabClassification
 
     root = os.environ.get("RELEASED_MODELS_WEIGHTS")
     if not root:
@@ -118,7 +118,7 @@ def test_lightpfn_many_class_table():
     device = os.environ.get("RELEASED_MODELS_DEVICE", "cpu")
     X, _, query = mixed_table("classification")
     y = np.asarray([f"class-{i:02d}" for i in np.arange(len(X)) % 12])
-    head = AutoModelForTabularClassification.from_native_checkpoint(
+    head = AutoModelForTabClassification.from_native_checkpoint(
         "LightPFN", checkpoint, device=device, num_estimators=1,
     )
     with head.prepare_support(X, y) as support:
@@ -137,7 +137,7 @@ def test_tabh2o_checkpoint_structure(task, tmp_path, block_model_sdks):
     import torch
     from safetensors.torch import save_file
 
-    from tabkit import AutoModelForTabularClassification, AutoModelForTabularRegression
+    from tabkit import AutoModelForTabClassification, AutoModelForTabRegression
     from tabkit.models.tabh2o.layers.config import TabH2OConfig
 
     block_model_sdks("h2ofm")
@@ -146,7 +146,7 @@ def test_tabh2o_checkpoint_structure(task, tmp_path, block_model_sdks):
         col_num_blocks=1, col_nhead=2, col_num_inds=4, col_feature_group_size=3,
         row_num_blocks=1, row_nhead=2, row_num_cls=2, icl_num_blocks=1, icl_nhead=2,
     )
-    auto = AutoModelForTabularClassification if task == "classification" else AutoModelForTabularRegression
+    auto = AutoModelForTabClassification if task == "classification" else AutoModelForTabRegression
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(71)
         network = auto.from_name("TabH2O", interface="native", network=asdict(config)).network.eval()

@@ -25,19 +25,19 @@ X_dev, X_test, y_dev, y_test = train_test_split(X, y, stratify=y, random_state=4
 X_train, X_val, y_train, y_val = train_test_split(X_dev, y_dev, stratify=y_dev, random_state=42)
 
 name = "Kumo-Small"
-factory = tk.AutoModelForTabularClassification
+factory = tk.AutoModelForTabClassification
 head = factory.from_native_checkpoint(name, device="auto")
 history = head.finetune(
     X_train, y_train, epochs=3, lr=1e-5, max_rows=512,
     validation_data=(X_val, y_val), seed=42,
 )
 print(history.validation, history.best_epoch)
-result = head.predict(tk.TabularTask(X_train, y_train, X_test))
+result = head.predict(tk.TabTask(X_train, y_train, X_test))
 print("Test accuracy", (result.labels == y_test.to_numpy()).mean())
 head.save_pretrained("results/tuned")
 ```
 
-Validation uses accuracy for classification and original-scale RMSE for regression. Use `tk.AutoModelForTabularRegression` for the latter. `history.validation[0]` is the pretrained baseline. Ties favor the earlier checkpoint. Without validation, the final epoch wins.
+Validation uses accuracy for classification and original-scale RMSE for regression. Use `tk.AutoModelForTabRegression` for the latter. `history.validation[0]` is the pretrained baseline. Ties favor the earlier checkpoint. Without validation, the final epoch wins.
 
 Weight updates invalidate old contexts. Reload the head with `factory.from_pretrained("results/tuned", device="auto")` and provide labeled support rows for prediction.
 
@@ -102,4 +102,4 @@ for batch in tk.training_batches(X_train, y_train, task=head.task, seed=42):
 head.eval()
 ```
 
-For explicit support and query splits, pass `tk.TabularTask` objects with `y_query` to `tk.TabularBatch.from_tasks`.
+For explicit support and query splits, pass `tk.TabTask` objects with `y_query` to `tk.TabBatch.from_tasks`.

@@ -1,10 +1,10 @@
 import json
 from pathlib import Path
 
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class NoriModel(NativeTableModel):
+class NoriModel(NativeTabEstimator):
     model_name = "Nori"
     extra = "nori"
     tasks = ("regression",)

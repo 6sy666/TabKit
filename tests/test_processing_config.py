@@ -368,7 +368,7 @@ def test_lightpfn_categorical_detection_preserves_release_policies():
         "infinite": [0.0, 1.0, np.inf, np.nan],
         "constant": [1, 1, 1, 1],
     })
-    for table in (frame, frame.to_numpy(), tk.TableTensor.from_pandas(frame)):
+    for table in (frame, frame.to_numpy(), tk.TabTensor.from_pandas(frame)):
         np.testing.assert_array_equal(v1(table), [True, False, False])
         np.testing.assert_array_equal(v2(table), [True, True, False])
     frame["time"] = pd.to_datetime(["2026-01-01", None, "2026-01-02", None], utc=True)
@@ -384,7 +384,7 @@ def test_lightpfn_typed_support_reuses_blocks_and_keeps_full_precision():
         "label": ["b", "a", "a", "new"],
         "ordered": pd.Categorical(["a", "b", "b", "c"], categories=["c", "b", "a"]),
     })
-    table = tk.TableTensor.from_pandas(frame)
+    table = tk.TabTensor.from_pandas(frame)
     with tk.record_inference() as trace:
         encoded, categories, origins, mask = _fit_frame(table[:3], detect=True)
     assert trace.table_conversions["cpu->numpy"] == 2  # int64 and float64, one read each
@@ -454,9 +454,9 @@ def test_release_with_common_options(name, var, option, task, backend):
         ),
     )
     factory = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if cls
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     )
     rng = np.random.default_rng(32)
     frame = pd.DataFrame(
@@ -511,7 +511,7 @@ def test_release_with_common_options(name, var, option, task, backend):
         head.config = replace(
             head.config, postprocessing=tk.PostprocessingConfig(temperature=2)
         )
-        hotter = head.predict(tk.TabularTask(x, y, q)).probabilities
+        hotter = head.predict(tk.TabTask(x, y, q)).probabilities
         assert not np.allclose(hotter, actual, atol=1e-5)
 
 
@@ -548,7 +548,7 @@ def test_register_fitted_view(monkeypatch):
 def test_fitted_views_share_transforms_within_one_request(monkeypatch):
     from types import SimpleNamespace
 
-    from tabkit.models._table_views import TableViewEnsemble
+    from tabkit.models._table_views import TabViewEnsemble
     from tabkit.preprocessing import transforms
 
     calls = []
@@ -569,7 +569,7 @@ def test_fitted_views_share_transforms_within_one_request(monkeypatch):
     pre = tk.PreprocessingConfig(input_encoding="ordinal", transforms=("record",))
     head = SimpleNamespace(config=tk.KumoConfig(num_estimators=4, preprocessing=pre))
     train = pd.DataFrame({"c": ["z", "a", "z"]})
-    fitted = TableViewEnsemble(prepare, head, train, [1, 2, 3], ("c",), {})
+    fitted = TabViewEnsemble(prepare, head, train, [1, 2, 3], ("c",), {})
     np.testing.assert_array_equal(fitted.predict_point(pd.DataFrame({"c": ["z", "new"]})), [1, -1])
     np.testing.assert_array_equal(fitted.predict_point(pd.DataFrame({"c": ["a"]})), [0])
     assert calls == [3, 2, 1]
@@ -577,16 +577,16 @@ def test_fitted_views_share_transforms_within_one_request(monkeypatch):
 
 def test_common_ordinal_encoder_uses_training_vocabulary_and_mean():
     from tabkit.preprocessing.sklearn import OrdinalFrameEncoder
-    from tabkit.task import TableSchema
+    from tabkit.task import TabSchema
 
     x = pd.DataFrame({"n": [2.0, 4.0, np.nan], "c": ["z", "a", None]})
-    schema, frame = TableSchema.fit(x)
+    schema, frame = TabSchema.fit(x)
     encoder = OrdinalFrameEncoder(frame, schema)
     q = pd.DataFrame({"c": ["new", "z", None], "n": [np.nan, 8.0, 0.0]})
     np.testing.assert_array_equal(encoder.transform(q), [[-1, 3], [1, 8], [-1, 0]])
     assert encoder.transform(q[:0]).shape == (0, 2)
     column = torch.tensor(q.n.to_numpy(), requires_grad=True)
-    table = tk.TableTensor.from_pandas(q).with_numeric_columns({"n": column})
+    table = tk.TabTensor.from_pandas(q).with_numeric_columns({"n": column})
     values, _ = encoder.transform_tensor(table).dense(dtype=column.dtype)
     np.testing.assert_array_equal(values.detach(), encoder.transform(q))
     grad, = torch.autograd.grad(values.sum(), column)
@@ -612,7 +612,7 @@ def test_native_ordinal_context_accepts_positional_tables(config):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(23)
-        head = tk.AutoModelForTabularClassification.from_config(config).eval()
+        head = tk.AutoModelForTabClassification.from_config(config).eval()
     x = np.array([[1.0, "a"], [2.0, "b"], [np.nan, "b"], [5.0, "c"]], dtype=object)
     query = np.array([[np.nan, "new"], [3.0, "a"]], dtype=object)
     y = [1, 0, 0, 1]
@@ -627,7 +627,7 @@ def test_native_ordinal_context_accepts_positional_tables(config):
 def test_configured_weights_and_fitted_context_roundtrip(tmp_path):
     import pickle
 
-    factory = tk.AutoModelForTabularRegression
+    factory = tk.AutoModelForTabRegression
     cfg = tk.KumoConfig(
         task="regression",
         **small_kumo_architecture(),
@@ -644,7 +644,7 @@ def test_configured_weights_and_fitted_context_roundtrip(tmp_path):
     restored = factory.from_pretrained(tmp_path)
     assert restored.config == cfg
     frame = pd.DataFrame({"n": np.arange(16), "c": ["b", "a"] * 8})
-    table = tk.TabularTask(frame[:12], np.arange(12), frame[12:])
+    table = tk.TabTask(frame[:12], np.arange(12), frame[12:])
     opts = {"levels": (0.0001, 0.9999)}
     expected = head.predict(table, **opts)
     with restored.prepare_context(

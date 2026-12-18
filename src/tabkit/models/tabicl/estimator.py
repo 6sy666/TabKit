@@ -1,7 +1,7 @@
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class TabICLModel(NativeTableModel):
+class TabICLModel(NativeTabEstimator):
     model_name = "TabICL"
     extra = "tabicl"
     tasks = ("classification",)

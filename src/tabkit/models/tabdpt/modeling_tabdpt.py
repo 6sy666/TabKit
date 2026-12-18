@@ -61,10 +61,10 @@ class TabDPTBackbone(TabDPTFamilyBackbone):
         return backend
 
 
-class TabDPTForTabularClassification(TabDPTBackbone):
+class TabDPTForTabClassification(TabDPTBackbone):
     task = "classification"
 
 
-class TabDPTForTabularRegression(TabDPTBackbone):
+class TabDPTForTabRegression(TabDPTBackbone):
     task = "regression"
     regression_output = "mean"

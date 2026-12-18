@@ -126,9 +126,9 @@ def test_wrong_task_and_unfitted_members(task, ensemble):
 
     other = "regression" if task == "classification" else "classification"
     with pytest.raises(ValueError, match=task):
-        ensemble([tk.TableModel(task=other)])
+        ensemble([tk.TabEstimator(task=other)])
     sklearn_model = DummyClassifier() if task == "classification" else DummyRegressor()
-    for member in (tk.TableModel(task=task), sklearn_model):
+    for member in (tk.TabEstimator(task=task), sklearn_model):
         with pytest.raises(NotFittedError):
             ensemble([member])
     if task == "classification":

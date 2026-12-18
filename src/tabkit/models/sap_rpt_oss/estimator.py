@@ -1,7 +1,7 @@
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class SAPRPTOSSModel(NativeTableModel):
+class SAPRPTOSSModel(NativeTabEstimator):
     model_name = "SAP-RPT-OSS"
     extra = "sap-rpt-oss"
     requirements = (

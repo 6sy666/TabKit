@@ -10,10 +10,10 @@ class TabPFNV26Model(TabPFNV2Model):
     config_class = TabPFNV26Config
 
 
-class TabPFNV26ForTabularClassification(_TabPFNV2Head, TabPFNV26Model):
+class TabPFNV26ForTabClassification(_TabPFNV2Head, TabPFNV26Model):
     task = "classification"
 
 
-class TabPFNV26ForTabularRegression(_TabPFNV2Head, TabPFNV26Model):
+class TabPFNV26ForTabRegression(_TabPFNV2Head, TabPFNV26Model):
     task = "regression"
     supports_distribution = True

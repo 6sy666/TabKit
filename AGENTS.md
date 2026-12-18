@@ -26,13 +26,13 @@ For TabArena changes, follow the [integration workflow](.github/workflows/tabare
 
 ## Where to make a change
 
-Trace a prediction from `tk.AutoModel.from_name` through the estimator's `fit` and `predict`, then follow `TableInference` to the family task head. See the [architecture map](docs/architecture.md) for the full call path.
+Trace a prediction from `tk.AutoModel.from_name` through the estimator's `fit` and `predict`, then follow `TabInference` to the family task head. See the [architecture map](docs/architecture.md) for the full call path.
 
 | Responsibility | Location under [src/tabkit](src/tabkit/) |
 |---|---|
 | Public API, model discovery and aliases | `__init__.py`, `auto.py`, `catalog.py`, `models/registry.py` |
 | Table interface, recipes, defaults and execution | `estimator.py`, `inference/`, `inference/profiles.json` |
-| Table representation, context selection and transforms | `table_tensor.py`, `selection.py`, `processing_config.py`, `processors.py`, `preprocessing/`, `postprocessing.py` |
+| Table representation, context selection and transforms | `tab_tensor.py`, `selection.py`, `processing_config.py`, `processors.py`, `preprocessing/`, `postprocessing.py` |
 | Networks, task heads, outputs and fine-tuning | `models/<family>/`, `modeling_utils.py`, `modeling_outputs.py`, `training.py` |
 | Shared layers, attention and KV formats | `nn/`, `kernels/triton/` |
 | Context lifetime, batch planning and transfers | `context.py`, `batching.py`, `member_cache.py` |
@@ -43,14 +43,14 @@ Trace a prediction from `tk.AutoModel.from_name` through the estimator's `fit` a
 - Keep the table estimator thin. Ordinary `fit` prepares labeled support rows with frozen weights. Use [fine-tuning](docs/finetuning.md) for weight updates and [`forward_tables`](docs/pytorch.md#run-a-single-member) for encoded inputs.
 - Fit selectors, encoders and statistics on the training portion of each split. Keep query labels out of prediction. Preserve column alignment, member order, class order and original regression units.
 - Compose shared transforms through [`ProcessingRecipe`](docs/processing.md). Keep architecture-specific transforms, projections and decoding close to the network. Make stochastic choices reproducible through the public seed.
-- Accept DataFrames and arrays at the boundary. Reuse `TableTensor` where supported and preserve device, dtype and gradients. Avoid repeated conversions, host synchronization and Python loops over rows in hot paths. Document non-obvious tensor axes.
+- Accept DataFrames and arrays at the boundary. Reuse `TabTensor` where supported and preserve device, dtype and gradients. Avoid repeated conversions, host synchronization and Python loops over rows in hot paths. Document non-obvious tensor axes.
 - Use the shared [attention dispatcher and KV formats](docs/runtime.md#attention-compute-and-kv-storage). Keep compute precision independent of cache storage. Fused operators default to `torch` for ordinary inference and `auto` for benchmarks. Check actual execution and fallback with `tk.record_inference()`.
 - Cache only query-independent state. Preserve query order and split a request only when predictions are independent across rows. Test repeated queries, uneven member groups and save/reload when changing the runtime.
 
 ## Adding a model
 
 1. Follow the [integration guide](docs/native-model-adaptation.md). Reuse a family for a new size or checkpoint. Give distinct generations separate directories. See [Kumo](src/tabkit/models/kumo/) for multiple sizes and [the registration example](examples/add_model.py) for an external model.
-2. Define the `TabFoundationModel` backbone and task heads in `modeling_<family>.py`. Implement the forward in PyTorch independently of upstream SDKs. Put dimensions in `configuration_<family>.py`, family processing in `processing_<family>.py` and checkpoint metadata in `inference.py`. Inherit the shared `NativeTableModel` lifecycle in `estimator.py`.
+2. Define the `TabModel` backbone and task heads in `modeling_<family>.py`. Implement the forward in PyTorch independently of upstream SDKs. Put dimensions in `configuration_<family>.py`, family processing in `processing_<family>.py` and checkpoint metadata in `inference.py`. Inherit the shared `NativeTabEstimator` lifecycle in `estimator.py`.
 3. Register names, tasks and defaults. Keep model dependencies in [optional extras](pyproject.toml). Check packaged resources and lazy imports. Preserve [upstream notices](CONTRIBUTING.md#licensing-and-attribution) and document checkpoint terms separately. Update the [catalog](docs/models.md) and [README model list](README.md#supported-models).
 4. Verify each supported task and size with released weights. Advertise only tested capabilities. Include a [model card](docs/model-cards/TEMPLATE.md) and [TabArena-Lite and BeyondArena Quickstart evaluations](docs/native-model-adaptation.md#evaluate-a-model) in the model PR.
 

@@ -19,17 +19,17 @@ def config(task, **kwargs):
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_tabfm_public_context_and_reload(task, tmp_path):
     factory = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if task == "classification"
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     )
     cfg = config(task, attention_backend="chunked_sdpa", query_chunk_size=2)
     model = factory.from_config(cfg).eval()
     features = np.arange(24, dtype=np.float32).reshape(12, 2)
     target = np.arange(12) % 3 if task == "classification" else np.linspace(-2, 5, 12)
     query = features[:4] + 0.5
-    episode = tk.TabularTask(features, target, query, y_query=target[:4])
-    loss = model.batch_loss(tk.TabularBatch.from_tasks([episode], task=task))
+    episode = tk.TabTask(features, target, query, y_query=target[:4])
+    loss = model.batch_loss(tk.TabBatch.from_tasks([episode], task=task))
     loss.backward()
     assert (
         torch.isfinite(loss)
@@ -84,7 +84,7 @@ def test_google_forward_survives_view_and_pooling_changes(tiny_weights):
 
 @pytest.mark.parametrize("numerics", ["sdm", "google"])
 def test_tabfm_cell_outputs_exclude_context_and_readout_tokens(numerics):
-    head = tk.TabFMForClassification(config("classification", forward_numerics=numerics)).eval()
+    head = tk.TabFMForTabClassification(config("classification", forward_numerics=numerics)).eval()
     x = torch.randn(2, 12, 19)
     y = torch.arange(8)[None].repeat(2, 1) % 2
     mask = torch.zeros(2, 19, dtype=torch.bool)
@@ -97,7 +97,7 @@ def test_tabfm_cell_outputs_exclude_context_and_readout_tokens(numerics):
 
 
 def test_tabfm_class_limit_and_constant_columns():
-    model = tk.TabFMForClassification(config("classification")).eval()
+    model = tk.TabFMForTabClassification(config("classification")).eval()
     x = np.ones((12, 3))
     with pytest.raises(ValueError, match="up to 10"):
         model.prepare_context(x, range(12))
@@ -110,7 +110,7 @@ def test_google_release_predictions_with_and_without_context_cache(task):
     import pandas as pd
 
     cls = (
-        tk.TabFMForClassification if task == "classification" else tk.TabFMForRegression
+        tk.TabFMForTabClassification if task == "classification" else tk.TabFMForTabRegression
     )
     head = cls(config(task, forward_numerics="google")).eval()
     x = pd.DataFrame({"value": np.arange(13), "kind": list("abcabcabcabcz")})
@@ -172,7 +172,7 @@ def test_tabfm_calibrates_icl_from_support_across_query_batches(numerics, monkey
         fp8_min_context=1,
         num_estimators=1,
     )
-    head = tk.AutoModelForTabularClassification.from_config(cfg).eval()
+    head = tk.AutoModelForTabClassification.from_config(cfg).eval()
     x = np.random.default_rng(24).normal(size=(18, 4))
     y = np.arange(len(x)) % 3
     query = x[:6].copy()

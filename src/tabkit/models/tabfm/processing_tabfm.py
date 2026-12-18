@@ -10,15 +10,15 @@ from ...preprocessing.sklearn import OrdinalFrameEncoder
 from ...preprocessing.targets import StandardizedTarget
 from ...preprocessing.transforms import NumericalViews, transform_member_views
 from ...processing_config import PostprocessingConfig, PreprocessingConfig
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 from ...task import (
-    TableSchema,
-    TabularTask,
+    TabSchema,
+    TabTask,
     context_labels,
     regression_targets,
 )
 from .._member_icl import MemberwiseKVContext
-from .._numerical_support import HostTableSupport
+from .._numerical_support import HostTabSupport
 
 
 class Member(EnsembleMember):
@@ -33,7 +33,7 @@ class Member(EnsembleMember):
 class TabFMRecipe(nn.Module):
     def __init__(self, x, y, categorical_columns, config, device):
         super().__init__()
-        self.schema, frame = TableSchema.fit(x, categorical_columns, preserve_tensor=True)
+        self.schema, frame = TabSchema.fit(x, categorical_columns, preserve_tensor=True)
         policy = config.preprocessing or PreprocessingConfig(
             transforms=config.view_methods or ("identity", "power"),
             outlier_threshold=config.clip_sigma,
@@ -101,7 +101,7 @@ class TabFMRecipe(nn.Module):
             self.views = self.views.views
 
     def encode(self, frame, device):
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             return ordinal_values(frame, self.numeric, self.vocabs, dtype=torch.float32).to(device)
         num = frame[self.numeric].to_numpy(dtype=np.float32, na_value=np.nan, copy=True)
         cat = [vocab.get_indexer(frame[col]) for col, vocab in self.vocabs.items()]
@@ -154,10 +154,10 @@ class TabFMContext(MemberwiseKVContext):
         return self.network(x.to(dtype), y, masks, cache=state).unbind(0)
 
 
-class TabFMRawSupport(HostTableSupport):
+class TabFMRawSupport(HostTabSupport):
     def __init__(self, head, x, y, categorical_columns):
         self.head = head
         self.x, self.y, self.categorical = x, y, categorical_columns
 
     def predict(self, query):
-        return self.head.predict(TabularTask(self.x, self.y, query, categorical_columns=self.categorical))
+        return self.head.predict(TabTask(self.x, self.y, query, categorical_columns=self.categorical))

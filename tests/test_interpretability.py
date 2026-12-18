@@ -130,7 +130,7 @@ def test_real_decoder_and_hook_cleanup(data, tmp_path, monkeypatch):
         "decoder_num_heads": 2,
         "decoder_head_dim": 8,
     }
-    factory = tk.AutoModelForTabularClassification
+    factory = tk.AutoModelForTabClassification
     head = factory.from_name(
         "TabPFN-3.5-Fast", interface="native", architecture=arch
     ).eval()

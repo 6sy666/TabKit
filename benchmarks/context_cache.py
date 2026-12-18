@@ -10,8 +10,8 @@ import pandas as pd
 import torch
 
 from tabkit import (
-    AutoModelForTabularClassification,
-    AutoModelForTabularRegression,
+    AutoModelForTabClassification,
+    AutoModelForTabRegression,
 )
 
 
@@ -37,9 +37,9 @@ def run(args):
     regression = args.task == "regression"
     target = history[0].to_numpy()
     factory = (
-        AutoModelForTabularRegression
+        AutoModelForTabRegression
         if regression
-        else AutoModelForTabularClassification
+        else AutoModelForTabClassification
     )
     model = factory.from_native_checkpoint(
         args.name, args.checkpoint, device="cuda", num_estimators=args.members

@@ -4,7 +4,7 @@ Use `tk.Trainer` to update a PyTorch task head on a collection or stream of tabl
 
 ## Train on independent tasks
 
-Each `TabularTask` contains a labeled support set, query features and query targets. A **batch** here counts tables, not rows. The following CPU example trains a small Kumo architecture on synthetic tasks using only the base installation.
+Each `TabTask` contains a labeled support set, query features and query targets. A **batch** here counts tables, not rows. The following CPU example trains a small Kumo architecture on synthetic tasks using only the base installation.
 
 ```python
 import numpy as np
@@ -19,13 +19,13 @@ def task():
     x = rng.normal(size=(64, 6))
     y = (x @ rng.normal(size=6) > 0).astype(int)
     y[1] = 1 - y[0]  # Include both classes in support.
-    return tk.TabularTask(x[:48], y[:48], x[48:], y_query=y[48:])
+    return tk.TabTask(x[:48], y[:48], x[48:], y_query=y[48:])
 
 config = tk.KumoConfig(
     cell_channels=64, icl_channels=256, num_icl_heads=4, num_readout_tokens=4,
     num_embedding_layers=2, num_icl_layers=4,
 )
-head = tk.AutoModelForTabularClassification.from_config(config)
+head = tk.AutoModelForTabClassification.from_config(config)
 trainer = tk.Trainer(
     model=head,
     args=tk.TrainingArguments(
@@ -47,9 +47,9 @@ Use one representation per batch. The trainer only consumes the source. Sampling
 
 | Dataset yields | When to use it | Batching |
 |---|---|---|
-| `tk.TabularTask` | Raw tables, including mixed columns and string labels | `TabularBatch.from_tasks` fits the encodings on support rows |
-| `tk.TableEpisode` | Already encoded and normalized tensors, including [KumoPrior](develop-a-model.md#use-the-kumo-data-engine) and [TabICLV2Prior](develop-a-model.md#use-the-tabiclv2-data-engine) | Episodes keep their categorical masks and class order |
-| `tk.TabularBatch` | Custom groups or `tk.training_batches` | One microbatch per item. Leave `batch_size=1` |
+| `tk.TabTask` | Raw tables, including mixed columns and string labels | `TabBatch.from_tasks` fits the encodings on support rows |
+| `tk.TabEpisode` | Already encoded and normalized tensors, including [KumoPrior](develop-a-model.md#use-the-kumo-data-engine) and [TabICLV2Prior](develop-a-model.md#use-the-tabiclv2-data-engine) | Episodes keep their categorical masks and class order |
+| `tk.TabBatch` | Custom groups or `tk.training_batches` | One microbatch per item. Leave `batch_size=1` |
 
 Tables can have different shapes. The head groups compatible shapes for the forward pass. The default `head.batch_loss` averages over query rows and passes only support labels to the network. Classification uses class IDs in the range of the episode's vocabulary. Regression uses the head's mean, quantile or bucket objective.
 
@@ -83,7 +83,7 @@ print(history.validation_steps, history.validation)
 
 ### Register a generator
 
-Subclass `tk.OnlinePrior` and implement `__iter__` yielding `tk.TableEpisode` objects. Keep sampling reproducible, use local random generators and isolate worker seeds. An existing prior can also supply the sampling code for a new distribution.
+Subclass `tk.OnlinePrior` and implement `__iter__` yielding `tk.TabEpisode` objects. Keep sampling reproducible, use local random generators and isolate worker seeds. An existing prior can also supply the sampling code for a new distribution.
 
 ```python
 from dataclasses import dataclass
@@ -179,7 +179,7 @@ The [grouping rules](../src/tabkit/trainer_optimizer.py) also recognize the labe
 
 ## Mixed precision and distributed training
 
-`batch_size` counts tables per device and microbatch. With built-in priors, a full update uses `batch_size × gradient_accumulation_steps × world_size` tables. The loss and gradient weight each microbatch by its actual query count. A short final window is flushed at the end of each epoch. Clipping, scheduling and step counters run once per optimizer update. A preassembled `TabularBatch` may itself contain multiple tables.
+`batch_size` counts tables per device and microbatch. With built-in priors, a full update uses `batch_size × gradient_accumulation_steps × world_size` tables. The loss and gradient weight each microbatch by its actual query count. A short final window is flushed at the end of each epoch. Clipping, scheduling and step counters run once per optimizer update. A preassembled `TabBatch` may itself contain multiple tables.
 
 Set `bf16=True` for CPU or supported GPUs, or `fp16=True` for CUDA with dynamic gradient scaling. Parameters and optimizer state stay in full precision. An FP16 overflow consumes those batches and skips the update and schedule advance. Validation runs outside autocast.
 

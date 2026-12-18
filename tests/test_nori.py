@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import torch
 
-from tabkit import AutoModelForTabularRegression
+from tabkit import AutoModelForTabRegression
 
 
 NAMES = ("Nori", "Nori-30M")
@@ -53,7 +53,7 @@ def test_save_reload_and_isolated_support_without_sdk(release, monkeypatch, tmp_
     monkeypatch.setitem(sys.modules, "synthefy_nori", None)
     monkeypatch.setitem(sys.modules, "synthefy", None)
     train, targets, query = tables()
-    factory = AutoModelForTabularRegression
+    factory = AutoModelForTabRegression
     model = factory.from_native_checkpoint(name, path, num_estimators=1)
     with model.prepare_support(train, targets) as first, model.prepare_support(train, targets + 73) as second:
         expected = first.predict_point(query)

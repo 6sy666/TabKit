@@ -12,9 +12,9 @@ from ...member_cache import MemberBatchCache
 from ...modeling_outputs import fitted_tensor_output
 from ...postprocessing import classification_probabilities, numpy_classification_probabilities, numpy_softmax
 from ...processing_config import PostprocessingConfig
-from ...table_tensor import is_cuda_table
-from ...task import ClassificationPrediction, TableSchema, context_labels
-from .recipe import MemberView, TableEncoder, make_codebook, view_specs
+from ...tab_tensor import is_cuda_table
+from ...task import ClassificationPrediction, TabSchema, context_labels
+from .recipe import MemberView, TabEncoder, make_codebook, view_specs
 
 
 @dataclass
@@ -23,7 +23,7 @@ class PlannedMember:
     view: MemberView
 
 
-class TableContext(MemberBatchContext):
+class TabContext(MemberBatchContext):
     def __init__(self, model, schema, classes, encoder, members, codebook, cache, support, targets):
         self.model = model
         self.schema = schema
@@ -130,9 +130,9 @@ def prepare_table(model, x_context, y_context, *, categorical_columns=None, cach
         raise ValueError(f"FTFM has no {recipe!r} table recipe")
     if stream_from_cpu and not cache:
         raise ValueError("FTFM can only stream a fitted KV cache")
-    schema, frame = TableSchema.fit(x_context, categorical_columns, preserve_tensor=True)
+    schema, frame = TabSchema.fit(x_context, categorical_columns, preserve_tensor=True)
     classes, targets = np.unique(context_labels(y_context, len(frame)), return_inverse=True)
-    encoder = TableEncoder(frame, schema.categorical)
+    encoder = TabEncoder(frame, schema.categorical)
     support = encoder.transform(frame)
     config = model.config
     capacity = config.max_classes
@@ -151,7 +151,7 @@ def prepare_table(model, x_context, y_context, *, categorical_columns=None, cach
             if member_cache is not None:
                 member_cache.append(_fit(model, view, support, labels))
 
-    state = TableContext(
+    state = TabContext(
         model, schema, classes, encoder, tuple(members), codebook, member_cache,
         None if cache else support, None if cache else targets,
     )

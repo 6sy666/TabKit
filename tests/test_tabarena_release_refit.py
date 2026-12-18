@@ -38,7 +38,7 @@ def test_refit_matches_table_estimator(arena_model, tmp_path, name, task, variab
     if variable and not path:
         pytest.skip(f"Set {variable} to the published checkpoint")
     weights = Path(path) if path else None
-    device = os.getenv("TEST_PFN_DEVICE", "cpu")
+    device = os.getenv("TEST_TAB_DEVICE", "cpu")
     rng = np.random.default_rng(311)
     frame = pd.DataFrame({
         "value": rng.normal(size=83),

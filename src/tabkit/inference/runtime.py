@@ -21,8 +21,8 @@ from ..preprocessing.columns import encode_category_codes, fit_categories
 from ..preprocessing.features import FittedFeatures, fit_features
 from ..preprocessing.targets import FittedTarget, fit_target
 from ..selection import resolve_selector, select_context
-from ..task import TableSchema
-from ..table_tensor import TableTensor, record_table_fallback
+from ..task import TabSchema
+from ..tab_tensor import TabTensor, record_table_fallback
 from .loading import LoadedHead
 from .presets import resolve_preset
 from .threads import prediction_threads
@@ -30,7 +30,7 @@ from .threads import prediction_threads
 
 @dataclass
 class ProfileInputs:
-    frame: pd.DataFrame | TableTensor
+    frame: pd.DataFrame | TabTensor
     targets: object
     categorical: tuple | None
     vocabularies: dict
@@ -42,7 +42,7 @@ class ProfileInputs:
 
 def _family_frame(frame):
     """Apply the host fallback only to columns left after table-level processing."""
-    if isinstance(frame, TableTensor) and not frame.supports_numeric_encoding:
+    if isinstance(frame, TabTensor) and not frame.supports_numeric_encoding:
         record_table_fallback("unsupported_columns_after_processing")
         return frame.to_pandas()
     return frame
@@ -88,13 +88,13 @@ def prepare_profile_inputs(name, task, frame, y, params, seed):
     if policy == "model" and preset and preset.categorical_columns:
         categorical = preset.categorical_columns(frame)
     elif policy in ("model", "dtype"):
-        categorical = TableSchema.fit(frame, preserve_tensor=True)[0].categorical
+        categorical = TabSchema.fit(frame, preserve_tensor=True)[0].categorical
     elif policy == "category_codes":
         categorical = tuple(col for col in vocabularies if col in frame.columns)
     elif policy == "category":
         # An absent declaration lets the family infer low-cardinality columns.
         columns = (
-            frame.category_columns if isinstance(frame, TableTensor)
+            frame.category_columns if isinstance(frame, TabTensor)
             else tuple(frame.select_dtypes(include=["category"]))
         )
         categorical = columns or None
@@ -123,7 +123,7 @@ def prepare_profile_inputs(name, task, frame, y, params, seed):
 
 
 @dataclass
-class FittedTable:
+class TabInferenceState:
     """One fitted table owns its context, query plan and prediction diagnostics.
 
     The caller controls the outer query loop. The fitted table decides which
@@ -334,7 +334,7 @@ class FittedTable:
         if tensor:
             if self.context is None or not params["cache_context"]:
                 raise ValueError("predict_tensor requires a cached fit")
-            if not isinstance(frame, (TableTensor, PreparedQuery)):
+            if not isinstance(frame, (TabTensor, PreparedQuery)):
                 raise NotImplementedError("This processing recipe requires a DataFrame")
         elif is_warmup():
             phase = "warmup"

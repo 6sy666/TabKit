@@ -8,11 +8,11 @@ import torch
 
 from ...modeling_outputs import FeatureSite
 from ...context import PreparedContext
-from .._released_table import ReleasedTableBackbone
+from .._released_table import ReleasedTabBackbone
 from .configuration_tababax import TabAbaxConfig
 
 
-class TabAbaxBackbone(ReleasedTableBackbone):
+class TabAbaxBackbone(ReleasedTabBackbone):
     tensor_query_requires = {}
     feature_embedding_site = FeatureSite("network.col_embedder", prefix_tokens=True)
     row_embedding_site = ("network.icl_predictor.decoder", 0)
@@ -116,11 +116,11 @@ class TabAbaxBackbone(ReleasedTableBackbone):
         )
 
 
-class TabAbaxForTabularClassification(TabAbaxBackbone):
+class TabAbaxForTabClassification(TabAbaxBackbone):
     task = "classification"
     classification_output = "logits"
 
 
-class TabAbaxForTabularRegression(TabAbaxBackbone):
+class TabAbaxForTabRegression(TabAbaxBackbone):
     task = "regression"
     regression_output = "quantiles"

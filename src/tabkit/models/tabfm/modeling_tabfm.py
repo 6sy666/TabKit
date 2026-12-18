@@ -6,7 +6,7 @@ from torch import nn
 
 from ...context import PreparedContext, icl_cache_mode
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import TabFoundationModel, categorical_mask_for
+from ...modeling_utils import TabModel, categorical_mask_for
 from ...nn._backends import configure_operators
 from .checkpoint import remap_ckpt
 from .configuration_tabfm import TabFMConfig
@@ -48,7 +48,7 @@ class TabFMNetwork(nn.Module):
         return self.icl_block.head(hidden)
 
 
-class TabFMBackbone(TabFoundationModel):
+class TabFMBackbone(TabModel):
     supports_input_grad = True
     config_class = TabFMConfig
     uses_categorical_mask = True
@@ -182,9 +182,9 @@ class _TabFMHead(TabFMBackbone):
         return state.predict_once(task.x_query)
 
 
-class TabFMForClassification(_TabFMHead):
+class TabFMForTabClassification(_TabFMHead):
     task = "classification"
 
 
-class TabFMForRegression(_TabFMHead):
+class TabFMForTabRegression(_TabFMHead):
     task = "regression"

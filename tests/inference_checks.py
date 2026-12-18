@@ -15,7 +15,7 @@ def check_offline_classifier(name, checkpoint, cache, release):
     snapshot.mkdir(parents=True)
     (snapshot / release.FILENAME).write_bytes(checkpoint.read_bytes())
 
-    load = tk.AutoModelForTabularClassification.from_native_checkpoint
+    load = tk.AutoModelForTabClassification.from_native_checkpoint
     cached = load(name, weights=tk.HubWeights(cache_dir=cache, local_files_only=True))
     local = load(name, checkpoint)
     torch.testing.assert_close(cached.state_dict(), local.state_dict())

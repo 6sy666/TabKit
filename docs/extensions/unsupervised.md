@@ -2,7 +2,7 @@
 
 Use `UnsupervisedModel` to fill missing values, generate rows or score outliers. For a single target and a fixed set of observed columns, see [conditional prediction](conditional-prediction.md).
 
-Fit only on reference rows. Each column predictor uses rows where its target is observed. TabKit can reuse frozen weights through `ConditionalTable`. External scikit-learn estimators use fresh clones. Each column order can require one fit per column.
+Fit only on reference rows. Each column predictor uses rows where its target is observed. TabKit can reuse frozen weights through `TabConditionalPredictor`. External scikit-learn estimators use fresh clones. Each column order can require one fit per column.
 
 ```python
 import numpy as np

@@ -41,7 +41,7 @@ Before fitting, `tk.model_info(name)["native"]["inference_profile"]` describes t
 | `query_stages` | [Reusable input stages](processing.md#reuse-fitted-inputs) available for this fit |
 | `independent_queries` | Whether the shared runtime can split a request into independent batches |
 
-`model.context_indices_` gives selected row positions. `trace.table_conversions` counts explicit `TableTensor` conversions to pandas, NumPy, another device or a numerical dtype at the table boundary. Internal operator copies are outside these counts. Member transfers are tracked separately.
+`model.context_indices_` gives selected row positions. `trace.table_conversions` counts explicit `TabTensor` conversions to pandas, NumPy, another device or a numerical dtype at the table boundary. Internal operator copies are outside these counts. Member transfers are tracked separately.
 
 ## Cache contents and placement
 

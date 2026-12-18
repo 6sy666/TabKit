@@ -9,9 +9,9 @@ from functools import wraps
 import numpy as np
 import torch
 
-from .modeling_outputs import OutputMetadata, TabularModelOutput, align_fitted_classes, score_metadata
+from .modeling_outputs import OutputMetadata, TabModelOutput, align_fitted_classes, score_metadata
 from .prepared_query import PreparedQuery
-from .table_tensor import TableTensor
+from .tab_tensor import TabTensor
 
 
 @dataclass(frozen=True)
@@ -82,12 +82,12 @@ def forward_phase(phase, *, head=None, target=None):
 def emit(stage, value, *, phase=None):
     for hook in _observers.get().get(stage, ()):
         # Deepcopy cannot copy non-leaf tensors. Never retain a query graph in an observer.
-        if isinstance(value, TableTensor):
+        if isinstance(value, TabTensor):
             with torch.no_grad():
                 snapshot = value.copy()
         elif isinstance(value, PreparedQuery):
             snapshot = value._snapshot()
-        elif isinstance(value, TabularModelOutput):
+        elif isinstance(value, TabModelOutput):
             snapshot = deepcopy(replace(value, scores=value.scores.detach()))
         else:
             snapshot = deepcopy(value)
@@ -218,7 +218,7 @@ def collect_members(run, rows, classes):
     return MemberOutput(values, first.kind, classes, first.metadata, prediction)
 
 
-_tensor_request = ContextVar("table_tensor_members", default=None)
+_tensor_request = ContextVar("tab_tensor_members", default=None)
 
 
 class TensorMembers:

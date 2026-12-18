@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
 
 from ..nn._backends import FUSION_OPTIONS
-from ..configuration import EstimatorConfig
+from ..configuration import TabEstimatorConfig
 from ..processing_config import PostprocessingConfig, context_output_defaults
 from .presets import task_setting
 
@@ -119,7 +119,7 @@ class InferenceRecipe:
     @classmethod
     def from_estimator(cls, model):
         from ..catalog import canonical_name
-        from .table import TableInference
+        from .table import TabInference
 
         options = deepcopy(model.options)
         name = canonical_name(options.pop("model_name", model.model_name))
@@ -127,7 +127,7 @@ class InferenceRecipe:
         if backend is None:
             args = model._inference_options()
             args.pop("categorical_indices", None)
-            backend = TableInference(model.task, **args)
+            backend = TabInference(model.task, **args)
         profile = _execution(model, backend)
         if profile.get("offload") is not None:
             options["offload"] = profile["offload"]
@@ -285,7 +285,7 @@ class InferenceRecipe:
         from ..auto import AutoConfig, AutoModel
 
         config = AutoConfig.from_pretrained(directory, **hub_options)
-        if not isinstance(config, EstimatorConfig):
+        if not isinstance(config, TabEstimatorConfig):
             raise ValueError("Expected estimator settings or a table model bundle")
         return AutoModel.from_config(config).recipe
 
@@ -296,6 +296,6 @@ class InferenceRecipe:
             raise FileExistsError(
                 "Save recipe settings separately from existing weights"
             )
-        EstimatorConfig(
+        TabEstimatorConfig(
             name=self.name, task=self.task, options=self.options
         ).save_pretrained(path)

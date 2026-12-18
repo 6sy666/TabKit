@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
-from ..batch import TableEpisode
+from ..batch import TabEpisode
 from ._base import OnlinePrior, bounds
 
 
@@ -42,7 +42,7 @@ class KumoPrior(OnlinePrior):
         if not all(0 <= p <= 1 for p in (self.keep_trivial_prob, *self.prior_options.values())):
             raise ValueError("Kumo sampling probabilities must be in [0, 1]")
 
-    def __iter__(self) -> Iterator[TableEpisode]:
+    def __iter__(self) -> Iterator[TabEpisode]:
         try:
             from ._kumo_loader import episodes
         except ImportError as exc:

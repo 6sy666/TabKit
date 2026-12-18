@@ -15,11 +15,11 @@ from ...member_cache import MemberBatchCache, iter_member_batches
 from ...postprocessing import bar_statistics, classification_probabilities, mean_members
 from ...task import (
     ClassificationPrediction,
-    TableSchema,
+    TabSchema,
     context_labels,
     regression_targets,
 )
-from .._numerical_support import HostTableSupport, ManyClassSupport
+from .._numerical_support import HostTabSupport, ManyClassSupport
 from .official_recipe.inputs import NumericInputs
 from .official_recipe.transforms import (
     CategoricalFeatureEncoder,
@@ -246,10 +246,10 @@ class _Pipeline(NumericInputs):
         return means.numpy().astype(np.float64) * scale + center
 
 
-class _OfficialSupport(HostTableSupport):
+class _OfficialSupport(HostTabSupport):
     def __init__(self, head, x, y, categorical_columns, **options):
         self.cache = None
-        self.schema, frame = TableSchema.fit(x, categorical_columns)
+        self.schema, frame = TabSchema.fit(x, categorical_columns)
         self.frame = frame.copy()
         self.classes = None
         self.many_class = None
@@ -287,7 +287,7 @@ class _OfficialSupport(HostTableSupport):
                 self.frame,
                 self.labels,
                 self.classes,
-                TableSchema.fit(self.frame, cats)[0],
+                TabSchema.fit(self.frame, cats)[0],
                 _OfficialSupport,
                 options,
             )

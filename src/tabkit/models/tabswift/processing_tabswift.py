@@ -9,12 +9,12 @@ from sklearn.preprocessing import QuantileTransformer
 from ...context import CacheBlock
 from .._member_icl import ShiftedMemberContext
 from ...preprocessing.columns import column_series, encode_category_codes, encoded_feature_matrix
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 from ...preprocessing.ensemble import IndexShuffler
 from ...preprocessing.sklearn import normal_ranks_tensor
 from ...preprocessing.transforms import resolve_array_transforms
 from ...task import (
-    TableSchema,
+    TabSchema,
     context_labels,
     regression_targets,
 )
@@ -41,7 +41,7 @@ class TabSwiftSupport(ShiftedMemberContext):
     ):
         self.head = head
         config = head.config
-        self.schema, frame = TableSchema.fit(x, categorical_columns, preserve_tensor=True)
+        self.schema, frame = TabSchema.fit(x, categorical_columns, preserve_tensor=True)
         self.vocabularies = {
             col: column_series(frame, col).astype("category").cat.categories
             for col in self.schema.categorical
@@ -152,7 +152,7 @@ class TabSwiftSupport(ShiftedMemberContext):
         return frame.category_codes(name, vocab).cpu().numpy()
 
     def _encode(self, frame, *, fit=False):
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             # Mixed pandas blocks are column-major. Preserve the imputer's reduction order.
             array = encoded_feature_matrix(
                 frame, self.vocabularies, self._encode_category,

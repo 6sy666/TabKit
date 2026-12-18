@@ -19,11 +19,11 @@ from ...preprocessing.columns import column_series
 from ...preprocessing.ensemble import IndexShuffler
 from ...preprocessing.sklearn import OrdinalFrameEncoder, PreprocessingPipeline
 from ...preprocessing.transforms import fit_array_views
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 from ...task import (
     ClassificationPrediction,
     RegressionPrediction,
-    TableSchema,
+    TabSchema,
     context_labels,
 )
 from .official_forward import release_embeddings
@@ -51,7 +51,7 @@ class GoogleTableEncoder:
     """Encounter-order categoricals, mean-imputed numbers and expanded dates."""
 
     def __init__(self, frame):
-        self.schema, frame = TableSchema.fit_array(frame, preserve_mixed=True)
+        self.schema, frame = TabSchema.fit_array(frame, preserve_mixed=True)
         self.numbers, self.vocabs, self.dates = [], {}, {}
         if isinstance(frame, np.ndarray):
             self.numbers = list(self.schema.columns)
@@ -78,10 +78,10 @@ class GoogleTableEncoder:
             self.imputer = SimpleImputer().fit(self._numbers(frame))
 
     def _numbers(self, frame):
-        # TableSchema has already aligned the names. The query may use a different container.
+        # TabSchema has already aligned the names. The query may use a different container.
         if isinstance(frame, np.ndarray):
             return frame
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             return frame.host_array(self.numbers)
         return frame[self.numbers].set_axis(range(len(self.numbers)), axis=1)
 
@@ -145,7 +145,7 @@ class GoogleTabFMSupport(MemberBatchContext):
         cfg = head.config
         policy = cfg.preprocessing
         if policy is not None and policy.input_encoding == "ordinal":
-            schema, frame = TableSchema.fit_array(x, categorical_columns, preserve_mixed=True)
+            schema, frame = TabSchema.fit_array(x, categorical_columns, preserve_mixed=True)
             self.encoder, values = OrdinalFrameEncoder.fit_transform(frame, schema)
             categories = len(schema.categorical)
         else:
@@ -244,7 +244,7 @@ class GoogleTabFMSupport(MemberBatchContext):
         }
 
     def prepare_members(self, query):
-        if isinstance(query, TableTensor) and query.requires_grad:
+        if isinstance(query, TabTensor) and query.requires_grad:
             raise NotImplementedError("Google TabFM feature transforms require host arrays")
         views = self._query_views(query)
         for method, order, _, _ in self.members:

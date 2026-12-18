@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 import pandas as pd
 import torch
 
-from .table_tensor import TableTensor
+from .tab_tensor import TabTensor
 
 
 @dataclass(frozen=True, eq=False)
@@ -17,7 +17,7 @@ class PreparedQuery:
     These are inspection copies. The fitted context owns the execution plan.
     """
 
-    values: pd.DataFrame | TableTensor | tuple[torch.Tensor, ...]
+    values: pd.DataFrame | TabTensor | tuple[torch.Tensor, ...]
     _binding: object = field(repr=False)
     column_orders: tuple[torch.Tensor, ...] = ()
     categorical_masks: tuple[torch.Tensor | None, ...] = ()
@@ -49,7 +49,7 @@ class PreparedQuery:
     def requires_grad(self):
         if self.stage == "members":
             return any(x.requires_grad for x in self.values)
-        return isinstance(self.values, TableTensor) and self.values.requires_grad
+        return isinstance(self.values, TabTensor) and self.values.requires_grad
 
     def __len__(self):
         return len(self.values[0]) if self.stage == "members" else len(self.values)

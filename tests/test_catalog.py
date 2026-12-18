@@ -84,8 +84,8 @@ def test_catalog_imports_and_task_dispatch():
     names = tk.list_models()
     assert len(names) == len(set(names))
     factories = {
-        "classification": tk.AutoModelForTabularClassification,
-        "regression": tk.AutoModelForTabularRegression,
+        "classification": tk.AutoModelForTabClassification,
+        "regression": tk.AutoModelForTabRegression,
     }
     listed = {task: set(tk.list_models(task)) for task in factories}
     for task in factories:
@@ -97,8 +97,9 @@ def test_catalog_imports_and_task_dispatch():
         family = native_family(name)
         module = family.config.model_type
         config = tk.AutoConfig.for_model(name, interface="native")
+        assert isinstance(config, tk.TabConfig)
         assert config == tk.AutoConfig.for_model(module, **native["config_defaults"])
-        assert isinstance(tk.AutoConfig.for_model(name), tk.EstimatorConfig)
+        assert isinstance(tk.AutoConfig.for_model(name), tk.TabEstimatorConfig)
         package = import_module(f"tabkit.models.{module}")
         assert family.config.__module__ == f"{package.__name__}.configuration_{module}"
         for cls in (family.config, family.backbone, family.classification, family.regression):
@@ -106,7 +107,7 @@ def test_catalog_imports_and_task_dispatch():
                 continue
             assert getattr(package, cls.__name__) is getattr(tk, cls.__name__) is cls
             if cls is not family.config:
-                assert issubclass(cls, tk.TabFoundationModel)
+                assert issubclass(cls, tk.TabModel)
                 assert cls.__module__ == f"{package.__name__}.modeling_{module}"
                 assert cls.config_class is family.config and cls.forward is not Module.forward
         assert set(info["tasks"]) == set(native["tasks"]) == {t for t in listed if name in listed[t]}
@@ -118,8 +119,10 @@ def test_catalog_imports_and_task_dispatch():
                 with pytest.raises(ValueError, match=task):
                     factory.from_name(name)
                 continue
+            prefix = family.config.__name__.removesuffix("Config")
+            assert getattr(tk, f"{prefix}ForTab{task.title()}") is getattr(family, task)
             model = factory.from_name(name)
-            assert type(model) is model_type and isinstance(model, tk.NativeTableModel)
+            assert type(model) is model_type and isinstance(model, tk.NativeTabEstimator)
             assert model.options["profile"] == "default" and model.options["model_name"] == name
             other = clone(model)
             assert other.get_params() == model.get_params()
@@ -252,7 +255,7 @@ def table():
 
 def test_fit_predict_both_tasks(table, test_estimator_name):
     x, y, query = table
-    clf = tk.AutoModelForTabularClassification.from_name(test_estimator_name)
+    clf = tk.AutoModelForTabClassification.from_name(test_estimator_name)
     from sklearn.exceptions import NotFittedError
 
     with pytest.raises(NotFittedError, match="fit"):
@@ -266,7 +269,7 @@ def test_fit_predict_both_tasks(table, test_estimator_name):
         clf.predict(query), clf.classes_[proba.argmax(axis=1)]
     )
     np.testing.assert_allclose(proba, clf.predict_proba(query[x.columns]))
-    reg = tk.AutoModelForTabularRegression.from_name(test_estimator_name)
+    reg = tk.AutoModelForTabRegression.from_name(test_estimator_name)
     result = reg.fit(x, x.amount.fillna(2)).predict(query)
     assert result.shape == (3,) and np.isfinite(result).all()
     with reg.prepare_context(x, x.amount.fillna(2)) as context:
@@ -282,11 +285,11 @@ def test_independent_tasks_and_config(table, tmp_path, test_estimator_name):
     model = tk.AutoModel.from_config(restored).fit(x, y)
     assert type(model) is type(tk.AutoModel.from_name(test_estimator_name))
     expected = model.predict_proba(query)
-    other = model.predict(tk.TabularTask(x, np.arange(len(x)) % 2, query))
+    other = model.predict(tk.TabTask(x, np.arange(len(x)) % 2, query))
     np.testing.assert_array_equal(other.classes, [0, 1])
     assert other.probabilities.shape == (3, 2)
     np.testing.assert_allclose(model.predict_proba(query), expected)
     with pytest.raises(ValueError, match="columns"):
         model.predict(query.drop(columns="amount"))
     with pytest.raises(ValueError, match="regression"):
-        tk.AutoModelForTabularRegression.from_config(cfg)
+        tk.AutoModelForTabRegression.from_config(cfg)

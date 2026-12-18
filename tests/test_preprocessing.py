@@ -6,12 +6,12 @@ import pytest
 import torch
 
 from tabkit.preprocessing.numerical import rank_gaussian, rank_gaussian_knots
-from tabkit.task import TableSchema
+from tabkit.task import TabSchema
 
 
 def test_schema_alignment():
     frame = pd.DataFrame({"b": [1], "a": ["cat"]})
-    schema, _ = TableSchema.fit(frame)
+    schema, _ = TabSchema.fit(frame)
     assert schema.categorical == ("a",)
     assert schema.align(frame[["a", "b"]]).equals(frame)
     with pytest.raises(ValueError, match="columns"):
@@ -20,10 +20,10 @@ def test_schema_alignment():
 
 def test_positional_mixed_columns():
     x = np.array([[2, "red"], [5, "blue"]], dtype=object)
-    schema, _ = TableSchema.fit(x)
+    schema, _ = TabSchema.fit(x)
     assert schema.categorical == (1,)
     assert schema.align(x).iloc[:, 0].dtype.kind in "iu"
-    assert TableSchema.fit(x, categorical_columns=(0, 1))[0].categorical == (0, 1)
+    assert TabSchema.fit(x, categorical_columns=(0, 1))[0].categorical == (0, 1)
 
 
 @pytest.mark.parametrize("method", ["standardize", "robust", "rank_gaussian", "power"])
@@ -36,8 +36,8 @@ def test_numeric_processor_fits_only_support_and_preserves_mixed_table(method, m
     }, index=np.arange(10, 17))
     steps = ("impute_median", method)
     expected = tk.Sequential(*steps).fit(frame[:5]).transform(frame)
-    joint = tk.TableTensor.from_pandas(frame, support_rows=5)
-    monkeypatch.setattr(tk.TableTensor, "to_pandas", lambda *_: pytest.fail("decoded table"))
+    joint = tk.TabTensor.from_pandas(frame, support_rows=5)
+    monkeypatch.setattr(tk.TabTensor, "to_pandas", lambda *_: pytest.fail("decoded table"))
     pipeline = tk.Sequential(*steps)
     actual = pipeline.fit_transform(joint)
     assert actual.device == joint.device and actual.support_rows == 5
@@ -54,19 +54,19 @@ def test_numeric_processor_fits_only_support_and_preserves_mixed_table(method, m
 
 @pytest.mark.parametrize("preserve_missing", [False, True])
 def test_ordinal_support_decodes_mixed_tensor_once(monkeypatch, preserve_missing):
-    from tabkit import TableTensor
+    from tabkit import TabTensor
     from tabkit.preprocessing.sklearn import TransformToNumerical
 
     frame = pd.DataFrame({"n": [1.0, np.nan, 3.0], "cat": ["A", "B", np.nan]})
-    table = TableTensor.from_pandas(frame)
+    table = TabTensor.from_pandas(frame)
     seen = []
-    read = TableTensor.host_array
+    read = TabTensor.host_array
 
     def counted(self, *args):
         seen.append(self.shape)
         return read(self, *args)
 
-    monkeypatch.setattr(TableTensor, "host_array", counted)
+    monkeypatch.setattr(TabTensor, "host_array", counted)
     encoder = TransformToNumerical(preserve_missing=preserve_missing)
     support = encoder.fit_transform(table)
     assert seen == [table.shape]
@@ -75,7 +75,7 @@ def test_ordinal_support_decodes_mixed_tensor_once(monkeypatch, preserve_missing
     dense.fit(support)
     assert dense.categorical_mask_.tolist() == [False, False]
     assert support[0].tolist() == [0.0, 1.0]
-    query = encoder.transform(TableTensor.from_pandas(pd.DataFrame({"n": [np.nan], "cat": ["C"]})))
+    query = encoder.transform(TabTensor.from_pandas(pd.DataFrame({"n": [np.nan], "cat": ["C"]})))
     if preserve_missing:
         assert np.isnan(query).all()
     else:
@@ -83,17 +83,17 @@ def test_ordinal_support_decodes_mixed_tensor_once(monkeypatch, preserve_missing
 
 
 def test_support_frequency_features_follow_sorted_codes_and_missing_bin():
-    from tabkit import TableTensor
+    from tabkit import TabTensor
     from tabkit.preprocessing.columns import InputColumns
 
     support = pd.DataFrame({
         "c": pd.Categorical(["b", "b", "a", None, "b", "a"], categories=["b", "x", "a"])
     })
     query = pd.DataFrame({"c": ["a", "b", "x", None]})
-    schema, _ = TableSchema.fit(support)
-    for frame in (support, TableTensor.from_pandas(support)):
+    schema, _ = TabSchema.fit(support)
+    for frame in (support, TabTensor.from_pandas(support)):
         columns = InputColumns(schema, frame, "cpu", count_min_cardinality=1)
-        _, encoded = columns(TableTensor.from_pandas(query), "cpu")
+        _, encoded = columns(TabTensor.from_pandas(query), "cpu")
         assert encoded[:, 1].tolist() == [0, 1, -1, -1]
         torch.testing.assert_close(encoded[:, 0], torch.tensor([2.0, 3.0, 1.0, 1.0]).log1p().double())
 

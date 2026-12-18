@@ -1,7 +1,7 @@
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class TabAbaxModel(NativeTableModel):
+class TabAbaxModel(NativeTabEstimator):
     model_name = "TabAbax"
     extra = "tababax"
     supports_distribution = True

@@ -9,7 +9,7 @@ import pandas as pd
 import torch
 
 from ..batching import BatchMemory, BatchSize, ServingBatchSizing
-from ..configuration import PFNConfig
+from ..configuration import TabConfig
 from ..selection import ContextSelector
 from ..weights import Checkpoint, HubWeights
 
@@ -52,7 +52,7 @@ class InferencePreset:
     # Costs derived from this fitted task head's checkpoint dimensions.
     serving_batch_sizing: Callable[..., ServingBatchSizing] | None = None
     estimate_memory: (
-        Callable[[PFNConfig, int, int, int, torch.dtype], BatchMemory] | None
+        Callable[[TabConfig, int, int, int, torch.dtype], BatchMemory] | None
     ) = None
 
     @classmethod

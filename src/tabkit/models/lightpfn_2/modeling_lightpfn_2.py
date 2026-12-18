@@ -48,7 +48,7 @@ class LightPFN2Backbone(LightPFNFamilyBackbone):
         return FittedGroups(state, stream_from_cpu=stream_from_cpu)
 
 
-class LightPFN2ForClassification(LightPFN2Backbone):
+class LightPFN2ForTabClassification(LightPFN2Backbone):
     attention_readouts = {"decoder": "network.decoder"}
     row_embedding_site = ("network.decoder", 2)
     classification_output = "logits"
@@ -56,7 +56,7 @@ class LightPFN2ForClassification(LightPFN2Backbone):
     task = "classification"
 
 
-class LightPFN2ForRegression(LightPFN2Backbone):
+class LightPFN2ForTabRegression(LightPFN2Backbone):
     row_embedding_site = ("network.reg.head", 0)
     regression_output = "quantiles"
     task = "regression"

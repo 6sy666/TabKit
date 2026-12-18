@@ -19,8 +19,8 @@ from ...preprocessing.sklearn import OrdinalFrameEncoder
 from ...preprocessing.targets import StandardizedTarget
 from ...preprocessing.transforms import NumericalTransform, fit_numerical
 from ...processing_config import PostprocessingConfig, PreprocessingConfig
-from ...table_tensor import TableTensor
-from ...task import TableSchema, context_labels, regression_targets
+from ...tab_tensor import TabTensor
+from ...task import TabSchema, context_labels, regression_targets
 from .inference import categorical_columns
 
 
@@ -263,7 +263,7 @@ class FittedRecipe(nn.Module):
             member.register_buffer("codebook", book)
 
     def _feature_schema(self, x, categorical, preprocessing):
-        schema, frame = TableSchema.fit(
+        schema, frame = TabSchema.fit(
             x,
             categorical,
             preserve_tensor=True,
@@ -275,18 +275,18 @@ class FittedRecipe(nn.Module):
         self.input_width = frame.shape[1]
         if self.input_encoder is not None:
             selected = ()
-            if isinstance(frame, TableTensor):
+            if isinstance(frame, TabTensor):
                 self.feature_names = frame.columns
-                return TableSchema(frame.columns, True, selected), frame
+                return TabSchema(frame.columns, True, selected), frame
         else:
             selected = (
                 categorical_columns(frame)
                 if categorical is None
                 else schema.categorical
             )
-            if isinstance(frame, TableTensor):
+            if isinstance(frame, TabTensor):
                 self.feature_names = schema.columns
-                return TableSchema(schema.columns, schema.named, selected), frame
+                return TabSchema(schema.columns, schema.named, selected), frame
             # The released head consumes only numeric and categorical blocks.
             datetimes = [
                 col
@@ -297,7 +297,7 @@ class FittedRecipe(nn.Module):
             frame = frame.drop(columns=[c for c in datetimes if c not in selected])
             selected = tuple(c for c in selected if c in frame)
         frame = _signed_features(frame)
-        column_schema, frame = TableSchema.fit(frame, selected)
+        column_schema, frame = TabSchema.fit(frame, selected)
         self.feature_names = column_schema.columns
         return column_schema, frame
 
@@ -311,7 +311,7 @@ class FittedRecipe(nn.Module):
 
     def query(self, x, device, *, tensor=False):
         frame = query_frame(x, self.schema, self.input_encoder, tensor=tensor)
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             frame = frame.select_columns(self.feature_names)
         else:
             frame = _signed_features(frame.loc[:, list(self.feature_names)])

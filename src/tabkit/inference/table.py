@@ -14,12 +14,12 @@ from ..modeling_outputs import align_fitted_classes, capture_fitted_rows, captur
 from ..preprocessing.features import tensor_feature_steps
 from ..preprocessing.targets import preserve_target_metadata
 from ..task import concatenate_predictions
-from ..table_tensor import TableTensor, record_table_fallback
+from ..tab_tensor import TabTensor, record_table_fallback
 from .loading import load_profile_head, network_reuse, resolve_device
 from .presets import inference_preset
 from .profiles import profile_context, profile_defaults, profile_parameters, resolve_from_defaults
 from .runtime import (
-    FittedTable,
+    TabInferenceState,
     prepare_profile_inputs,
     profile_threads,
 )
@@ -35,7 +35,7 @@ def _query_parts(frame, limit):
         yield rows[part]
 
 
-class TableInference:
+class TabInference:
     """Fit and serve a named refit recipe, preserving its input columns and targets."""
 
     def __init__(
@@ -106,7 +106,7 @@ class TableInference:
         # Some release encoders interpret booleans as numbers and date strings as dates.
         # Only promote untyped text for recipes that explicitly consume pandas categories.
         declared = self.declared_categories
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             preset = inference_preset(self.name)
             policy = self.params["column_types"]
             typed = tensor_query or preset.tensor_input is True
@@ -175,7 +175,7 @@ class TableInference:
             readonly_modules=readonly_modules,
             reuse=reuse,
         )
-        self.fitted = FittedTable.fit(
+        self.fitted = TabInferenceState.fit(
             loaded, inputs, self.params, self.policy, self.threads, seed=self.seed,
             borrowed_fold=bool(readonly_modules) or reuse,
         )

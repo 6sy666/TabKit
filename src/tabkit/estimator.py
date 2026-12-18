@@ -17,7 +17,7 @@ from sklearn.utils.multiclass import check_classification_targets
 
 from .callbacks import MemberOutput
 from .modeling_outputs import align_fitted_classes
-from .table_tensor import TableTensor, record_table_conversions
+from .tab_tensor import TabTensor, record_table_conversions
 from .compilation import CompileConfig, warmup_mode
 from .configuration import rename_options
 from .context import PreparedContext
@@ -29,8 +29,8 @@ from .selection import selector_config
 from .task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
-    TableSchema,
-    TabularTask,
+    TabSchema,
+    TabTask,
     context_labels,
     quantile_levels,
     regression_targets,
@@ -41,7 +41,7 @@ def _record_table_io(method):
     """Retain only the last successful request's conversion counts, never the input."""
     @wraps(method)
     def run(self, X, *args, **kwargs):
-        if not self._preserve_tensor or isinstance(X, TabularTask):
+        if not self._preserve_tensor or isinstance(X, TabTask):
             return method(self, X, *args, **kwargs)
         with record_table_conversions(propagate=True) as counts:
             result = method(self, X, *args, **kwargs)
@@ -59,7 +59,7 @@ def _record_table_io(method):
     return run
 
 
-class TableModel(BaseEstimator):
+class TabEstimator(BaseEstimator):
     """Shared fit/predict interface. Backend-specific constructor options are passed through."""
 
     tasks = ("classification", "regression")
@@ -131,7 +131,7 @@ class TableModel(BaseEstimator):
         options = self.get_params(deep=False)
         if "model_name" in params and params["model_name"] != options.get("model_name"):
             raise ValueError("Use AutoModel.from_name to change the model")
-        if "processing" in params and isinstance(self, NativeTableModel):
+        if "processing" in params and isinstance(self, NativeTabEstimator):
             recipe = params.pop("processing")
             if isinstance(recipe, dict):
                 recipe = ProcessingRecipe(**recipe)
@@ -171,7 +171,7 @@ class TableModel(BaseEstimator):
             raise ValueError(f"{type(self).__name__} does not support fit activation offload")
         # The internal release adapters expect stable, positional column names.
         internal_names = tuple(f"f{i}" for i in range(len(schema.columns)))
-        internal = TableSchema(
+        internal = TabSchema(
             internal_names,
             True,
             tuple(
@@ -198,7 +198,7 @@ class TableModel(BaseEstimator):
             raise ValueError(
                 f"{type(self).__name__} requires y to be passed, but the target y is None"
             )
-        schema, frame = TableSchema.fit(
+        schema, frame = TabSchema.fit(
             X, categorical_columns, preserve_tensor=self._preserve_tensor
         )
         if getattr(y, "shape", None) == (len(frame), 1):
@@ -361,7 +361,7 @@ class TableModel(BaseEstimator):
 
     @_record_table_io
     def predict(self, X):
-        if isinstance(X, TabularTask):
+        if isinstance(X, TabTask):
             with self.prepare_context(
                 X.x_context, X.y_context, categorical_columns=X.categorical_columns
             ) as context:
@@ -375,7 +375,7 @@ class TableModel(BaseEstimator):
         return np.asarray(self.backend_.predict(frame)).reshape(len(frame))
 
 
-class NativeTableModel(TableModel, HubMixin):
+class NativeTabEstimator(TabEstimator, HubMixin):
     """All registered families use the same fitted-table recipe as benchmark refits.
 
     Subclasses declare aliases and the small set of family-specific settings accepted
@@ -442,7 +442,7 @@ class NativeTableModel(TableModel, HubMixin):
 
     def _tensor_query(self, X):
         if isinstance(X, PreparedQuery):
-            if X.stage == "table" and not isinstance(X.values, TableTensor):
+            if X.stage == "table" and not isinstance(X.values, TabTensor):
                 raise TypeError("Prepare a tensor or member inputs for predict_tensor")
             return self._query(X)
         frame = self.schema_.tensor_query(X)
@@ -457,7 +457,7 @@ class NativeTableModel(TableModel, HubMixin):
             raise TypeError("Pass the original query table to prepare_query")
         # Preserve autograd. Dense floating queries can also address a named
         # table in fitted column order, as in predict_tensor.
-        differentiable = isinstance(X, (torch.Tensor, TableTensor)) and X.requires_grad
+        differentiable = isinstance(X, (torch.Tensor, TabTensor)) and X.requires_grad
         positional = self.schema_.named and isinstance(X, torch.Tensor) and X.is_floating_point()
         frame = self._tensor_query(X) if differentiable or positional else self._query(X)
         return self.backend_.fitted.prepare_inputs(frame, self.backend_.params, stage)
@@ -474,7 +474,7 @@ class NativeTableModel(TableModel, HubMixin):
             return self.predict_tensor(query)
         raise ValueError("Choose 'prediction', 'tensor' or 'proba' for classification")
 
-    def predict_with_context(self, task: TabularTask, *, selector, return_indices=False):
+    def predict_with_context(self, task: TabTask, *, selector, return_indices=False):
         """Select support per query. Equal ordered supports reuse a temporary fit.
 
         Return ClassificationPrediction or a regression point vector. Set
@@ -637,7 +637,7 @@ class NativeTableModel(TableModel, HubMixin):
         return view
 
     def _table_backend(self, schema, declared_categories, *, offload=None):
-        from .inference.table import TableInference
+        from .inference.table import TabInference
 
         options = self._inference_options()
         if offload is not None:
@@ -649,7 +649,7 @@ class NativeTableModel(TableModel, HubMixin):
                     "Pass only one of categorical_indices and categorical_columns"
                 )
             declared_categories = _categorical_names(schema.columns, indices)
-        return TableInference(
+        return TabInference(
             self.task, declared_categories=declared_categories, **options
         ), schema
 
@@ -675,11 +675,11 @@ class NativeTableModel(TableModel, HubMixin):
         return dict(config_overrides=config, **options)
 
 
-class _Classifier(NativeTableModel):
+class _Classifier(NativeTabEstimator):
     tasks = ("classification",)
 
 
-class _Regressor(NativeTableModel):
+class _Regressor(NativeTabEstimator):
     tasks = ("regression",)
 
 
@@ -687,7 +687,7 @@ class _DistributionRegressor(_Regressor):
     supports_distribution = True
 
 
-class _DistributionModel(NativeTableModel):
+class _DistributionModel(NativeTabEstimator):
     supports_distribution = True
 
 
@@ -700,7 +700,7 @@ def estimator_for_heads(classification, regression):
     distribution = getattr(regression, "supports_distribution", False)
     if classification is None:
         return _DistributionRegressor if distribution else _Regressor
-    return _DistributionModel if distribution else NativeTableModel
+    return _DistributionModel if distribution else NativeTabEstimator
 
 
 def _categorical_names(columns, indices):
@@ -745,7 +745,7 @@ class _FittedContext:
 
 
 def _features(frame, schema):
-    if isinstance(frame, TableTensor):
+    if isinstance(frame, TabTensor):
         return frame.rename_columns(schema.columns).with_categorical_columns(schema.categorical)
     frame = frame.set_axis(schema.columns, axis=1)
     for col in schema.categorical:

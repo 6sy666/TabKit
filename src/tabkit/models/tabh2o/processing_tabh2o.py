@@ -9,7 +9,7 @@ from ...member_cache import MemberBatchCache, iter_member_batches
 from ...task import RegressionPrediction
 from .._numerical_support import CachedNumericalSupport
 from ...preprocessing.column_ops import gather_columns
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 from .ensemble import TabH2O, _autocast, _flip
 from .layers.layers import stage_norm
 from .layers.model import _chunks, _label_embedding, _softcap
@@ -36,7 +36,7 @@ class TabH2OTable:
         self.api.cache = value
 
     def fit(self, frame, targets):
-        self.frame = frame if isinstance(frame, TableTensor) else frame.copy()
+        self.frame = frame if isinstance(frame, TabTensor) else frame.copy()
         self.targets = targets.copy()
         return self
 

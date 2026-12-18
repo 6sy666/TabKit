@@ -10,9 +10,9 @@ from time import perf_counter
 import torch
 
 from . import trainer_optimizer
-from .batch import TableEpisode, TabularBatch
+from .batch import TabBatch, TabEpisode
 from .optimization import get_scheduler
-from .task import TabularTask
+from .task import TabTask
 from .trainer_callback import (
     EvaluationCallback,
     LoggingCallback,
@@ -26,7 +26,7 @@ from .training_args import TrainingArguments
 
 logger = logging.getLogger(__name__)
 
-Dataset = Iterable[TabularTask | TableEpisode | TabularBatch]
+Dataset = Iterable[TabTask | TabEpisode | TabBatch]
 
 
 @dataclass(frozen=True)
@@ -160,25 +160,25 @@ class Trainer:
         self.create_optimizer()
         self.create_scheduler(num_training_steps)
 
-    def _batches(self, dataset: Dataset) -> Iterator[TabularBatch]:
+    def _batches(self, dataset: Dataset) -> Iterator[TabBatch]:
         for group in batched(dataset, self.args.batch_size):
             if not all(isinstance(item, type(group[0])) for item in group):
                 raise TypeError("Each batch must use one representation for all tables")
             first = group[0]
-            if isinstance(first, TabularBatch):
+            if isinstance(first, TabBatch):
                 if self.args.batch_size != 1:
-                    raise ValueError("Leave batch_size=1 for preassembled TabularBatch inputs")
+                    raise ValueError("Leave batch_size=1 for preassembled TabBatch inputs")
                 yield first
-            elif isinstance(first, TableEpisode):
+            elif isinstance(first, TabEpisode):
                 if any(bool(ep.classes) != (self.model.task == "classification") for ep in group):
                     raise ValueError("Episode task differs from model task")
-                yield TabularBatch(self.model.task, group)
-            elif isinstance(first, TabularTask):
-                yield TabularBatch.from_tasks(group, task=self.model.task)
+                yield TabBatch(self.model.task, group)
+            elif isinstance(first, TabTask):
+                yield TabBatch.from_tasks(group, task=self.model.task)
             else:
-                raise TypeError("Expected TabularTask, TableEpisode or TabularBatch")
+                raise TypeError("Expected TabTask, TabEpisode or TabBatch")
 
-    def compute_loss(self, batch: TabularBatch) -> torch.Tensor:
+    def compute_loss(self, batch: TabBatch) -> torch.Tensor:
         """Override for a custom objective. The default is the mean over query rows."""
         return self.model.batch_loss(batch)
 

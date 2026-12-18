@@ -20,7 +20,7 @@ from ...preprocessing.sklearn import OrdinalFrameEncoder
 from ...preprocessing.targets import StandardizedTarget
 from ...preprocessing.transforms import NumericalViews
 from ...processing_config import PostprocessingConfig, PreprocessingConfig
-from ...task import TableSchema, context_labels, regression_targets
+from ...task import TabSchema, context_labels, regression_targets
 from .configuration_kumo import REGRESSION_OUTPUT
 
 
@@ -32,7 +32,7 @@ class KumoRecipe(nn.Module):
     def __init__(self, x, y, categorical_columns, config, device):
         super().__init__()
         preprocessing = config.preprocessing or PreprocessingConfig()
-        schema, frame = TableSchema.fit(
+        schema, frame = TabSchema.fit(
             x,
             categorical_columns,
             preserve_tensor=True,
@@ -41,7 +41,7 @@ class KumoRecipe(nn.Module):
             frame, schema, preprocessing
         )
         if self.input_encoder is not None:
-            schema, frame = TableSchema.fit(frame, (), preserve_tensor=True)
+            schema, frame = TabSchema.fit(frame, (), preserve_tensor=True)
         self.columns = InputColumns(schema, frame, device)
         numeric, categorical = self.columns(frame, device)
         generator = torch.Generator(device=device).manual_seed(config.seed)

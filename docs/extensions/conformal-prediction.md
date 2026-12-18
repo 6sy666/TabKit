@@ -40,7 +40,7 @@ def split(X, y, *, classification=False):
 
 X, y = load_iris(return_X_y=True, as_frame=True)
 X_fit, X_cal, X_test, y_fit, y_cal, y_test = split(X, y, classification=True)
-clf = tk.AutoModelForTabularClassification.from_name(
+clf = tk.AutoModelForTabClassification.from_name(
     "Kumo-Small", device="cpu", num_estimators=1, seed=42
 )
 clf.fit(X_fit, y_fit)
@@ -49,7 +49,7 @@ print("Classification", prediction_set_metrics(y_test, sets.predict_sets(X_test)
 
 X, y = load_diabetes(return_X_y=True, as_frame=True)
 X_fit, X_cal, X_test, y_fit, y_cal, y_test = split(X, y)
-reg = tk.AutoModelForTabularRegression.from_name(
+reg = tk.AutoModelForTabRegression.from_name(
     "Kumo-Small", device="cpu", num_estimators=1, seed=42
 )
 reg.fit(X_fit, y_fit)

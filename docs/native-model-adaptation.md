@@ -70,16 +70,18 @@ Discover installed entries with `tk.list_plugins()`. Call `tk.load_plugin("my-ku
 
 Use `src/tabkit/models/<family>/`, where `<family>` equals `model_type`. Group sizes of one generation together, as in [Kumo](../src/tabkit/models/kumo). Use separate directories for distinct generations.
 
+Pick one Python class prefix per family. For example, the registry uses `Kumo` to resolve `KumoConfig`, `KumoForTabClassification` and `KumoForTabRegression`. Both tasks are enabled by default. For a single task, set `tasks=("classification",)` or `tasks=("regression",)` in the registry.
+
 | File | Responsibility |
 |---|---|
-| `configuration_<family>.py` | Network dimensions, size options, task constraints and backends. Inherit `ProcessingPFNConfig` when using shared processing. |
-| `modeling_<family>.py` | `TabFoundationModel` backbone, `config_class`, task heads, checkpoint mapping and native `forward`. |
+| `configuration_<family>.py` | Network dimensions, size options, task constraints and backends. Inherit `TabProcessingConfig` when using shared processing. |
+| `modeling_<family>.py` | `TabModel` backbone, `config_class`, task heads, checkpoint mapping and native `forward`. |
 | `processing_<family>.py` | Family-specific encoding, member transforms, context construction and decoding. |
 | `inference.py` | `preset(...)` returns an `InferencePreset` defining checkpoints, revisions, cache capabilities and memory estimates. |
-| `estimator.py` | A `NativeTableModel` subclass declares names, tasks and special arguments. Inherit loading, `fit` and `predict`. |
+| `estimator.py` | A `NativeTabEstimator` subclass declares names, tasks and special arguments. Inherit loading, `fit` and `predict`. |
 | `__init__.py` | Lazy exports through `family_exports`. See [Kumo](../src/tabkit/models/kumo/__init__.py). |
 
-1. Add classes, tasks and aliases to the [registry](../src/tabkit/models/registry.py). For a single size with both tasks, see `Architecture.standard` and [LightPFN-2](../src/tabkit/models/lightpfn_2).
+1. Add the prefix, tasks and aliases to the [registry](../src/tabkit/models/registry.py). For a single size with both tasks, see `Architecture.standard` and [LightPFN-2](../src/tabkit/models/lightpfn_2).
 2. Declare defaults in [profiles.json](../src/tabkit/inference/profiles.json). Add dependencies and data files to [pyproject.toml](../pyproject.toml). Verify resources in an installed package.
 3. Keep the forward pass independent of upstream SDKs. Share code across generations in [a shared module](../src/tabkit/models/_lightpfn_shared/modeling.py) and follow the [attribution checklist](../CONTRIBUTING.md#licensing-and-attribution).
 

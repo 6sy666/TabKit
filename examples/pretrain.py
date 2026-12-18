@@ -251,9 +251,9 @@ def run_pretraining(args, device):
         stream = _ParallelPrior(stream, settings.batch_size, workers)
     name, config = model_config(args.model, task)
     factory = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if task == "classification"
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     )
     head = factory.from_config(config).to(device)
     count = sum(p.numel() for p in head.parameters())

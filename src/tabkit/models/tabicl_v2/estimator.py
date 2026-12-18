@@ -1,9 +1,9 @@
 """Table estimator using TabICLv2's release ensemble."""
 
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class TabICLv2Model(NativeTableModel):
+class TabICLv2Model(NativeTabEstimator):
     model_name = "TabICLv2"
     supports_distribution = True
     context_keys = (

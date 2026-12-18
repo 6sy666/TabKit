@@ -379,7 +379,7 @@ def test_lightpfn_icl_backend_sees_gqa_in_joint_and_cached_prediction(monkeypatc
 
     monkeypatch.setattr(attention, "_BACKENDS", attention._BACKENDS.copy())
     attention.register_attention_backend("inspect_lightpfn", observe)
-    head = tk.AutoModelForTabularClassification.from_config(tk.LightPFNConfig(
+    head = tk.AutoModelForTabClassification.from_config(tk.LightPFNConfig(
         network=small_lightpfn_architecture(),
         attention_backend={"icl": "inspect_lightpfn"},
     )).eval()

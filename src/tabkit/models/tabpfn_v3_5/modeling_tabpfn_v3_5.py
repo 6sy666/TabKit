@@ -226,7 +226,7 @@ class _TabPFN35Task(TabPFNTaskMixin):
         )
 
 
-class TabPFN35ForClassification(_TabPFN35Task, TabPFN35Backbone):
+class TabPFN35ForTabClassification(_TabPFN35Task, TabPFN35Backbone):
     task = "classification"
     class_capacity = TabPFNV3p5Config.max_num_classes
     attention_readouts = {
@@ -235,6 +235,6 @@ class TabPFN35ForClassification(_TabPFN35Task, TabPFN35Backbone):
     }
 
 
-class TabPFN35ForRegression(_TabPFN35Task, TabPFN35Backbone):
+class TabPFN35ForTabRegression(_TabPFN35Task, TabPFN35Backbone):
     task = "regression"
     supports_distribution = True

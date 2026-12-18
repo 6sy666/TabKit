@@ -1,9 +1,9 @@
 """TabPFN-3.5 standard and Fast table estimators."""
 
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class TabPFN35Model(NativeTableModel):
+class TabPFN35Model(NativeTabEstimator):
     model_name = "TabPFN-3.5"
     supports_distribution = True
     version = "v3.5"

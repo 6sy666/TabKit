@@ -11,9 +11,9 @@ import tabkit as tk
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_exaone_interfaces_and_saved_weights(task, tmp_path):
     factory = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if task == "classification"
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     )
     dimensions = dict(
         width=32,
@@ -114,8 +114,8 @@ def test_cached_members_preserve_official_draws_for_each_query(task):
     x[34:36, 0] = np.nan
     labels = np.arange(32) % 3 if task == "classification" else rng.normal(size=32)
     head = (
-        tk.AutoModelForTabularClassification if task == "classification"
-        else tk.AutoModelForTabularRegression
+        tk.AutoModelForTabClassification if task == "classification"
+        else tk.AutoModelForTabRegression
     ).from_config(tk.EXAONETabularConfig(
         task=task, width=16, head_count=2, block_count=1, feedforward_widths=32,
         feature_summary_count=2, item_summary_count=2, num_estimators=8,
@@ -140,7 +140,7 @@ def test_exaone_official_wide_classification():
         task="classification", width=16, head_count=2, block_count=1,
         feedforward_widths=32, feature_summary_count=2, num_estimators=1,
     )
-    head = tk.AutoModelForTabularClassification.from_config(config).eval()
+    head = tk.AutoModelForTabClassification.from_config(config).eval()
     rng = np.random.default_rng(19)
     x = rng.normal(size=(22, 103)).astype(np.float32)
     y = np.arange(20) % 2

@@ -31,7 +31,7 @@ class _FittedState:
     quantile_mapper: QuantileTransformer | None
 
 
-class TabularPreprocessor:
+class TabPreprocessor:
     """Fit and apply numeric classification-table preprocessing."""
 
     def __init__(
@@ -91,7 +91,7 @@ class TabularPreprocessor:
     def selected_columns(self) -> np.ndarray:
         return self._require_state().columns.copy()
 
-    def fit(self, features: np.ndarray, targets: Any) -> TabularPreprocessor:
+    def fit(self, features: np.ndarray, targets: Any) -> TabPreprocessor:
         matrix = self._validate_features(features, allow_zero_rows=False)
         labels = self._validate_targets(targets, matrix.shape[0])
 
@@ -235,7 +235,7 @@ class TabularPreprocessor:
             raise ValueError("targets must be one-dimensional") from exc
         if labels.ndim != 1 or labels.shape[0] != row_count:
             raise ValueError("targets must have one entry per row")
-        if TabularPreprocessor._contains_missing_target(labels):
+        if TabPreprocessor._contains_missing_target(labels):
             raise ValueError("targets cannot contain missing values")
         try:
             if np.unique(labels).size < 2:
@@ -266,4 +266,4 @@ class TabularPreprocessor:
         return False
 
 
-__all__ = ["PreparedBatch", "TabularPreprocessor"]
+__all__ = ["PreparedBatch", "TabPreprocessor"]

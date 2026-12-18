@@ -3,13 +3,13 @@
 import numpy as np
 import pandas as pd
 
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 from ...preprocessing.columns import column_series, fit_categories as fit_categories
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 
 
 def frame_matrix(frame, categories, *, missing_category_code=-1):
-    if isinstance(frame, TableTensor) and missing_category_code == -1:
+    if isinstance(frame, TabTensor) and missing_category_code == -1:
         encoded = frame.with_category_codes(categories)
         if encoded.is_numerical:
             return encoded.numeric_array().astype(np.float64, copy=False)
@@ -32,7 +32,7 @@ def frame_matrix(frame, categories, *, missing_category_code=-1):
     return np.column_stack(columns)
 
 
-class TabDPTTableModel(NativeTableModel):
+class NativeTabDPTEstimator(NativeTabEstimator):
     extra = "tabdpt-native"
     context_keys = (
         "clip_sigma",

@@ -13,12 +13,12 @@ class TabICLV2Backbone(TabICLFamilyBackbone):
     default_cache_mode = "auto"
 
 
-class TabICLV2ForTabularClassification(TabICLTaskHeadMixin, TabICLV2Backbone):
+class TabICLV2ForTabClassification(TabICLTaskHeadMixin, TabICLV2Backbone):
     task = "classification"
     context_class = TabICLV2Context
 
 
-class TabICLV2ForTabularRegression(TabICLTaskHeadMixin, TabICLV2Backbone):
+class TabICLV2ForTabRegression(TabICLTaskHeadMixin, TabICLV2Backbone):
     task = "regression"
     context_class = TabICLV2Context
     supports_distribution = True
@@ -26,7 +26,7 @@ class TabICLV2ForTabularRegression(TabICLTaskHeadMixin, TabICLV2Backbone):
 
 __all__ = [
     "TabICLV2Backbone",
-    "TabICLV2ForTabularClassification",
-    "TabICLV2ForTabularRegression",
+    "TabICLV2ForTabClassification",
+    "TabICLV2ForTabRegression",
     "TabICLV2Network",
 ]

@@ -6,9 +6,9 @@ import numpy as np
 import torch
 from torch import nn
 
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 from ...preprocessing.sklearn import TransformToNumerical
-from ...modeling_utils import TabFoundationModel
+from ...modeling_utils import TabModel
 from ...postprocessing import QuantileToDistribution
 from .._tabicl_shared.modeling import TabICLFamilyBackbone, TabICLTaskHeadMixin
 from .._tabicl_shared.network import TabICLNetwork
@@ -64,7 +64,7 @@ class TabLDMBackbone(TabICLFamilyBackbone):
     attention_readouts = {}
 
     def __init__(self, config):
-        TabFoundationModel.__init__(self, config)
+        TabModel.__init__(self, config)
         self.network = TabLDMNetwork(config.network_config())
         rows = self.network.row_interactor
         self._configure_layers(
@@ -111,7 +111,7 @@ class TabLDMContext(TabICLContext):
     def query_feature_mask(self, frame):
         # Plain upstream classification removes columns missing across this entire query table.
         if self.keep_support_for_query_mask:
-            if isinstance(frame, TableTensor):
+            if isinstance(frame, TabTensor):
                 missing = frame.all_missing_columns()
             elif isinstance(frame, np.ndarray):
                 missing = np.isnan(frame).all(axis=0)
@@ -122,12 +122,12 @@ class TabLDMContext(TabICLContext):
         return None
 
 
-class TabLDMForClassification(TabICLTaskHeadMixin, TabLDMBackbone):
+class TabLDMForTabClassification(TabICLTaskHeadMixin, TabLDMBackbone):
     task = "classification"
     context_class = TabLDMContext
 
 
-class TabLDMForRegression(TabICLTaskHeadMixin, TabLDMBackbone):
+class TabLDMForTabRegression(TabICLTaskHeadMixin, TabLDMBackbone):
     task = "regression"
     context_class = TabLDMContext
     supports_distribution = True

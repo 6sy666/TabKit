@@ -23,7 +23,7 @@ def main():
     columns = ["alcohol", "malic_acid", "color_intensity"]
     data = wine.data[columns].assign(cultivar=wine.target_names[wine.target])
     reference, test = train_test_split(data, test_size=12, stratify=data.cultivar, random_state=42)
-    table = tk.ConditionalTable.from_name(args.model, reference, device=args.device)
+    table = tk.TabConditionalPredictor.from_name(args.model, reference, device=args.device)
 
     # Score the real cultivar, then hide the color intensity and impute it
     # from two sets of observed features. Neither fit sees the test rows.

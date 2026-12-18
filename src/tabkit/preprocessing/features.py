@@ -10,14 +10,14 @@ import pandas as pd
 import torch
 
 from ..processors import Dispatch, Sequential, build_processor
-from ..table_tensor import TableTensor
-from ..task import TableSchema
+from ..tab_tensor import TabTensor
+from ..task import TabSchema
 from .columns import category_counts, column_series
 from .numerical import finite_stats, fit_column_transform, transform_columns
 
 
 def _numeric_columns(frame, updates):
-    if isinstance(frame, TableTensor):
+    if isinstance(frame, TabTensor):
         return frame.with_numeric_columns(updates)
     if not updates:
         return frame
@@ -27,7 +27,7 @@ def _numeric_columns(frame, updates):
 
 
 def _select(frame, columns):
-    if isinstance(frame, TableTensor):
+    if isinstance(frame, TabTensor):
         return frame.select_columns(columns)
     return frame.loc[:, list(columns)]
 
@@ -40,7 +40,7 @@ def _expanded_columns(columns, expansions):
 
 
 def _numeric_values(frame, names):
-    if isinstance(frame, TableTensor):
+    if isinstance(frame, TabTensor):
         return frame.numeric_values(names, dtype=torch.float64)
     block = frame.loc[:, list(names)].to_numpy(dtype=np.float64, na_value=np.nan)
     # Reordering columns in pandas can produce a reversed view that PyTorch cannot wrap.
@@ -50,7 +50,7 @@ def _numeric_values(frame, names):
 
 
 def _numerical_names(frame):
-    schema, _ = TableSchema.fit(frame, preserve_tensor=True)
+    schema, _ = TabSchema.fit(frame, preserve_tensor=True)
     return tuple(c for c in schema.columns if c not in schema.categorical)
 
 
@@ -79,7 +79,7 @@ class _SelectColumns:
 
 class _DropConstant:
     def fit(self, frame):
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             self.keep = frame.varying_columns() or frame.columns[:1]
             return
         self.keep = tuple(
@@ -96,7 +96,7 @@ class _NumericImputer:
 
     def fit(self, frame):
         self.fill = {}
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             for block, x in _numeric_blocks(frame):
                 if self.strategy == "median":
                     values = torch.nanquantile(x, 0.5, dim=0)
@@ -111,7 +111,7 @@ class _NumericImputer:
             self.fill[name] = float(value)
 
     def transform(self, frame):
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             names = frame.numeric_null_columns(self.fill)
             if not names:
                 return frame
@@ -148,7 +148,7 @@ class _ScaleNumerical:
         updates = {}
         for names, state in self.blocks:
             z = transform_columns(_numeric_values(frame, names), self.method, state)
-            block = z.unbind(1) if isinstance(frame, TableTensor) else z.detach().numpy().T
+            block = z.unbind(1) if isinstance(frame, TabTensor) else z.detach().numpy().T
             updates.update(zip(names, block, strict=True))
         return _numeric_columns(frame, updates)
 
@@ -159,7 +159,7 @@ class _Calendar:
     parts = ("year", "month", "day", "dayofweek")
 
     def fit(self, frame):
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             dates = [name for name, kind in frame.types.items() if kind == "datetime"]
         else:
             dates = [name for name, dt in frame.dtypes.items() if pd.api.types.is_datetime64_any_dtype(dt)]
@@ -213,7 +213,7 @@ class _PCA:
     def transform(self, frame):
         x = self._center(_numeric_values(frame, self.numeric))
         projected = x @ self.components.to(x).T
-        values = projected.unbind(1) if isinstance(frame, TableTensor) else projected.numpy().T
+        values = projected.unbind(1) if isinstance(frame, TabTensor) else projected.numpy().T
         return _select(_numeric_columns(frame, dict(zip(self.names, values, strict=True))), self.keep)
 
 
@@ -222,7 +222,7 @@ class _CategoryEncoder:
         self.method = method
 
     def fit(self, frame):
-        schema, _ = TableSchema.fit(frame, preserve_tensor=True)
+        schema, _ = TabSchema.fit(frame, preserve_tensor=True)
         self.levels = {}
         self.frequencies = {}
         self.names = {}
@@ -239,7 +239,7 @@ class _CategoryEncoder:
     def transform(self, frame):
         updates = {}
         for name, levels in self.levels.items():
-            tensor = isinstance(frame, TableTensor)
+            tensor = isinstance(frame, TabTensor)
             codes = (
                 frame.category_codes(name, levels) if tensor else levels.get_indexer(frame[name])
             )
@@ -334,7 +334,7 @@ def feature_transforms():
 
 
 def register_feature_transform(name, factory, *, tensor_input=False):
-    """Register a fresh fit/transform processor. Opt in to handle TableTensor as well as DataFrame."""
+    """Register a fresh fit/transform processor. Opt in to handle TabTensor as well as DataFrame."""
     if type(tensor_input) is not bool:
         raise TypeError("tensor_input must be a boolean")
     if not isinstance(name, str) or not name or name != name.strip():
@@ -348,7 +348,7 @@ def register_feature_transform(name, factory, *, tensor_input=False):
 
 class _ColumnBranches:
     def fit_transform(self, frame, spec):
-        schema, _ = TableSchema.fit(frame, preserve_tensor=True)
+        schema, _ = TabSchema.fit(frame, preserve_tensor=True)
         categorical = set(schema.categorical)
         self.columns = schema.columns
         self.branches = []
@@ -370,8 +370,8 @@ class _ColumnBranches:
 
     def _join(self, frame, parts):
         result = (
-            TableTensor.concat_columns(parts)
-            if isinstance(frame, TableTensor)
+            TabTensor.concat_columns(parts)
+            if isinstance(frame, TabTensor)
             else pd.concat(parts, axis=1, verify_integrity=True)
         )
         # Preserve input order for unchanged names. Append new columns in branch order.
@@ -400,12 +400,12 @@ def _apply(step, processor, frame):
         return processor.transform(frame)
     name = _step_name(step)
     result = processor.transform(frame if name in _BUILTINS else frame.copy())
-    expected = TableTensor if isinstance(frame, TableTensor) else pd.DataFrame
+    expected = TabTensor if isinstance(frame, TabTensor) else pd.DataFrame
     if not isinstance(result, expected) or not result.index.equals(frame.index):
         raise ValueError(
             f"feature_transform {name!r} must return a {expected.__name__} preserving row order and index"
         )
-    if isinstance(frame, TableTensor) and result.device != frame.device:
+    if isinstance(frame, TabTensor) and result.device != frame.device:
         raise ValueError(f"feature_transform {name!r} must preserve the table device")
     if not result.shape[1] or len(set(result.columns)) != result.shape[1]:
         raise ValueError(

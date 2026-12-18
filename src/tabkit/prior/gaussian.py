@@ -6,7 +6,7 @@ from random import Random
 import torch
 from torch.utils.data import get_worker_info
 
-from ..batch import TableEpisode
+from ..batch import TabEpisode
 from ._base import OnlinePrior, bounds
 
 
@@ -42,6 +42,6 @@ class GaussianPrior(OnlinePrior):
                     y = (y - y[:split].mean()) / y[:split].std(correction=0).clamp_min(1e-6)
                 std, mean = torch.std_mean(x[:split], dim=0)
                 x = (x - mean) / std.clamp_min(1e-6)
-                yield TableEpisode(
+                yield TabEpisode(
                     x, y[:split], torch.zeros(columns, dtype=torch.bool), y[split:], classes
                 )

@@ -9,7 +9,7 @@ from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from ...modeling_outputs import FeatureSite
 from ...context import PreparedContext
-from ...modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from ...nn._backends import configure_operators
 from ...nn.attention import ICLRowAttention
 from .._table_views import with_table_views
@@ -18,7 +18,7 @@ from .network import TabSilNetwork
 from .processing_tabsil_1_5 import TabSilTable
 
 
-class TabSil15Backbone(SupportSetPredictionMixin, TabFoundationModel):
+class TabSil15Backbone(SupportSetPredictionMixin, TabModel):
     tensor_query_requires = {}
     supports_input_grad = True
     feature_embedding_site = FeatureSite("network.cell_encoder")
@@ -118,12 +118,12 @@ class TabSil15Backbone(SupportSetPredictionMixin, TabFoundationModel):
         return self._prepare(x, y, categorical_columns, False, False)
 
 
-class TabSil15ForClassification(TabSil15Backbone):
+class TabSil15ForTabClassification(TabSil15Backbone):
     attention_readouts = {**TabSil15Backbone.attention_readouts, "decoder": "network.heads.classification"}
     task = "classification"
     classification_output = "logits"
 
 
-class TabSil15ForRegression(TabSil15Backbone):
+class TabSil15ForTabRegression(TabSil15Backbone):
     task = "regression"
     regression_output = "quantiles"

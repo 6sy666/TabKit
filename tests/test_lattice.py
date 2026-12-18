@@ -9,9 +9,9 @@ import torch
 from tiny_models import small_icl_architecture
 
 from tabkit import (
-    AutoModelForTabularClassification,
-    AutoModelForTabularRegression,
-    TableTensor,
+    AutoModelForTabClassification,
+    AutoModelForTabRegression,
+    TabTensor,
 )
 
 
@@ -64,7 +64,7 @@ def test_uncached_fastpath_preserves_column_attention():
     from tabkit.models.lattice.kernels import fastpath
 
     torch.manual_seed(167)
-    model = AutoModelForTabularClassification.from_name(
+    model = AutoModelForTabClassification.from_name(
         "Lattice-tiny",
         interface="native",
         architecture=dict(col_num_blocks=1, row_num_blocks=1, col_num_inds=4, icl_num_blocks=2),
@@ -91,9 +91,9 @@ def test_common_mixed_table_cache_and_reload(task, tmp_path):
     pytest.importorskip("einops")
     torch.manual_seed(173)
     factory = (
-        AutoModelForTabularClassification
+        AutoModelForTabClassification
         if task == "classification"
-        else AutoModelForTabularRegression
+        else AutoModelForTabRegression
     )
     head = factory.from_name(
         "Lattice-tiny",
@@ -146,7 +146,7 @@ def test_common_mixed_table_cache_and_reload(task, tmp_path):
 def test_official_many_classes_refit_uses_uncached_hierarchy():
     pytest.importorskip("einops")
     torch.manual_seed(179)
-    head = AutoModelForTabularClassification.from_name(
+    head = AutoModelForTabClassification.from_name(
         "Lattice-tiny",
         interface="native",
         num_estimators=1,
@@ -166,7 +166,7 @@ def lattice_checkpoint(tmp_path):
     pytest.importorskip("einops")
     from tabkit.models.lattice.configuration_lattice import MODEL_IMPL
 
-    head = AutoModelForTabularClassification.from_name(
+    head = AutoModelForTabClassification.from_name(
         "Lattice-tiny",
         interface="native",
         # Keep the block counts and row tokens that identify the tiny checkpoint.
@@ -187,7 +187,7 @@ def lattice_checkpoint(tmp_path):
 def test_lattice_views_with_mixed_column_labels(lattice_checkpoint):
     x = pd.DataFrame(np.random.default_rng(13).normal(size=(29, 5)))
     x["0"] = pd.Categorical(np.arange(len(x)) % 3)
-    recipe = AutoModelForTabularClassification.from_name(
+    recipe = AutoModelForTabClassification.from_name(
         "Lattice-tiny", device="cpu", weights=lattice_checkpoint, num_estimators=2,
     ).recipe.replace(lattice_views={"max_features": 3, "transforms": ["none", "rank"]})
     model = recipe.build().fit(x.iloc[:24], np.arange(24) % 2)
@@ -208,15 +208,15 @@ def test_lattice_tensor_features_stay_encoded(lattice_checkpoint, mixed, backend
         x["low"] = pd.Categorical((["b", None, "a", "c"] * 41) + ["unseen"])
         x["flag"] = pd.array([True, False, None] * 55, dtype="boolean")
     y = np.arange(160) % 3
-    recipe = AutoModelForTabularClassification.from_name(
+    recipe = AutoModelForTabClassification.from_name(
         "Lattice-tiny", device="cpu", weights=lattice_checkpoint, num_estimators=2,
         **({"preprocessing": {"backend": backend}} if backend else {}),
     ).recipe
     expected = recipe.build().fit(x[:160], y).predict_proba(x[160:])
-    support = TableTensor.from_pandas(x[:160])
-    query = TableTensor.from_pandas(x.iloc[160:, ::-1])
+    support = TabTensor.from_pandas(x[:160])
+    query = TabTensor.from_pandas(x.iloc[160:, ::-1])
     for method in ("host_array", "numeric_array", "to_pandas"):
-        monkeypatch.setattr(TableTensor, method, lambda *_: pytest.fail("unexpected host conversion"))
+        monkeypatch.setattr(TabTensor, method, lambda *_: pytest.fail("unexpected host conversion"))
     model = recipe.build().fit(support, y)
     np.testing.assert_allclose(model.predict_proba(query), expected, atol=1e-6)
 

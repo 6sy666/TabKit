@@ -41,15 +41,15 @@ for _name, (_family, _variant) in BY_NAME.items():
 
 def register_model(name, implementation):
     """Register a table estimator class with the discovery and AutoModel APIs."""
-    from .estimator import TableModel
+    from .estimator import TabEstimator
 
     key = _key(name)
     if not key or key in _NAMES:
         raise ValueError(f"Empty or already registered model name: {name!r}")
     if not isinstance(implementation, type) or not issubclass(
-        implementation, TableModel
+        implementation, TabEstimator
     ):
-        raise TypeError("implementation must be a TableModel subclass")
+        raise TypeError("implementation must be a TabEstimator subclass")
     _MODELS[name] = implementation
     _NAMES[key] = name
 

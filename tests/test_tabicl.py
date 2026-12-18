@@ -203,7 +203,7 @@ def test_v1_common_feature_order_and_checkpoint(tmp_path, block_model_sdks, nume
             transforms=("identity",), repeat_short_ensemble=True
         ),
     )
-    factory = tk.AutoModelForTabularClassification
+    factory = tk.AutoModelForTabClassification
     head = factory.from_config(config).eval()
     head.save_pretrained(tmp_path)
     restored = factory.from_pretrained(tmp_path).eval()
@@ -235,7 +235,7 @@ def test_v1_common_feature_order_and_checkpoint(tmp_path, block_model_sdks, nume
     ).fit(x, y)
     np.testing.assert_allclose(
         estimator.predict_proba(q),
-        restored.predict(tk.TabularTask(x, y, q)).probabilities,
+        restored.predict(tk.TabTask(x, y, q)).probabilities,
         atol=2e-5,
         rtol=2e-5,
     )
@@ -270,9 +270,9 @@ def _v2_checkpoint(tmp_path, task):
         architecture["num_quantiles"] = 19
     config = tk.TabICLV2Config(task=task, architecture=architecture)
     factory = (
-        tk.AutoModelForTabularRegression
+        tk.AutoModelForTabRegression
         if task == "regression"
-        else tk.AutoModelForTabularClassification
+        else tk.AutoModelForTabClassification
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(17)
@@ -287,7 +287,7 @@ def _v2_checkpoint(tmp_path, task):
 def test_v2_estimator_regression_point_and_quantiles(tmp_path):
     path = _v2_checkpoint(tmp_path, "regression")
     x, y, query = table(0)
-    model = tk.AutoModelForTabularRegression.from_name(
+    model = tk.AutoModelForTabRegression.from_name(
         "TabICLv2", weights=path, device="cpu", n_estimators=2, query_batch_size=5
     ).fit(x, y)
     dist = model.predict_distribution(query[query.columns[::-1]], levels=(0.2, 0.8))
@@ -300,7 +300,7 @@ def test_v2_estimator_regression_point_and_quantiles(tmp_path):
     assert members.values.shape == (2, len(query), len(members.metadata.levels))
     np.testing.assert_allclose(members.prediction, dist.mean, atol=1e-5)
     values = torch.tensor(query.value.to_numpy(), requires_grad=True)
-    rows = tk.TableTensor.from_pandas(query[query.columns[::-1]])
+    rows = tk.TabTensor.from_pandas(query[query.columns[::-1]])
     scores = model.predict_tensor(rows.with_numeric_columns({"value": values})).scores
     np.testing.assert_allclose(scores.detach(), dist.mean, atol=1e-5)
     grad, = torch.autograd.grad(scores.sum(), values)
@@ -310,14 +310,14 @@ def test_v2_estimator_regression_point_and_quantiles(tmp_path):
 
 def test_mixed_tensor_views_keep_support_order_across_fits(tmp_path, monkeypatch):
     x, y, q = table(0)
-    model = tk.AutoModelForTabularRegression.from_name(
+    model = tk.AutoModelForTabRegression.from_name(
         "TabICLv2", weights=_v2_checkpoint(tmp_path, "regression"), device="cpu",
         num_estimators=2, preprocessing={"backend": "torch", "transforms": ["identity", "rank_gaussian"]},
     )
     expected = model.fit(x, y).predict(q)
-    support, query = tk.TableTensor.from_pandas(x), tk.TableTensor.from_pandas(q.iloc[:, ::-1])
+    support, query = tk.TabTensor.from_pandas(x), tk.TabTensor.from_pandas(q.iloc[:, ::-1])
     for method in ("host_array", "numeric_array", "to_pandas"):
-        monkeypatch.setattr(tk.TableTensor, method, lambda *_: pytest.fail("unexpected host conversion"))
+        monkeypatch.setattr(tk.TabTensor, method, lambda *_: pytest.fail("unexpected host conversion"))
     model.fit(support, y, offload="cpu")
     assert model.inference_info()["largest_fit_buffer_bytes"] > 0
     assert model.recipe.build().recipe.execution["offload"] == "cpu"

@@ -14,11 +14,11 @@ from .distributions import (
     search_rows,
     tempered_probabilities,
 )
-from .table_tensor import TableTensor, is_cuda_table
+from .tab_tensor import TabTensor, is_cuda_table
 
 
 @dataclass(frozen=True)
-class TabularTask:
+class TabTask:
     x_context: object
     y_context: object
     x_query: object
@@ -110,8 +110,8 @@ def _array(x):
 
 def _feature_table(x, preserve_tensor):
     """Validate without moving device-backed tables or copying a named frame."""
-    named = isinstance(x, (pd.DataFrame, TableTensor))
-    if isinstance(x, TableTensor):
+    named = isinstance(x, (pd.DataFrame, TabTensor))
+    if isinstance(x, TabTensor):
         if x.is_complex:
             raise ValueError("Complex data not supported")
         if not preserve_tensor:
@@ -139,14 +139,14 @@ def _feature_table(x, preserve_tensor):
             and array.shape[1]
             and array.dtype != torch.bool
         ):
-            x = TableTensor.from_tensor(array.detach())
+            x = TabTensor.from_tensor(array.detach())
         else:
             x = pd.DataFrame(_array(array)).infer_objects()
     return named, x
 
 
 @dataclass(frozen=True)
-class TableSchema:
+class TabSchema:
     columns: tuple
     named: bool
     categorical: tuple
@@ -164,7 +164,7 @@ class TableSchema:
             raise ValueError("Context needs unique column names")
         if categorical_columns is not None:
             categorical = tuple(categorical_columns)
-        elif isinstance(frame, TableTensor):
+        elif isinstance(frame, TabTensor):
             categorical = tuple(
                 c for c, kind in frame.types.items() if kind != "numerical"
             )
@@ -196,9 +196,9 @@ class TableSchema:
         if isinstance(x, torch.Tensor):
             if x.ndim != 2 or x.shape[1] != len(self.columns) or not x.is_floating_point():
                 raise ValueError(f"Expected a floating query of shape [rows, {len(self.columns)}]")
-            x = TableTensor.from_tensor(x, columns=self.columns)
-        if not isinstance(x, TableTensor):
-            raise TypeError("predict_tensor expects a torch.Tensor or TableTensor")
+            x = TabTensor.from_tensor(x, columns=self.columns)
+        if not isinstance(x, TabTensor):
+            raise TypeError("predict_tensor expects a torch.Tensor or TabTensor")
         if not len(x):
             raise ValueError("predict_tensor needs at least one query row")
         if x.is_complex or not x.supports_numeric_encoding:
@@ -210,7 +210,7 @@ class TableSchema:
         return x
 
     def _array_input(self, frame, positional, preserve_mixed):
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             if frame.supports_numeric_encoding:
                 if not self.categorical and frame.is_numerical:
                     return frame.numeric_array()
@@ -219,7 +219,7 @@ class TableSchema:
             frame = frame.to_pandas()
         return frame.set_axis(range(len(self.columns)), axis=1) if positional else frame
 
-    def align(self, x, *, preserve_tensor=False, estimator="TableSchema"):
+    def align(self, x, *, preserve_tensor=False, estimator="TabSchema"):
         named, frame = _feature_table(x, preserve_tensor)
         if self.named != named:
             raise ValueError(
@@ -234,7 +234,7 @@ class TableSchema:
             return frame
         if set(frame.columns) != set(self.columns):
             raise ValueError("Query columns do not match context columns")
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             return frame.select_columns(self.columns)
         return frame.loc[:, list(self.columns)]
 

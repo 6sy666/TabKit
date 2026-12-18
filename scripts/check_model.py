@@ -8,8 +8,8 @@ import numpy as np
 import pandas as pd
 
 from tabkit import (
-    AutoModelForTabularClassification,
-    AutoModelForTabularRegression,
+    AutoModelForTabClassification,
+    AutoModelForTabRegression,
 )
 
 
@@ -24,7 +24,7 @@ def check_model(name, task, options):
     query = query[train.columns[::-1]]
     if task == "classification":
         y = np.asarray(["red", "green", "blue"])[np.digitize(signal, [-0.4, 0.4])]
-        model = AutoModelForTabularClassification.from_name(name, **options)
+        model = AutoModelForTabClassification.from_name(name, **options)
         model.fit(train, y[:split])
         probs = model.predict_proba(query)
         assert probs.shape == (len(query), 3) and np.isfinite(probs).all()
@@ -38,7 +38,7 @@ def check_model(name, task, options):
             "classes": model.classes_.tolist(),
             "first_row": probs[0].tolist(),
         }
-    model = AutoModelForTabularRegression.from_name(name, **options)
+    model = AutoModelForTabRegression.from_name(name, **options)
     pred = model.fit(train, signal.iloc[:split]).predict(query)
     assert pred.shape == (len(query),) and np.isfinite(pred).all()
     return {"rows": len(query), "first_prediction": float(pred[0])}

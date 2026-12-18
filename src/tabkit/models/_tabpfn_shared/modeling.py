@@ -2,11 +2,11 @@
 
 from ...configuration import resolve_view_recipe
 from ...context import PreparedContext
-from ...modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from .processing import TabPFNContext
 
 
-class TabPFNBackbone(TabFoundationModel):
+class TabPFNBackbone(TabModel):
     """TabPFN networks use rows before batch in their native tensor API."""
 
     supports_input_grad = True

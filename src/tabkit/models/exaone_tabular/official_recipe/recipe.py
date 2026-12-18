@@ -22,7 +22,7 @@ from .ensemble import (
     _svd_applies,
 )
 from .feature_selection import select_features
-from .preprocessing import TabularPreprocessor
+from .preprocessing import TabPreprocessor
 
 _logger = logging.getLogger(__name__)
 _VALIDATION_SPLIT_SEED = 0
@@ -143,7 +143,7 @@ class ClassificationRecipe(_FittedRecipe):
                 ),
                 max_vram_bytes=self.max_vram_bytes,
             )
-        preprocessor = TabularPreprocessor(
+        preprocessor = TabPreprocessor(
             self.manifest.runtime.feature_limit,
             gaussianize=False,
             feature_count_rescale=False,
@@ -537,7 +537,7 @@ class RegressionRecipe(_FittedRecipe):
             columns = np.sort(
                 np.argsort(np.nan_to_num(scores), kind="stable")[-limit:]
             ).astype(np.int64)
-        preprocessor = TabularPreprocessor(
+        preprocessor = TabPreprocessor(
             limit, gaussianize=False, feature_count_rescale=False, fixed_columns=columns
         )
         prepared = preprocessor.fit_transform(features, np.arange(features.shape[0]))

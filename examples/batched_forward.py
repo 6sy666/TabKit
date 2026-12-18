@@ -15,7 +15,7 @@ def make_task(dataset):
     x_train, x_test, y_train, _ = train_test_split(x, y, stratify=y, random_state=42)
     # This low-level forward takes a single view. Scale each table using its own support.
     scaler = StandardScaler().fit(x_train)
-    return tk.TabularTask(scaler.transform(x_train), y_train, scaler.transform(x_test))
+    return tk.TabTask(scaler.transform(x_train), y_train, scaler.transform(x_test))
 
 
 def main():
@@ -25,8 +25,8 @@ def main():
     args = parser.parse_args()
 
     tasks = {"iris": make_task(load_iris), "wine": make_task(load_wine)}
-    batch = tk.TabularBatch.from_tasks(tasks.values(), task="classification")
-    head = tk.AutoModelForTabularClassification.from_native_checkpoint(
+    batch = tk.TabBatch.from_tasks(tasks.values(), task="classification")
+    head = tk.AutoModelForTabClassification.from_native_checkpoint(
         args.model, device=args.device
     )
     with torch.no_grad():

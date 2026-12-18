@@ -44,7 +44,7 @@ def record_table_conversions(*, propagate=False):
 
 def is_cuda_table(frame):
     """Whether ordinary prediction can replay numerical and categorical views on CUDA."""
-    return isinstance(frame, TableTensor) and frame.device.type == "cuda" and frame.supports_numeric_encoding
+    return isinstance(frame, TabTensor) and frame.device.type == "cuda" and frame.supports_numeric_encoding
 
 
 def numeric_block_indices(dtypes, rows, positions=None):
@@ -200,7 +200,7 @@ class _Column:
 
 
 @dataclass(frozen=True)
-class TableTensor:
+class TabTensor:
     """One named table with device-resident values and host-side column metadata.
 
     The vocabulary of each discrete column is fitted on support rows only.
@@ -761,11 +761,11 @@ class TableTensor:
         """Encode independent, equal-shaped tables as [batch, rows, columns] and masks.
 
         Vocabularies and categorical masks are local to each table. For ragged
-        inputs use TabularBatch.from_tasks to group compatible shapes first.
+        inputs use TabBatch.from_tasks to group compatible shapes first.
         """
         tables = tuple(tables)
         if not tables or not all(isinstance(table, cls) for table in tables):
-            raise TypeError("Expected a non-empty sequence of TableTensor instances")
+            raise TypeError("Expected a non-empty sequence of TabTensor instances")
         first = tables[0]
         if any(t.shape != first.shape or t.device != first.device for t in tables):
             raise ValueError("Batched tables require equal shapes on one device")

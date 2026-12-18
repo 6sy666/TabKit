@@ -1,10 +1,10 @@
 """Scikit-learn style entry point for the native Seldon network."""
 
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 from .inference import REVISIONS
 
 
-class SeldonModel(NativeTableModel):
+class SeldonModel(NativeTabEstimator):
     model_name = "Seldon"
     name = "seldon"
     revision = REVISIONS[name]

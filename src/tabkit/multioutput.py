@@ -8,7 +8,7 @@ import torch
 from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.utils.validation import check_is_fitted
 
-from .estimator import TableModel
+from .estimator import TabEstimator
 from .modeling_outputs import fitted_tensor_output
 from .task import regression_targets
 
@@ -26,7 +26,7 @@ class MultiOutputRegressor(RegressorMixin, BaseEstimator):
         return tags
 
     def fit(self, X, y, *, categorical_columns=None):
-        if not isinstance(self.estimator, TableModel) or self.estimator.task != "regression":
+        if not isinstance(self.estimator, TabEstimator) or self.estimator.task != "regression":
             raise ValueError("Provide a TabKit regressor")
         if isinstance(y, pd.DataFrame):
             if not y.columns.is_unique:

@@ -69,7 +69,7 @@ def score_metadata(
 
 
 @dataclass(frozen=True)
-class TabularModelOutput:
+class TabModelOutput:
     """Task scores and optional representations from the same forward.
 
     Single-member scores retain the network's units. Cached tensor predictions
@@ -125,8 +125,8 @@ class TabularModelOutput:
 def fitted_tensor_output(scores, classes):
     """Describe pooled predictions in fitted class order or decoded target units."""
     if classes is not None:
-        return TabularModelOutput(scores, "probabilities", classes=classes.copy())
-    return TabularModelOutput(scores, "mean", metadata=OutputMetadata("original"))
+        return TabModelOutput(scores, "probabilities", classes=classes.copy())
+    return TabModelOutput(scores, "mean", metadata=OutputMetadata("original"))
 
 
 def align_fitted_classes(scores, encoded_classes, count, *, fill=0.0):
@@ -525,7 +525,7 @@ def table_output(model, scores, trace):
     )
     metadata = score_metadata(model, kind, scores)
     if trace is None:
-        return TabularModelOutput(scores, kind, metadata=metadata)
+        return TabModelOutput(scores, kind, metadata=metadata)
     rows = None
     if trace.rows:
         rows = _query_rows(
@@ -543,7 +543,7 @@ def table_output(model, scores, trace):
             if len(trace.features) == 1
             else cat(trace.features, dim=1)
         )
-    return TabularModelOutput(
+    return TabModelOutput(
         scores=scores,
         kind=kind,
         metadata=metadata,

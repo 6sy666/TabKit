@@ -3,15 +3,15 @@
 import pandas as pd
 from sklearn.base import clone
 
-from .estimator import NativeTableModel
+from .estimator import NativeTabEstimator
 from .inference.presets import inference_preset
-from .table_tensor import TableTensor
-from .task import TableSchema
+from .tab_tensor import TabTensor
+from .task import TabSchema
 
 
 def _bind_checkpoint(model):
     """Resolve a shared release once per task, still checking files on every load."""
-    if not isinstance(model, NativeTableModel):
+    if not isinstance(model, NativeTabEstimator):
         return
     options = model.options
     preset = inference_preset(options.get("model_name", model.model_name))
@@ -27,7 +27,7 @@ def _bind_checkpoint(model):
     options["weights"] = path
 
 
-class ConditionalTable:
+class TabConditionalPredictor:
     """Prepare independent column conditionals from a snapshot of a reference table.
 
     Categorical targets use the classifier, other targets use the regressor.
@@ -44,9 +44,9 @@ class ConditionalTable:
         for model, task in ((classifier, "classification"), (regressor, "regression")):
             if model is not None and model.task != task:
                 raise ValueError(f"Expected a {task} model")
-        self.schema, frame = TableSchema.fit(
+        self.schema, frame = TabSchema.fit(
             reference, categorical_columns,
-            preserve_tensor=isinstance(reference, TableTensor) and conditioning_fill is None,
+            preserve_tensor=isinstance(reference, TabTensor) and conditioning_fill is None,
         )
         self._reference = frame.copy()
         self._conditioning_fill = conditioning_fill
@@ -106,14 +106,14 @@ class ConditionalTable:
 
     def _prepare(self, model, target, columns):
         table = self._reference
-        labels = table.series(target).rename(target) if isinstance(table, TableTensor) else table[target]
+        labels = table.series(target).rename(target) if isinstance(table, TabTensor) else table[target]
         observed = labels.notna()
         if not observed.any():
             raise ValueError(f"No observed targets for column {target!r}")
         if model.task not in self._bound:
             _bind_checkpoint(model)
             self._bound.add(model.task)
-        if isinstance(table, TableTensor):
+        if isinstance(table, TabTensor):
             features = table.select_columns(columns)
             if not observed.all():
                 features = features[observed.to_numpy(copy=True)].remove_unused_categories()
@@ -135,7 +135,7 @@ class ConditionalTable:
 
     def _predict(self, X, target, given, *, point):
         columns = self._columns(target, given)
-        if isinstance(X, TableTensor):
+        if isinstance(X, TabTensor):
             query = X.select_columns(columns)
             if not self.schema.named:
                 query = query.to_pandas()

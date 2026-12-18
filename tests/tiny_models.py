@@ -61,9 +61,9 @@ def small_kumo_head(task="classification"):
 
     config = tk.KumoConfig(task=task, **small_kumo_architecture())
     factory = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if task == "classification"
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(42)

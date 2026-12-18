@@ -182,15 +182,15 @@ def test_typed_table_and_structured_forward(tiny_weights, monkeypatch):
     x, y, q = episode()
     x["c"] = pd.Categorical(["a", "b"] * 11)
     q["c"] = pd.Categorical(["b", "a", "new", "a"])
-    table = tk.TableTensor.from_pandas(pd.concat([x, q]), support_rows=len(x))
+    table = tk.TabTensor.from_pandas(pd.concat([x, q]), support_rows=len(x))
     dense, mask = table.dense()
     assert table.types["c"] == "categorical" and dense[-2, -1] == -1
     assert mask.tolist() == [False, False, True]
-    late = tk.TableTensor.from_pandas(pd.concat([x, q]))
+    late = tk.TabTensor.from_pandas(pd.concat([x, q]))
     torch.testing.assert_close(late.dense(support_rows=len(x))[0], dense)
     with pytest.raises(ValueError, match="support_rows"):
         table.dense(support_rows=len(x) - 1)
-    head = tk.AutoModelForTabularClassification.from_native_checkpoint(
+    head = tk.AutoModelForTabClassification.from_native_checkpoint(
         "Kumo-Small", weights=tiny_weights
     )
     labels = torch.as_tensor(y)
@@ -217,10 +217,10 @@ def test_typed_table_and_structured_forward(tiny_weights, monkeypatch):
     def forbid_frame(self):
         pytest.fail("Tensor-native table execution materialized a full DataFrame")
 
-    monkeypatch.setattr(tk.TableTensor, "to_pandas", forbid_frame)
-    wrapped = model.fit(tk.TableTensor.from_pandas(x), y)
+    monkeypatch.setattr(tk.TabTensor, "to_pandas", forbid_frame)
+    wrapped = model.fit(tk.TabTensor.from_pandas(x), y)
     np.testing.assert_allclose(
-        probs, wrapped.predict_proba(tk.TableTensor.from_pandas(q[list("cba")]))
+        probs, wrapped.predict_proba(tk.TabTensor.from_pandas(q[list("cba")]))
     )
 
 
@@ -230,12 +230,12 @@ def test_tensor_episode_and_fitted_vocabulary(monkeypatch, tiny_weights):
     q["c"] = ["b", None, "new", "a"]
     x.iloc[0, 0] = np.nan
     q.iloc[1, 0] = np.inf
-    train = tk.TableTensor.from_pandas(x)
-    query = tk.TableTensor.from_pandas(q[list("cba")])
+    train = tk.TabTensor.from_pandas(x)
+    query = tk.TabTensor.from_pandas(q[list("cba")])
 
     def encode(train, query):
-        task = tk.TabularTask(train, y, query)
-        return tk.TabularBatch.from_tasks([task]).episodes[0]
+        task = tk.TabTask(train, y, query)
+        return tk.TabBatch.from_tasks([task]).episodes[0]
 
     expected = encode(x, q)
     model = tk.AutoModel.from_name(
@@ -248,12 +248,12 @@ def test_tensor_episode_and_fitted_vocabulary(monkeypatch, tiny_weights):
     q.iloc[1, 0] = np.nan
     baseline = model.fit(x, y).predict_proba(q)
     monkeypatch.setattr(
-        tk.TableTensor,
+        tk.TabTensor,
         "to_pandas",
         lambda self: pytest.fail("Unexpected pandas conversion"),
     )
     monkeypatch.setattr(
-        tk.TableTensor, "series", lambda *_: pytest.fail("Unexpected category column decode")
+        tk.TabTensor, "series", lambda *_: pytest.fail("Unexpected category column decode")
     )
     actual = encode(train, query)
     torch.testing.assert_close(actual.x, expected.x, rtol=0, atol=0)
@@ -261,7 +261,7 @@ def test_tensor_episode_and_fitted_vocabulary(monkeypatch, tiny_weights):
     assert train[:4].shape == (4, 3)
     assert train[1:4].to("cpu").index.equals(x.index[1:4])
     assert train.select_columns(("a",)).shape == (len(x), 1)
-    predicted = model.fit(train, y).predict_proba(tk.TableTensor.from_pandas(q))
+    predicted = model.fit(train, y).predict_proba(tk.TabTensor.from_pandas(q))
     np.testing.assert_array_equal(baseline, predicted)
     raw = torch.tensor(np.c_[x.a, x.b, np.arange(len(x)) % 2])
     model.fit(raw, y, categorical_columns=(2,))
@@ -275,7 +275,7 @@ def test_tensor_ordinal_avoids_frame_materialization(monkeypatch, tiny_weights):
     q["c"] = ["a", "new", None, "b"]
     x.iloc[0, 0] = q.iloc[1, 0] = np.nan
     calls = []
-    original = tk.TableTensor.to_pandas
+    original = tk.TabTensor.to_pandas
 
     def materialize(table):
         calls.append(len(table))
@@ -289,13 +289,13 @@ def test_tensor_ordinal_avoids_frame_materialization(monkeypatch, tiny_weights):
         query_batch_size=2,
     )
     expected = model.fit(x, y).predict_proba(q)
-    monkeypatch.setattr(tk.TableTensor, "to_pandas", materialize)
-    result = model.fit(tk.TableTensor.from_pandas(x), y).predict_proba(
-        tk.TableTensor.from_pandas(q)
+    monkeypatch.setattr(tk.TabTensor, "to_pandas", materialize)
+    result = model.fit(tk.TabTensor.from_pandas(x), y).predict_proba(
+        tk.TabTensor.from_pandas(q)
     )
     name = q.columns[0]
     column = torch.tensor(q[name].to_numpy(), requires_grad=True)
-    table = tk.TableTensor.from_pandas(q).with_numeric_columns({name: column})
+    table = tk.TabTensor.from_pandas(q).with_numeric_columns({name: column})
     scores = model.predict_tensor(table).scores
     np.testing.assert_allclose(scores.detach(), expected, atol=1e-6)
     grad, = torch.autograd.grad(scores[:, 0].sum(), column)
@@ -337,12 +337,12 @@ def test_table_types_and_gradients():
             "id": [5, 6, 7],
         }
     )
-    table = tk.TableTensor.from_pandas(frame, types={"name": "text", "id": "id"})
+    table = tk.TabTensor.from_pandas(frame, types={"name": "text", "id": "id"})
     pd.testing.assert_frame_equal(table.to("cpu").to_pandas(), frame)
     with pytest.raises(ValueError, match="Encode datetime"):
         table.dense()
     raw = torch.randn(2, 3, requires_grad=True)
-    encoded = tk.TableTensor.from_tensor(raw).to("cpu")
+    encoded = tk.TabTensor.from_tensor(raw).to("cpu")
     assert encoded.dense()[0] is raw
     encoded.dense()[0].sum().backward()
     torch.testing.assert_close(raw.grad, torch.ones_like(raw))
@@ -360,7 +360,7 @@ def test_eval_input_gradients_preserve_forward_and_grad_mode(name, config):
     assert tk.model_info(name)["native"]["input_gradients"]
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(13)
-        head = tk.AutoModelForTabularClassification.from_config(config).eval().requires_grad_(False)
+        head = tk.AutoModelForTabClassification.from_config(config).eval().requires_grad_(False)
         x = torch.randn(1, 13, 5, requires_grad=True)
         y = torch.arange(10)[None] % 3
         with torch.no_grad():
@@ -375,7 +375,7 @@ def test_eval_input_gradients_preserve_forward_and_grad_mode(name, config):
 
 def test_literal_nulls_round_trip_for_semantic_encoders():
     values = pd.Series(["a", None, pd.NA, pd.NaT, np.nan, "b"], dtype=object)
-    table = tk.TableTensor.from_pandas(values.to_frame("text"), support_rows=5)
+    table = tk.TabTensor.from_pandas(values.to_frame("text"), support_rows=5)
     # Unknowns and missing values have the same ID. A tokenizer can still tell
     # the original missing markers apart when it converts the column to text.
     np.testing.assert_array_equal(table.dense()[0][:, 0], [0, -1, -1, -1, -1, -1])
@@ -387,8 +387,8 @@ def test_literal_nulls_round_trip_for_semantic_encoders():
 
 def test_mixed_profile_columns_keep_declared_categories_distinct_from_booleans(monkeypatch):
     from tabkit.inference.runtime import prepare_profile_inputs
-    from tabkit.inference.table import TableInference
-    from tabkit.task import TableSchema
+    from tabkit.inference.table import TabInference
+    from tabkit.task import TabSchema
 
     frame = pd.DataFrame({
         "value": pd.array([1, None, 3, 4], dtype="Int64"),
@@ -397,7 +397,7 @@ def test_mixed_profile_columns_keep_declared_categories_distinct_from_booleans(m
         "flag": [True, False, False, True],
         "missing": [np.nan] * 4,
     })
-    table = tk.TableTensor.from_pandas(frame)
+    table = tk.TabTensor.from_pandas(frame)
     assert table.category_columns == ("level", "name")
     assert table.with_categorical_columns(["flag"]).category_columns == ("level", "name", "flag")
     assert table.all_missing_columns().tolist() == [False, False, False, False, True]
@@ -405,10 +405,10 @@ def test_mixed_profile_columns_keep_declared_categories_distinct_from_booleans(m
     pd.testing.assert_series_equal(
         mapped.series("level"), frame.level.cat.rename_categories(str), check_names=False
     )
-    monkeypatch.setattr(tk.TableTensor, "to_pandas", lambda _: pytest.fail("unexpected frame"))
-    schema, _ = TableSchema.fit(table, preserve_tensor=True)
+    monkeypatch.setattr(tk.TabTensor, "to_pandas", lambda _: pytest.fail("unexpected frame"))
+    schema, _ = TabSchema.fit(table, preserve_tensor=True)
     for name in ("TabPFNv2", "Lattice-tiny", "TabSil-1.5"):
-        backend = TableInference("classification", model_name=name, profile="default")
+        backend = TabInference("classification", model_name=name, profile="default")
         y = np.arange(len(frame)) % 2
         results = [
             prepare_profile_inputs(
@@ -418,7 +418,7 @@ def test_mixed_profile_columns_keep_declared_categories_distinct_from_booleans(m
             for x in (frame, table)
         ]
         reference, typed = results
-        assert isinstance(typed.frame, tk.TableTensor)
+        assert isinstance(typed.frame, tk.TabTensor)
         assert typed.categorical == reference.categorical == ("level", "name")
         if backend.params["column_types"] == "category_codes":
             for column in typed.categorical:
@@ -427,15 +427,15 @@ def test_mixed_profile_columns_keep_declared_categories_distinct_from_booleans(m
 
 def test_tensor_dictionary_and_integer_offsets_preserve_precision(monkeypatch):
     from tabkit.preprocessing.columns import ordinal_matrix
-    from tabkit.table_tensor import _Column
+    from tabkit.tab_tensor import _Column
 
     origin = 2**60
     data = torch.tensor([[origin + i, i % 3] for i in range(5)])
-    table = tk.TableTensor.from_tensor(data, columns=["id", "level"], categorical_columns=["level"])
+    table = tk.TabTensor.from_tensor(data, columns=["id", "level"], categorical_columns=["level"])
     monkeypatch.setattr(_Column, "series", lambda *_: pytest.fail("decoded the full column"))
     assert table.category_levels("level").tolist() == [0, 1, 2]
     assert table.category_counts("level")[1].tolist() == [2, 2, 1]
-    half = tk.TableTensor.from_pandas(pd.DataFrame({"level": np.array([1, np.nan, 0], dtype=np.float16)}))
+    half = tk.TabTensor.from_pandas(pd.DataFrame({"level": np.array([1, np.nan, 0], dtype=np.float16)}))
     assert half.with_categorical_columns(["level"]).category_levels("level").tolist() == [0, 1]
     out = ordinal_matrix(table, {"level": pd.Index([1, 0])}, dtype=torch.float32, offsets={"id": origin})
     torch.testing.assert_close(out[:, 0], torch.arange(5.))
@@ -443,15 +443,15 @@ def test_tensor_dictionary_and_integer_offsets_preserve_precision(monkeypatch):
 
 
 def test_numeric_table_uses_host_array_once(monkeypatch):
-    from tabkit.inference.table import TableInference
-    from tabkit.task import TableSchema
+    from tabkit.inference.table import TabInference
+    from tabkit.task import TabSchema
 
     frame, _, _ = episode()
     frame.iloc[0, 1] = np.nan
-    table = tk.TableTensor.from_pandas(frame)
-    schema, _ = TableSchema.fit(table, preserve_tensor=True)
+    table = tk.TabTensor.from_pandas(frame)
+    schema, _ = TabSchema.fit(table, preserve_tensor=True)
     monkeypatch.setattr(
-        tk.TableTensor, "to_pandas", lambda _: pytest.fail("unexpected frame")
+        tk.TabTensor, "to_pandas", lambda _: pytest.fail("unexpected frame")
     )
     for name in (
         "TabICLv2", "Lattice-tiny", "TabPFN-3.5-Fast", "Inpriora", "TabPFNv2",
@@ -459,15 +459,15 @@ def test_numeric_table_uses_host_array_once(monkeypatch):
         "TabSil-1.5", "TabFM", "TabAbax", "Nori", "Nori-30M",
     ):
         task = "regression" if name.startswith("Nori") else "classification"
-        backend = TableInference(task, model_name=name, profile="default")
+        backend = TabInference(task, model_name=name, profile="default")
         assert backend.prepare_table_features(table, schema) is table
-    schema, values = TableSchema.fit_array(table)
+    schema, values = TabSchema.fit_array(table)
     np.testing.assert_array_equal(values, frame.to_numpy())
     np.testing.assert_array_equal(
         schema.align_array(table.select_columns("cba")), values
     )
     x = torch.randn(13, 2)
-    assert tk.TableTensor.from_tensor(x).numeric_array().ctypes.data == x.data_ptr()
+    assert tk.TabTensor.from_tensor(x).numeric_array().ctypes.data == x.data_ptr()
 
 
 def test_edit_member_generation_independently():
@@ -574,7 +574,7 @@ def test_frozen_profile_survives_default_change_and_detects_corruption(
 
 
 def test_query_representations_and_cleanup(tiny_weights):
-    head = tk.AutoModelForTabularClassification.from_native_checkpoint(
+    head = tk.AutoModelForTabClassification.from_native_checkpoint(
         "Kumo-Small", weights=tiny_weights
     )
     x = torch.randn(2, 13, 5, requires_grad=True)
@@ -600,7 +600,7 @@ def test_query_representations_and_cleanup(tiny_weights):
 
 
 def test_split_gqa_records_only_query_rows():
-    head = tk.AutoModelForTabularClassification.from_config(
+    head = tk.AutoModelForTabClassification.from_config(
         tk.KumoConfig(
             size="medium",
             cell_channels=32,
@@ -681,7 +681,7 @@ def test_hub_round_trip_is_weights_only(monkeypatch, tmp_path, tiny_weights):
     head = m.backend_.head
     head.push_to_hub("team/head", token="temporary")
     assert seen["team/head"] == {"config.json", "model.safetensors"}
-    loaded = tk.AutoModelForTabularClassification.from_pretrained("team/head", **opts)
+    loaded = tk.AutoModelForTabClassification.from_pretrained("team/head", **opts)
     torch.testing.assert_close(loaded.state_dict(), head.state_dict())
 
     (tmp_path / "team/head/inference.json").write_text("{}")

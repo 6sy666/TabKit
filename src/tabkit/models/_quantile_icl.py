@@ -9,7 +9,7 @@ from sklearn.preprocessing import StandardScaler
 
 from ..context import CacheBlock, MemberBatchContext
 from ..inference.threads import prediction_threads
-from ..table_tensor import TableTensor, is_cuda_table
+from ..tab_tensor import TabTensor, is_cuda_table
 from ..modeling_outputs import fitted_tensor_output
 from ..prepared_query import PreparedQuery
 from ..preprocessing.ensemble import member_feature_counts
@@ -26,7 +26,7 @@ from ..task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
     RegressionPrediction,
-    TableSchema,
+    TabSchema,
     context_labels,
     regression_targets,
     quantile_levels,
@@ -143,12 +143,12 @@ class QuantileICLContext(MemberBatchContext):
         preprocessing = owner.config.preprocessing
         self.tensor_features = (
             preprocessing is not None and preprocessing.backend == "torch"
-            and (isinstance(x, torch.Tensor) or isinstance(x, TableTensor) and x.supports_numeric_encoding)
+            and (isinstance(x, torch.Tensor) or isinstance(x, TabTensor) and x.supports_numeric_encoding)
         )
         if self.tensor_features:
-            self.schema, frame = TableSchema.fit(x, categories, preserve_tensor=True)
+            self.schema, frame = TabSchema.fit(x, categories, preserve_tensor=True)
         else:
-            self.schema, frame = TableSchema.fit_array(x, categories, preserve_mixed=True)
+            self.schema, frame = TabSchema.fit_array(x, categories, preserve_mixed=True)
         self.task = owner.task
         self.owner = owner
         self.exclusive_network = exclusive_network
@@ -317,7 +317,7 @@ class QuantileICLContext(MemberBatchContext):
 
     def prepare_members(self, query):
         self._prepare_execution()
-        batches, _ = self._query_batches(query, isinstance(query, TableTensor) and query.requires_grad)
+        batches, _ = self._query_batches(query, isinstance(query, TabTensor) and query.requires_grad)
         for _, xs, _, orders, _ in batches:
             masks = self.cell_options(orders).get("cat_mask")
             for i, values in enumerate(self.tensor(self.query_columns(xs, orders))):

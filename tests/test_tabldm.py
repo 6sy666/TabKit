@@ -28,9 +28,9 @@ def test_tabldm_cached_predictions_and_checkpoint(task, tmp_path):
         },
     )
     factory = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if task == "classification"
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     )
     head = factory.from_config(config).eval()
     x = torch.randn(1, 16, 4)

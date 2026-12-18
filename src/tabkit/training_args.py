@@ -12,7 +12,7 @@ class TrainingArguments:
     """Use epochs for finite data or max_steps for a fixed update budget.
 
     batch_size counts independent tasks per device and microbatch. Leave it at one for
-    sources that already emit TabularBatch objects. optim="muon_adamw"
+    sources that already emit TabBatch objects. optim="muon_adamw"
     applies Kumo's parameter split. Scheduling is independent of the
     optimizer. Set max_steps to use the linear or cosine schedule.
     """

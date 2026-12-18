@@ -33,9 +33,9 @@ class TabDPTTurboBackbone(StackedTabDPTBackbone):
         return make_recipe(self.config, self.network, **options)
 
 
-class TabDPTTurboForTabularClassification(TabDPTTurboBackbone):
+class TabDPTTurboForTabClassification(TabDPTTurboBackbone):
     task = "classification"
 
 
-class TabDPTTurboForTabularRegression(TabDPTTurboBackbone):
+class TabDPTTurboForTabRegression(TabDPTTurboBackbone):
     task = "regression"

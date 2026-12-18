@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 
 from torch.utils.data import IterableDataset
 
-from ..batch import TableEpisode
+from ..batch import TabEpisode
 
 
 def bounds(value):
@@ -12,7 +12,7 @@ def bounds(value):
 
 
 @dataclass(kw_only=True)
-class OnlinePrior(IterableDataset[TableEpisode]):
+class OnlinePrior(IterableDataset[TabEpisode]):
     task: str = "classification"
     num_rows: int | tuple[int, int] = 1024
     num_columns: int | tuple[int, int]

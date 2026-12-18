@@ -7,7 +7,7 @@ import pandas as pd
 import torch
 from torch import nn
 
-from ..modeling_outputs import TabularModelOutput
+from ..modeling_outputs import TabModelOutput
 from ..processors import build_processor, checked_tensor_result
 from ..task import RegressionPrediction, regression_targets
 from .numerical import standardization
@@ -152,7 +152,7 @@ class FittedTarget:
     def decode(self, prediction):
         if self.transformer is None:
             return prediction
-        if isinstance(prediction, TabularModelOutput):
+        if isinstance(prediction, TabModelOutput):
             return replace(prediction, scores=self.inverse_tensor(prediction.scores))
         if isinstance(prediction, RegressionPrediction):
             return RegressionPrediction(

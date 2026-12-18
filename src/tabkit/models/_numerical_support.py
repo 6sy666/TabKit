@@ -9,7 +9,7 @@ import torch
 from ..context import CacheBlock, ManagedCache, MemberBatchContext, PreparedContext
 from ..inference.presets import InferencePreset
 from ..modeling_outputs import fitted_tensor_output
-from ..modeling_utils import CachedSupportMixin, SupportSetPredictionMixin, TabFoundationModel
+from ..modeling_utils import CachedSupportMixin, SupportSetPredictionMixin, TabModel
 from ..postprocessing import bar_statistics, classification_probabilities, mean_members
 from ..prepared_query import PreparedQuery
 from ..preprocessing import OrdinalFrameEncoder
@@ -20,14 +20,14 @@ from ..task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
     RegressionPrediction,
-    TableSchema,
+    TabSchema,
     context_labels,
     quantile_levels,
     regression_targets,
 )
 
 
-class HostTableSupport(ManagedCache):
+class HostTabSupport(ManagedCache):
     """Host-side table state follows the owner without moving any projected KV."""
 
     def cache_blocks(self):
@@ -77,7 +77,7 @@ class NumericalEnsembleSupport(MemberBatchContext):
     def fit_members(self, x, y, categorical_columns, *, permutations=None, ddof=1):
         head = self.head
         config = head.config
-        schema, frame = TableSchema.fit(x, categorical_columns, preserve_tensor=True)
+        schema, frame = TabSchema.fit(x, categorical_columns, preserve_tensor=True)
         self.encoder, values = OrdinalFrameEncoder.fit_views(frame, schema)
         self.post = config.postprocessing or PostprocessingConfig(**config.output_defaults())
         self.classes = None
@@ -365,7 +365,7 @@ def _many_class_codebook(n_classes, alphabet, seed):
     return best
 
 
-class ManyClassSupport(HostTableSupport):
+class ManyClassSupport(HostTabSupport):
     """Apply the released ECOC recipe to the family's own ten-class head."""
 
     def __init__(self, head, frame, labels, classes, schema, state_cls, options, *, seed=None):
@@ -412,7 +412,7 @@ def prepare_family_support(head, x, y, categorical_columns, state_cls, **options
     if head.task == "classification":
         classes, labels = np.unique(context_labels(y, len(x)), return_inverse=True)
         if len(classes) > head.config.max_classes:
-            schema, frame = TableSchema.fit(x, categorical_columns)
+            schema, frame = TabSchema.fit(x, categorical_columns)
             state = ManyClassSupport(
                 head, frame, labels, classes, schema, state_cls, options
             )
@@ -421,7 +421,7 @@ def prepare_family_support(head, x, y, categorical_columns, state_cls, **options
     return PreparedContext(state, kind="support", rows=len(x), owner=head)
 
 
-class NumericalICLModel(SupportSetPredictionMixin, TabFoundationModel):
+class NumericalICLModel(SupportSetPredictionMixin, TabModel):
     """A numerical task head with a complete table recipe for independent queries.
 
     Implement forward(x, y) with support followed by queries, batch first.

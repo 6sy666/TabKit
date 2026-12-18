@@ -10,7 +10,7 @@ import pandas as pd
 from sklearn.utils.multiclass import check_classification_targets
 from sklearn.utils.validation import column_or_1d
 
-from ....table_tensor import TableTensor
+from ....tab_tensor import TabTensor
 from ..._causilo.ecoc import ECOCCodec
 from ..nn.model_config import NATIVE_CLASSES
 from .frequency import validate_frequencies
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class TableViews:
+class TabViews:
     """Keep shared unsigned views and attach context without copying its rows."""
 
     values: tuple[np.ndarray, ...]
@@ -40,21 +40,21 @@ class TableViews:
         return self.shape[0]
 
 
-FeatureTable = np.ndarray | TableViews
+FeatureTable = np.ndarray | TabViews
 
 
 def _view_table(views: tuple[np.ndarray, ...]) -> FeatureTable:
-    return views[0] if len(views) == 1 else TableViews(views)
+    return views[0] if len(views) == 1 else TabViews(views)
 
 
 def join_context(train: FeatureTable, query: FeatureTable) -> FeatureTable:
-    if isinstance(query, TableViews):
-        return TableViews(query.values, train.values)
+    if isinstance(query, TabViews):
+        return TabViews(query.values, train.values)
     return np.concatenate((train, query), axis=0)
 
 
 def take_rows(table, indices):
-    if isinstance(table, TableTensor):
+    if isinstance(table, TabTensor):
         return table[indices]
     return table.iloc[indices] if isinstance(table, pd.DataFrame) else np.asarray(table)[indices]
 
@@ -216,7 +216,7 @@ class PreparedDataset:
 
     def signed_views(self, table: FeatureTable, members: slice) -> np.ndarray:
         signs = self.ensemble.feature_signs[members]
-        if isinstance(table, TableViews):
+        if isinstance(table, TabViews):
             views = self.ensemble.feature_views[members]
             if not table.context and len(signs) == 1 and (signs[0] == 1).all():
                 return table.values[views[0]][None]

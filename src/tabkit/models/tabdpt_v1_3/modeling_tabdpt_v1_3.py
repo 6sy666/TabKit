@@ -39,9 +39,9 @@ class TabDPTv13Backbone(StackedTabDPTBackbone):
         return make_recipe(self.config, self.network, **options)
 
 
-class TabDPTv13ForTabularClassification(TabDPTv13Backbone):
+class TabDPTv13ForTabClassification(TabDPTv13Backbone):
     task = "classification"
 
 
-class TabDPTv13ForTabularRegression(TabDPTv13Backbone):
+class TabDPTv13ForTabRegression(TabDPTv13Backbone):
     task = "regression"

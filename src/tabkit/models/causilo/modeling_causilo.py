@@ -45,11 +45,11 @@ class CausiloBackbone(CausiloTaskHead):
         return ModelRunner(self.network).predict(x.float(), y_context.float())
 
 
-class CausiloForClassification(CausiloBackbone):
+class CausiloForTabClassification(CausiloBackbone):
     task = "classification"
     classification_output = "logits"
 
 
-class CausiloForRegression(CausiloBackbone):
+class CausiloForTabRegression(CausiloBackbone):
     task = "regression"
     regression_output = "quantiles"

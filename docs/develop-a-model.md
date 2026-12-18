@@ -140,7 +140,7 @@ torch.set_num_threads(1)
 torch.manual_seed(42)
 _, config = model_config("kumo")
 config = replace(config, num_icl_layers=config.num_icl_layers + 1)
-head = tk.AutoModelForTabularClassification.from_config(config)
+head = tk.AutoModelForTabClassification.from_config(config)
 trainer = tk.Trainer(
     head,
     tk.TrainingArguments(max_steps=100, batch_size=8, learning_rate=0.003),
@@ -181,7 +181,7 @@ print(model.predict_proba([[0.2, 0.3], [3.1, 3.5]]))
 
 The **prior** is the distribution of tables used for pretraining. For a simple example, the Gaussian recipe samples two clusters with a new direction in each table. The class of a point depends on that table's direction. The model must use its labeled support rows to learn which cluster corresponds to which class.
 
-Each generator yields one `tk.TableEpisode` per table. In the Gaussian recipe, each episode has 64 rows and eight columns. The [trainer](trainer.md) batches eight independent tables for each update.
+Each generator yields one `tk.TabEpisode` per table. In the Gaussian recipe, each episode has 64 rows and eight columns. The [trainer](trainer.md) batches eight independent tables for each update.
 
 | Episode field | Shape | Meaning |
 |---|---|---|
@@ -191,7 +191,7 @@ Each generator yields one `tk.TableEpisode` per table. In the Gaussian recipe, e
 | `y_query` | `[16]` | Query labels used only in the loss |
 | `classes` | Tuple | Class vocabulary in output order, empty for regression |
 
-Implement `forward(x, y)` on the numerical head with batched features `[B, 64, F]` and support labels `[B, 48]`. Return logits `[B, 16, C]` or standardized means `[B, 16]`. The default `head.batch_loss` selects the valid class outputs per table. For regression, standardize the support and query targets using the support mean and standard deviation. For raw tables, supply [TabularTask objects](trainer.md#train-on-independent-tasks) and let TabKit encode them.
+Implement `forward(x, y)` on the numerical head with batched features `[B, 64, F]` and support labels `[B, 48]`. Return logits `[B, 16, C]` or standardized means `[B, 16]`. The default `head.batch_loss` selects the valid class outputs per table. For regression, standardize the support and query targets using the support mean and standard deviation. For raw tables, supply [TabTask objects](trainer.md#train-on-independent-tasks) and let TabKit encode them.
 
 ## Swap the architecture
 
@@ -284,7 +284,7 @@ model.fit([[0., 0.], [0., 1.], [3., 3.], [3., 4.]], ["A", "A", "B", "B"])
 print(model.predict_proba([[0.2, 0.3], [3.1, 3.5]]))
 ```
 
-For direct PyTorch access, use `tk.AutoModelForTabularClassification.from_pretrained(path)`. Each directory contains the config and final parameters. Save separate runs with `--output` to avoid replacing an earlier checkpoint. Use `--save-steps` to write separate [training checkpoints](#resume-an-interrupted-run).
+For direct PyTorch access, use `tk.AutoModelForTabClassification.from_pretrained(path)`. Each directory contains the config and final parameters. Save separate runs with `--output` to avoid replacing an earlier checkpoint. Use `--save-steps` to write separate [training checkpoints](#resume-an-interrupted-run).
 
 ## Check an original model
 

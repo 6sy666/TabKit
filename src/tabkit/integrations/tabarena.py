@@ -20,7 +20,7 @@ from tabkit.diagnostics import record_batch_sizes as record_batch_sizes
 from tabkit.frozen_weights import checkpoint_reductions
 from tabkit.inference.loading import load_profile_head, network_reuse
 from tabkit.inference.runtime import (
-    FittedTable,
+    TabInferenceState,
     prepare_profile_inputs,
     profile_threads,
 )
@@ -202,7 +202,7 @@ class NativeTabArenaModel(AbstractTorchModel):
         self._validation_fold = kwargs.get("X_val") is not None
         self._context_shape = inputs.frame.shape
         loaded = self.load_head(params, device)
-        self.model = FittedTable.fit(
+        self.model = TabInferenceState.fit(
             loaded,
             inputs,
             params,

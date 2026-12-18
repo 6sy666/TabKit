@@ -1,7 +1,7 @@
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class TabSil15Model(NativeTableModel):
+class TabSil15Model(NativeTabEstimator):
     model_name = "TabSil-1.5"
     extra = "tabsil"
     supports_distribution = True

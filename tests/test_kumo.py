@@ -6,9 +6,9 @@ from tiny_models import small_kumo_architecture
 
 from tabkit import (
     KumoConfig,
-    TabularTask,
+    TabTask,
 )
-from tabkit import AutoModelForTabularClassification as AutoClassifier
+from tabkit import AutoModelForTabClassification as AutoClassifier
 
 
 def test_icl_head_count_defaults_and_overrides():
@@ -83,7 +83,7 @@ def test_predictions_and_contexts():
     x = pd.DataFrame({"n": range(12), "color": ["red", "blue", None] * 4})
     q = pd.DataFrame({"color": ["blue", "other"], "n": [1.0, np.nan]})
     y = np.array(["x", "y"] * 6)
-    direct = model.predict(TabularTask(x, y, q))
+    direct = model.predict(TabTask(x, y, q))
     a = model.prepare_context(x, y)
     b = model.prepare_context(x, np.where(y == "x", 31, 29))
     np.testing.assert_allclose(

@@ -9,9 +9,9 @@ import tabkit as tk
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_native_table_context_and_snapshot(task, tmp_path):
     factory = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if task == "classification"
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     )
     config = tk.AutoConfig.for_model(
         "LimiX-2-1016",
@@ -46,7 +46,7 @@ def test_native_table_context_and_snapshot(task, tmp_path):
         cached = answer.probabilities if task == "classification" else answer.mean
         expected = joint.probabilities if task == "classification" else joint.mean
         np.testing.assert_allclose(cached, expected, atol=1e-5)
-        tensor = ctx.predict_tensor(tk.TableTensor.from_pandas(query)).scores
+        tensor = ctx.predict_tensor(tk.TabTensor.from_pandas(query)).scores
         assert tensor.numpy().dtype == cached.dtype
         np.testing.assert_allclose(tensor, cached, atol=1e-5)
         single = ctx.predict(query.iloc[-1:, ::-1])
@@ -79,7 +79,7 @@ def test_native_table_context_and_snapshot(task, tmp_path):
 
 
 def test_many_class_common_support_with_positional_input():
-    model = tk.AutoModelForTabularClassification.from_config(
+    model = tk.AutoModelForTabClassification.from_config(
         tk.LimiX2Config(width=16, heads=2, layers=1, target_tokens=2, ffn_width=32)
     ).eval()
     x = np.random.default_rng(14).normal(size=(55, 3))

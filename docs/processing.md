@@ -49,7 +49,7 @@ Use `model.prepare_query(X)` to apply the fitted preprocessing once and reuse th
 
 | Stage | `PreparedQuery.values` | What runs on replay |
 |---|---|---|
-| `"table"` (default) | DataFrame or `TableTensor` after column alignment, feature steps and table-level category coding | Member transforms, forward pass and output decoding |
+| `"table"` (default) | DataFrame or `TabTensor` after column alignment, feature steps and table-level category coding | Member transforms, forward pass and output decoding |
 | `"members"` | One `[query rows, encoded features]` tensor per member | Forward pass and output decoding |
 
 Cached models with fixed member layouts, including Kumo, Seldon and TabICLv2, support both stages. Starting from the [fitted Kumo classifier](inference.md#predict-on-a-table), zero one feature for the first member and compare probabilities.
@@ -91,13 +91,13 @@ for name in ("Kumo-Small", "Seldon-Mini", "TabPFN-3.5-Fast"):
     print(model.recipe.processing["members"])
 ```
 
-Unspecified `Dispatch` branches pass through. New columns appear last. Standalone `Sequential` supports `fit_transform` and `transform` on DataFrames and `TableTensor`. For a combined table, set `support_rows` so only the support prefix contributes statistics. A new recipe refits any supplied processors.
+Unspecified `Dispatch` branches pass through. New columns appear last. Standalone `Sequential` supports `fit_transform` and `transform` on DataFrames and `TabTensor`. For a combined table, set `support_rows` so only the support prefix contributes statistics. A new recipe refits any supplied processors.
 
 ### Numerical views
 
 `input_encoding="family"` uses the model encoder. `"ordinal"` fits a training vocabulary, maps missing and unseen categories to −1 and fills numerical gaps with training means. `transforms` controls numerical views. Even `identity` may include common scaling and outlier handling. Inspect `tk.numerical_transforms()` for choices.
 
-For mixed `TableTensor` inputs, TabICL, TabICLv2 and Inpriora encode categories by label before passing numbers to their fitted transforms. Lattice's default encoder builds its one-hot, frequency and missingness features directly from tensors. TabICL, TabICLv2 and Lattice also support shared tensor views via `preprocessing={"backend": "torch"}`. Category metadata, some reductions and scikit-learn steps can still use the CPU. Inspect [table conversions](runtime.md#inspect-a-request) with `tk.record_inference()`.
+For mixed `TabTensor` inputs, TabICL, TabICLv2 and Inpriora encode categories by label before passing numbers to their fitted transforms. Lattice's default encoder builds its one-hot, frequency and missingness features directly from tensors. TabICL, TabICLv2 and Lattice also support shared tensor views via `preprocessing={"backend": "torch"}`. Category metadata, some reductions and scikit-learn steps can still use the CPU. Inspect [table conversions](runtime.md#inspect-a-request) with `tk.record_inference()`.
 
 Use `tk.NumericalViews` independently on encoded two-dimensional floating-point tensors. Fit once per support set or feature block. Queries compute only requested views, in order.
 
@@ -206,7 +206,7 @@ recipe = tk.ProcessingRecipe(feature_steps=tk.Sequential(
 ))
 ```
 
-`tk.register_feature_transform(name, factory)` registers a `tk.Processor`. Each fold creates a processor, fits it on support rows and calls `transform` on DataFrames. Keep step settings JSON-serializable. Register with `tensor_input=True` to also accept `TableTensor`. Preserve the input type, device, row order and index, and return the same columns at fit and query time. List steps with `tk.feature_transforms()`.
+`tk.register_feature_transform(name, factory)` registers a `tk.Processor`. Each fold creates a processor, fits it on support rows and calls `transform` on DataFrames. Keep step settings JSON-serializable. Register with `tensor_input=True` to also accept `TabTensor`. Preserve the input type, device, row order and index, and return the same columns at fit and query time. List steps with `tk.feature_transforms()`.
 
 ## Customize pooling and final outputs
 

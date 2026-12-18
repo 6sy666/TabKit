@@ -9,11 +9,11 @@ from tiny_models import small_kumo_architecture
 
 from tabkit import (
     KumoConfig,
-    KumoForTabularClassification,
-    KumoForTabularRegression,
+    KumoForTabClassification,
+    KumoForTabRegression,
     MemberBatchCache,
     MemberBatchContext,
-    TabularTask,
+    TabTask,
 )
 from tabkit.frozen_weights import frozen_checkpoint_head
 from tabkit.member_cache import iter_member_batches, iter_member_outputs, record_member_transfers
@@ -155,12 +155,12 @@ def test_member_replay_is_lazy_and_checks_group_count():
 )
 def test_grouped_predictions_and_cache_roundtrip(task, classes):
     config = KumoConfig(task=task, num_estimators=5, seed=13, **small_kumo_architecture())
-    head_cls = KumoForTabularClassification if classes else KumoForTabularRegression
+    head_cls = KumoForTabClassification if classes else KumoForTabRegression
     head = head_cls(config).eval()
     rng = np.random.default_rng(33)
     x = rng.normal(size=(18, 4))
     y = np.arange(len(x)) % classes if classes else rng.normal(size=len(x))
-    table = TabularTask(x, y, x[:3])
+    table = TabTask(x, y, x[:3])
     ref = head.predict(table)
     head.config = replace(config, estimator_batch_size=2)
     grouped = head.predict(table)
@@ -196,7 +196,7 @@ def test_frozen_head_reuses_storage_and_keeps_the_fold_private(tmp_path):
         def from_native_checkpoint(name, path, device, **options):
             calls.append(name)
             config = KumoConfig(**small_kumo_architecture(**options))
-            model = KumoForTabularClassification(config).to(device)
+            model = KumoForTabClassification(config).to(device)
             model.register_buffer("counter", torch.zeros(1, device=device))
             return model
 
@@ -490,7 +490,7 @@ def test_kumo_fp8_per_head_cache_survives_host_serialization():
     from tabkit.nn.kv_cache import FP8PerHeadTensor
 
     cfg = KumoConfig(size="medium", kv_cache_dtype="fp8_per_head", **small_kumo_architecture(num_icl_layers=2))
-    model = KumoForTabularClassification(cfg).eval()
+    model = KumoForTabClassification(cfg).eval()
     x = np.random.default_rng(317).normal(size=(16, 3))
     with model.prepare_context(x, np.arange(16) % 3, stream_from_cpu=True) as context:
         (state,) = context._state.cache.resident_batches()

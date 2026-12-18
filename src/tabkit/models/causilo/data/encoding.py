@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 from sklearn.preprocessing import OrdinalEncoder
 
-from ....table_tensor import TableTensor
+from ....tab_tensor import TabTensor
 from ..._causilo.validation import describe_column_mismatch
 
 
@@ -30,7 +30,7 @@ class FeatureEncoder:
     def fit(cls, table, *, effective_rows: int | None = None) -> tuple["FeatureEncoder", np.ndarray]:
         """Infer column kinds and return the schema plus nonconstant encoded features."""
         is_dataframe = isinstance(table, pd.DataFrame)
-        tensor = isinstance(table, TableTensor)
+        tensor = isinstance(table, TabTensor)
         array = table if is_dataframe or tensor else np.asarray(table)
         if len(array.shape) != 2 or min(array.shape) == 0:
             raise ValueError("Features must be a nonempty two-dimensional table")
@@ -80,7 +80,7 @@ class FeatureEncoder:
 
     def _categorical(self, table) -> np.ndarray:
         """Unify pandas/NumPy missing markers before ordinal encoding."""
-        if isinstance(table, TableTensor):
+        if isinstance(table, TabTensor):
             return table.host_array(table.columns[i] for i in self.categories)
         values = np.asarray(table, dtype=object)[:, self.categories].copy()
         values[pd.isna(values)] = np.nan
@@ -92,7 +92,7 @@ class FeatureEncoder:
         Unknown categories become NaN so the model's missing-value embedding
         handles them. Constant-column removal is applied by ``transform``.
         """
-        if isinstance(table, TableTensor):
+        if isinstance(table, TabTensor):
             numerical = table.host_array(table.columns[i] for i in self.continuous).astype(
                 np.float64, copy=False
             )

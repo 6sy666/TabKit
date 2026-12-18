@@ -3,11 +3,11 @@
 import torch
 
 from .._table_views import with_table_views
-from ...modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from .configuration_sap_rpt_oss import SAPRPTOSSConfig
 
 
-class SAPRPTOSSBackbone(TabFoundationModel):
+class SAPRPTOSSBackbone(TabModel):
     """Target-column embeddings for a tokenized support/query table."""
 
     config_class = SAPRPTOSSConfig
@@ -65,9 +65,9 @@ class _SAPRPTTaskHead(SupportSetPredictionMixin, SAPRPTOSSBackbone):
         return fitted
 
 
-class SAPRPTOSSForClassification(_SAPRPTTaskHead):
+class SAPRPTOSSForTabClassification(_SAPRPTTaskHead):
     task = "classification"
 
 
-class SAPRPTOSSForRegression(_SAPRPTTaskHead):
+class SAPRPTOSSForTabRegression(_SAPRPTTaskHead):
     task = "regression"

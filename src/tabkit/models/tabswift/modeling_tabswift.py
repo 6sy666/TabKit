@@ -6,7 +6,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ...context import PreparedContext, icl_cache_mode
-from ...modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from ...nn.attention import (
     DEFAULT_FP8_MIN_CONTEXT,
     configure_attention_layer,
@@ -308,7 +308,7 @@ class TabSwiftNetwork(nn.Module):
         return self.icl_predictor(self.encode_rows(x), y, **options)
 
 
-class TabSwiftBackbone(TabFoundationModel):
+class TabSwiftBackbone(TabModel):
     supports_input_grad = True
     icl_layer_path = "network.icl_predictor.tf_icl.blocks"
 
@@ -387,13 +387,13 @@ class _TabSwiftHead(SupportSetPredictionMixin, TabSwiftBackbone):
         return PreparedContext(state, kind=kind, rows=len(x_context), owner=self)
 
 
-class TabSwiftForClassification(_TabSwiftHead):
+class TabSwiftForTabClassification(_TabSwiftHead):
     row_embedding_site = ("network.icl_predictor.decoder", 0)
     classification_output = "logits"
     task = "classification"
 
 
-class TabSwiftForRegression(_TabSwiftHead):
+class TabSwiftForTabRegression(_TabSwiftHead):
     row_embedding_site = ("network.icl_predictor.reg_decoder", 0)
     regression_output = "mean"
     task = "regression"

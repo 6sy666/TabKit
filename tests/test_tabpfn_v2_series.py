@@ -47,7 +47,7 @@ def test_two_axis_block_replays_the_same_support(config_name, monkeypatch):
         for layer in network.blocks[0].modules():
             if isinstance(layer, torch.nn.Linear) and not layer.weight.any():
                 torch.nn.init.normal_(layer.weight, std=0.01)
-        head = tk.AutoModelForTabularClassification.from_config(config).eval()
+        head = tk.AutoModelForTabClassification.from_config(config).eval()
         head.network = network
         result = head.forward_tables(
             x.transpose(0, 1),
@@ -81,10 +81,10 @@ def test_two_axis_block_replays_the_same_support(config_name, monkeypatch):
 
 
 def test_v2_replay_stages_each_member_once_across_query_batches(monkeypatch):
-    head = tk.AutoModelForTabularClassification.from_config(
+    head = tk.AutoModelForTabClassification.from_config(
         tk.TabPFNV2Config(nlayers=1, num_estimators=3)
     ).eval()
-    table = tk.TableTensor.from_tensor(
+    table = tk.TabTensor.from_tensor(
         torch.randn(38, 4, generator=torch.Generator().manual_seed(7))
     )
     with head.prepare_context(
@@ -186,7 +186,7 @@ def test_wide_regression_budget_excludes_constant_column():
     for column in (3, 135, 620):
         frame[column] = np.resize(["a", "b", "c", None], len(frame))
     frame[99] = 13.0
-    head = tk.AutoModelForTabularRegression.from_name(
+    head = tk.AutoModelForTabRegression.from_name(
         "TabPFNv2", interface="native", nlayers=1, emsize=32, nhead=4, num_buckets=64
     )
     out = head.forward_tables(torch.randn(2, 12, 7), torch.randn(2, 8), return_dict=True)
@@ -231,7 +231,7 @@ def test_public_classifier_options(tabpfn_classifier_checkpoint):
     y = np.arange(32) % 2
 
     def estimator(**options):
-        return tk.AutoModelForTabularClassification.from_name(
+        return tk.AutoModelForTabClassification.from_name(
             name, weights=weights, device="cpu", n_estimators=1, **options
         )
 
@@ -248,7 +248,7 @@ def test_public_classifier_options(tabpfn_classifier_checkpoint):
 
 
 def test_common_views_honor_permutations_and_share_fitted_state(monkeypatch):
-    from tabkit import PreprocessingConfig, TableTensor
+    from tabkit import PreprocessingConfig, TabTensor
     from tabkit.models._tabpfn_shared.processing import TabPFNContext
 
     config = tk.TabPFNV2Config(
@@ -257,10 +257,10 @@ def test_common_views_honor_permutations_and_share_fitted_state(monkeypatch):
         {"inference_config": {"FEATURE_SHIFT_METHOD": None, "CLASS_SHIFT_METHOD": "rotate"}}
     )
     x = pd.DataFrame({"a": [1.0, 2.0, 4.0], "b": ["x", "z", "y"]})
-    monkeypatch.setattr(TableTensor, "to_pandas", lambda *_: pytest.fail("unexpected fallback"))
+    monkeypatch.setattr(TabTensor, "to_pandas", lambda *_: pytest.fail("unexpected fallback"))
     state = TabPFNContext(
-        tk.AutoModelForTabularClassification.from_config(config),
-        TableTensor.from_pandas(x), [0, 1, 2], None, cached=False,
+        tk.AutoModelForTabClassification.from_config(config),
+        TabTensor.from_pandas(x), [0, 1, 2], None, cached=False,
     )
     assert tuple(state.views) == ("identity",)
     for i, member in enumerate(state.members):

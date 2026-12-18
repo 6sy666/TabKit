@@ -3,12 +3,12 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ...configuration import ProcessingPFNConfig
+from ...configuration import TabProcessingConfig
 from ...nn.attention import FP8ICLConfigMixin
 
 
 @dataclass(frozen=True, kw_only=True)
-class FTFMConfig(FP8ICLConfigMixin, ProcessingPFNConfig):
+class FTFMConfig(FP8ICLConfigMixin, TabProcessingConfig):
     model_type: ClassVar[str] = "ftfm"
     num_estimators: int = 8
     seed: int = 42

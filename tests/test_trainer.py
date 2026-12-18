@@ -18,7 +18,7 @@ def head():
 def tables():
     x = np.random.default_rng(7).normal(size=(12, 3))
     y = ["a", "b"] * 6
-    return [tk.TabularTask(x[:8], y[:8], x[8:n], y_query=y[8:n]) for n in (9, 11, 12)]
+    return [tk.TabTask(x[:8], y[:8], x[8:n], y_query=y[8:n]) for n in (9, 11, 12)]
 
 
 def test_trainer_batches_finite_tasks_and_weights_loss_by_query_count(head):
@@ -31,7 +31,7 @@ def test_trainer_batches_finite_tasks_and_weights_loss_by_query_count(head):
     )
     head.eval()
     with torch.no_grad():
-        expected = head.batch_loss(tk.TabularBatch.from_tasks(tasks)).item()
+        expected = head.batch_loss(tk.TabBatch.from_tasks(tasks)).item()
     assert trainer.evaluate() == pytest.approx(expected)
     result = trainer.train()
     assert result.steps == 4 and len(result.train_loss) == 2
@@ -66,7 +66,7 @@ def test_trainer_respects_stream_budget_and_restores_initial_weights(head):
 
 
 def test_trainer_custom_optimizer_and_batched_input(head):
-    batch = tk.TabularBatch.from_tasks(tables())
+    batch = tk.TabBatch.from_tasks(tables())
     optimizer = torch.optim.SGD(head.parameters(), lr=0.01)
     trainer = tk.Trainer(
         head,
@@ -88,7 +88,7 @@ def test_trainer_rejects_bad_sources_and_settings(head):
     with pytest.raises(ValueError, match="Empty"):
         tk.Trainer(head, train_dataset=[]).train()
     with pytest.raises(ValueError, match="y_query"):
-        tk.Trainer(head, train_dataset=[tk.TabularTask([[1], [2]], [0, 1], [[3]])]).train()
+        tk.Trainer(head, train_dataset=[tk.TabTask([[1], [2]], [0, 1], [[3]])]).train()
     with pytest.raises(ValueError, match="batch_size"):
         tk.TrainingArguments(batch_size=0)
     with pytest.raises(ValueError, match="num_classes"):

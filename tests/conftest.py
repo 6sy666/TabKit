@@ -1,7 +1,7 @@
 import pytest
 
 from tabkit import catalog
-from tabkit.estimator import TableModel
+from tabkit.estimator import TabEstimator
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def test_estimator_name(isolated_catalog):
     """Exercise the shared estimator API without downloading pretrained weights."""
     from sklearn.dummy import DummyClassifier, DummyRegressor
 
-    class TestEstimator(TableModel):
+    class TestEstimator(TabEstimator):
         def _make_backend(self, schema):
             cls = DummyClassifier if self.task == "classification" else DummyRegressor
             return cls(**self.options)

@@ -12,7 +12,7 @@ from ...context import CacheBlock, ManagedCache
 from ...distributions import PredictiveDistribution
 from ...modeling_outputs import fitted_tensor_output
 from ...preprocessing.ensemble import member_feature_counts
-from ...table_tensor import TableTensor, is_cuda_table
+from ...tab_tensor import TabTensor, is_cuda_table
 from ...member_cache import MemberBatchCache, context_groups, iter_group_queries
 from ...nn.attention import group_setting
 from ...postprocessing import (
@@ -27,7 +27,7 @@ from ...task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
     RegressionPrediction,
-    TableSchema,
+    TabSchema,
     context_labels,
     regression_targets,
     quantile_levels,
@@ -72,7 +72,7 @@ class InprioraContext(ManagedCache):
         if cache not in (True, False, "kv", "repr"):
             raise ValueError("cache must be True, False, 'kv', or 'repr'")
         self.owner, self.amp = owner, amp
-        self.schema, frame = TableSchema.fit_array(x, categorical, preserve_mixed=True)
+        self.schema, frame = TabSchema.fit_array(x, categorical, preserve_mixed=True)
         cfg = owner.config
         self.quantized_kv = group_setting(cfg.kv_cache_dtype, "icl") != "native"
         if self.quantized_kv and cache == "repr":
@@ -150,7 +150,7 @@ class InprioraContext(ManagedCache):
 
     def _input(self, frame):
         # The TabArena wrapper treats infinite numerical cells as missing.
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             return frame.finite_or_missing()
         if isinstance(frame, np.ndarray):
             infinite = np.isinf(frame)

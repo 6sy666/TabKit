@@ -347,8 +347,8 @@ def test_calibration_tracks_the_fitted_estimator(name, method, tiny_weights):
 
 
 def test_calibration_rejects_estimators_for_the_other_task():
-    regress = ConformalRegressor(tk.TableModel(task="classification"))
-    classify = ConformalClassifier(tk.TableModel(task="regression"))
+    regress = ConformalRegressor(tk.TabEstimator(task="classification"))
+    classify = ConformalClassifier(tk.TabEstimator(task="regression"))
     with pytest.raises(ValueError, match="regression estimator"):
         regress.calibrate([[1.0]], [2.0])
     with pytest.raises(ValueError, match="classification estimator"):

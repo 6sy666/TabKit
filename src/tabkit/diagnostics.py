@@ -10,7 +10,7 @@ from .member_cache import MemberTransfers, member_transfer_snapshot, record_memb
 from .nn.attention import AttentionCalls, record_attention_backends
 from .nn.kv_cache import record_kv_cache_formats
 from .nn._backends import record_operator_backends
-from .table_tensor import record_table_conversions
+from .tab_tensor import record_table_conversions
 
 _batch_records = ContextVar("inference_batch_records", default=None)
 

@@ -5,7 +5,7 @@ import torch
 
 from ...modeling_outputs import FeatureSite
 from ...context import PreparedContext
-from ...modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from .configuration_orionmsp import OrionMSPConfig
 from .inference import checkpoint_path
 from .layers.embedding import ColEmbedding
@@ -14,7 +14,7 @@ from .layers.interaction import RowInteraction
 from .layers.learning import ICLearning
 
 
-class OrionMSPBackbone(TabFoundationModel):
+class OrionMSPBackbone(TabModel):
     supports_input_grad = True
     feature_embedding_site = FeatureSite("col_embedder", prefix_tokens=True)
     row_embedding_site = ("icl_predictor.decoder", 0)
@@ -143,7 +143,7 @@ class OrionMSPBackbone(TabFoundationModel):
             )
 
 
-class OrionMSPForTabularClassification(SupportSetPredictionMixin, OrionMSPBackbone):
+class OrionMSPForTabClassification(SupportSetPredictionMixin, OrionMSPBackbone):
     tensor_query_requires = {}
     task = "classification"
     classification_output = "logits"

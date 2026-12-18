@@ -163,7 +163,7 @@ def test_group_controls_fit_storage_and_replay(config, group, site_suffix, monke
     cfg = replace(
         config, attention_backend={group: "observe_fp8"}, kv_cache_dtype=selection
     )
-    head = tk.AutoModelForTabularClassification.from_config(cfg).eval()
+    head = tk.AutoModelForTabClassification.from_config(cfg).eval()
     x = np.random.default_rng(71).normal(size=(19, 3))
     expected = {f"{cfg.model_type}.{site_suffix}"}
     with head.prepare_context(x, np.arange(len(x)) % 3, stream_from_cpu=True) as ctx:
@@ -175,7 +175,7 @@ def test_group_controls_fit_storage_and_replay(config, group, site_suffix, monke
             np.testing.assert_array_equal(restored.predict(x[:5]).probabilities, result)
         # The ordinary dense backend must see the same rounded KV on fit and replay.
         dense_cfg = replace(cfg, attention_backend={group: "sdpa"})
-        dense = tk.AutoModelForTabularClassification.from_config(dense_cfg).eval()
+        dense = tk.AutoModelForTabClassification.from_config(dense_cfg).eval()
         dense.load_state_dict(head.state_dict())
         with dense.prepare_context(x, np.arange(len(x)) % 3) as dense_ctx:
             np.testing.assert_array_equal(
@@ -209,7 +209,7 @@ def test_icl_query_calibration_survives_reload_and_different_query_batches(
     tk.register_attention_backend(
         "inspect_scale", inspect, fp8_query_scale=lambda *args, **kw: True
     )
-    head = tk.AutoModelForTabularClassification.from_config(
+    head = tk.AutoModelForTabClassification.from_config(
         replace(config, attention_backend={"icl": "inspect_scale"}, kv_cache_dtype=fmt)
     ).eval()
     x = np.random.default_rng(83).normal(size=(19, 3))
@@ -401,7 +401,7 @@ def test_member_quantized_cache_can_be_staged_and_reloaded(config, fmt):
     sizes = {}
     if len(config.attention_groups) == 1 and hasattr(config, "estimator_batch_size"):
         sizes.update(num_estimators=3, estimator_batch_size=2)
-    head = tk.AutoModelForTabularClassification.from_config(
+    head = tk.AutoModelForTabClassification.from_config(
         replace(config, kv_cache_dtype=fmt, **sizes)
     ).eval()
     x = np.random.default_rng(11).normal(size=(23, 4))
@@ -508,7 +508,7 @@ def test_registered_pair_codec_real_context_and_reload(config, mixed_codec):
     assert "test_support" in tk.attention_backends(include_fp8=False)
     assert "test_support" not in tk.attention_backends(include_support_scale=False)
     assert "test_dynamic" not in tk.attention_backends(include_fp8=False)
-    head = tk.AutoModelForTabularClassification.from_config(
+    head = tk.AutoModelForTabClassification.from_config(
         replace(config, kv_cache_dtype=fmt, attention_backend="test_dynamic")
     ).eval()
     x = np.random.default_rng(41).normal(size=(21, 3))
@@ -526,7 +526,7 @@ def test_registered_pair_codec_real_context_and_reload(config, mixed_codec):
         in trace.metrics()["attention_fallback_reasons"]
     )
 
-    dense = tk.AutoModelForTabularClassification.from_config(
+    dense = tk.AutoModelForTabClassification.from_config(
         replace(config, kv_cache_dtype=fmt)
     ).eval()
     dense.load_state_dict(head.state_dict())

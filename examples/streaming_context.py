@@ -27,7 +27,7 @@ def main():
     for start in range(window, len(x), batch):
         query = x[start:start + batch]
         # Only earlier batches have labels. Each distinct neighborhood gets a temporary fit.
-        history = tk.TabularTask(x[:start], y[:start], query)
+        history = tk.TabTask(x[:start], y[:start], query)
         predictions = (
             fixed.predict(query),
             recent.fit(x[:start], y[:start]).predict(query),

@@ -5,14 +5,14 @@ from torch import nn
 
 from ...configuration import resolve_view_recipe
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import CachedSupportMixin, TabFoundationModel
+from ...modeling_utils import CachedSupportMixin, TabModel
 from ...nn._backends import configure_operators
 from .configuration_limix_2 import LimiX2Config
 from .inference import prediction_weights
 from .layers import FeatureEmbedding, LimiX2Layer, norm
 
 
-class LimiX2Backbone(TabFoundationModel):
+class LimiX2Backbone(TabModel):
     """Encode a joint table and return its flattened query target tokens."""
 
     config_class = LimiX2Config
@@ -175,12 +175,12 @@ class _LimiX2Head(CachedSupportMixin, LimiX2Backbone):
         return prepare_support(self, x, y, categorical_columns)
 
 
-class LimiX2ForClassification(_LimiX2Head):
+class LimiX2ForTabClassification(_LimiX2Head):
     task = "classification"
     classification_output = "logits"
 
 
-class LimiX2ForRegression(_LimiX2Head):
+class LimiX2ForTabRegression(_LimiX2Head):
     task = "regression"
     regression_output = "bucket_logits"
 

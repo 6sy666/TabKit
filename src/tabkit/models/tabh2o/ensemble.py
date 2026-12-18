@@ -21,7 +21,7 @@ from ...callbacks import observe_members
 from ...postprocessing import mean_array_members, numpy_classification_probabilities
 from ...preprocessing.ensemble import member_arrays
 from ...processing_config import PostprocessingConfig
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 from .checkpoint import load_checkpoint, locate_checkpoint
 from .validation import positive_int, select_quantile, uint32
 from .layers.config import TabH2OConfig
@@ -71,8 +71,8 @@ class Regression:
         return select_quantile(self.quantiles, self.quantile_levels, level)
 
 
-def _frame(X, name: str) -> pd.DataFrame | TableTensor:
-    if not isinstance(X, (pd.DataFrame, TableTensor)):
+def _frame(X, name: str) -> pd.DataFrame | TabTensor:
+    if not isinstance(X, (pd.DataFrame, TabTensor)):
         if isinstance(X, torch.Tensor):
             X = X.detach().cpu().numpy()
         X = np.asarray(X)

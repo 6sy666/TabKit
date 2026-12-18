@@ -1,9 +1,9 @@
 """Table options common to both Causilo releases."""
 
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class CausiloEstimator(NativeTableModel):
+class CausiloEstimator(NativeTabEstimator):
     extra = "causilo"
     supports_distribution = True
     option_aliases = {"use_kv_cache": "cache_context"}

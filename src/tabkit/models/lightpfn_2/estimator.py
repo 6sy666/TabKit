@@ -1,7 +1,7 @@
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class LightPFN2Model(NativeTableModel):
+class LightPFN2Model(NativeTabEstimator):
     model_name = "LightPFN-2"
     extra = "lightpfn"
     supports_distribution = True

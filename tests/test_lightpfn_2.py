@@ -39,13 +39,13 @@ def test_missing_cell_has_zero_gradient():
 @pytest.mark.parametrize("task", ["classification", "regression"])
 def test_member_cache_roundtrip(task, tmp_path):
     import torch
-    from tabkit import AutoModelForTabularClassification, AutoModelForTabularRegression
+    from tabkit import AutoModelForTabClassification, AutoModelForTabRegression
     from tabkit.member_cache import record_member_transfers
 
     snapshot = os.getenv("LIGHTPFN2_WEIGHTS")
-    if not snapshot or os.getenv("TEST_PFN_DEVICE") != "cuda" or not torch.cuda.is_available():
-        pytest.skip("Requires LIGHTPFN2_WEIGHTS and TEST_PFN_DEVICE=cuda")
-    cls = AutoModelForTabularClassification if task == "classification" else AutoModelForTabularRegression
+    if not snapshot or os.getenv("TEST_TAB_DEVICE") != "cuda" or not torch.cuda.is_available():
+        pytest.skip("Requires LIGHTPFN2_WEIGHTS and TEST_TAB_DEVICE=cuda")
+    cls = AutoModelForTabClassification if task == "classification" else AutoModelForTabRegression
     role = "classifier" if task == "classification" else "regressor"
     head = cls.from_native_checkpoint("LightPFN-2", Path(snapshot) / role, num_estimators=3)
     head.save_pretrained(tmp_path)
@@ -121,7 +121,7 @@ def test_checkpoint_roundtrip_reuses_only_pristine_execution_weights(tmp_path, f
     import pickle
 
     import torch
-    from tabkit import AutoModelForTabularClassification
+    from tabkit import AutoModelForTabClassification
     from tabkit.frozen_weights import checkpoint_reductions, frozen_checkpoint_head
     from tabkit.member_cache import dump_with_member_buffers
     from tabkit.models._lightpfn_shared import precision as precision
@@ -136,7 +136,7 @@ def test_checkpoint_roundtrip_reuses_only_pristine_execution_weights(tmp_path, f
 
     def new_head():
         return frozen_checkpoint_head(
-            AutoModelForTabularClassification, family, path, device="cpu", seed=0,
+            AutoModelForTabClassification, family, path, device="cpu", seed=0,
             num_estimators=1, checkpoint_sidecars=("config.json",), reference=True,
         )
 
@@ -172,7 +172,7 @@ def test_refits_share_only_the_source_network_and_isolate_device_moves(arena_mod
     import torch
 
     snapshot = os.getenv(weights_env)
-    if not snapshot or os.getenv("TEST_PFN_DEVICE") != "cuda" or not torch.cuda.is_available():
+    if not snapshot or os.getenv("TEST_TAB_DEVICE") != "cuda" or not torch.cuda.is_available():
         pytest.skip("Requires the release weights and CUDA to exercise a live device move")
 
     config = arena_model(family, weights_dir=Path(snapshot))

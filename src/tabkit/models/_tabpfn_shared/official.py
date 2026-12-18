@@ -9,7 +9,7 @@ from ...frozen_weights import frozen_alias_reductions
 from ...task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
-    TableSchema,
+    TabSchema,
     quantile_levels,
 )
 
@@ -48,7 +48,7 @@ class OfficialContext(ManagedCache):
         cache_mode=None,
         stream_from_cpu=False,
     ):
-        schema, frame = TableSchema.fit_array(
+        schema, frame = TabSchema.fit_array(
             x, categorical_columns, positional=True, preserve_mixed=True
         )
         indices = [schema.columns.index(c) for c in schema.categorical]

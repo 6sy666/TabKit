@@ -2,19 +2,19 @@
 
 from ...modeling_outputs import FeatureSite
 from ...context import PreparedContext
-from .._released_table import ReleasedTableBackbone
+from .._released_table import ReleasedTabBackbone
 from .._table_views import with_table_views
 from .precision import inference_net_reductions
 from .weights import read_lightpfn_checkpoint
 
 
-class LightPFNFamilyBackbone(ReleasedTableBackbone):
+class LightPFNFamilyBackbone(ReleasedTabBackbone):
     tensor_query_requires = {}
     supports_training = True
     feature_embedding_site = FeatureSite("network.refine")
 
     uses_categorical_mask = True
-    supports_table_tensor = True
+    supports_tab_tensor = True
     icl_layer_path = "network.icl.blocks"
     explicit_query_layers = True
     supports_member_cache = True

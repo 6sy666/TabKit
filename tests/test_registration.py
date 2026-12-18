@@ -11,10 +11,10 @@ import tabkit as tk
 
 
 def test_tensor_only_family_roundtrip(tmp_path, isolated_catalog):
-    class Config(tk.PFNConfig):
+    class Config(tk.TabConfig):
         model_type = "unit_linear"
 
-    class Backbone(tk.TabFoundationModel):
+    class Backbone(tk.TabModel):
         def __init__(self, config):
             super().__init__(config)
             self.layer = torch.nn.Linear(2, 3)
@@ -27,14 +27,14 @@ def test_tensor_only_family_roundtrip(tmp_path, isolated_catalog):
     loaded = tk.AutoModel.from_pretrained(tmp_path)
     torch.testing.assert_close(loaded.layer.weight, model.layer.weight, atol=0, rtol=0)
     with pytest.raises(ValueError, match="regression"):
-        tk.AutoModelForTabularRegression.from_pretrained(tmp_path)
+        tk.AutoModelForTabRegression.from_pretrained(tmp_path)
 
 
-class ExampleConfig(tk.PFNConfig):
+class ExampleConfig(tk.TabConfig):
     model_type = "example-native"
 
 
-class ExampleHead(tk.TabFoundationModel):
+class ExampleHead(tk.TabModel):
     config_class = ExampleConfig
     task = "classification"
 
@@ -66,7 +66,7 @@ def raw_preset(isolated_catalog, tmp_path):
 
 
 def test_registration_rolls_back_on_error(raw_preset):
-    class ExampleEstimator(tk.NativeTableModel):
+    class ExampleEstimator(tk.NativeTabEstimator):
         model_name = "Example-Small"
         tasks = ("classification",)
 

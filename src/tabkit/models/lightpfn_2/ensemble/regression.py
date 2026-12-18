@@ -30,7 +30,7 @@ from ....callbacks import grouped_members, member_block, observing_members
 from ....nn.kv_cache import QuantizedProjection
 from ....postprocessing import mean_members
 from ..layers._triton_ops import _is_oom
-from ....table_tensor import TableTensor
+from ....tab_tensor import TabTensor
 from ..._lightpfn_shared.preprocessing import column_index
 from ..._lightpfn_shared.layers import fuse_enabled
 from ..layers.blocks import cuda_spare_bytes
@@ -1460,7 +1460,7 @@ def _check_input(X):
     """scikit-learn's input errors (sparse, complex, 1-D, empty) for an array or DataFrame; returns its shape."""
     if not _is_frame(X):
         return check_array(X, dtype=None, ensure_all_finite=False, estimator="LightPFNRegressor").shape
-    if isinstance(X, TableTensor):
+    if isinstance(X, TabTensor):
         return X.shape
     if any(getattr(dtype, "kind", None) == "c" for dtype in X.dtypes):
         raise ValueError("Complex data not supported")

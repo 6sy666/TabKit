@@ -16,7 +16,7 @@ from sklearn.preprocessing import OrdinalEncoder
 from .....preprocessing.column_ops import gather_columns
 from .....preprocessing.columns import categorical_columns, category_counts, ordinal_values
 from .....preprocessing.ensemble import support_query_rows
-from .....table_tensor import TableTensor
+from .....tab_tensor import TabTensor
 from .column_pairs import reduce_pair_reuse
 from .numerical import LatticeNumericView
 from .support_mean import support_mean
@@ -75,7 +75,7 @@ class LatticeEncoder:
         return array
 
     def fit(self, X, y=None):
-        tensor = isinstance(X, TableTensor)
+        tensor = isinstance(X, TabTensor)
         array = X if tensor else self._array(X)
         width = array.shape[1]
         self.n_features_in_ = width
@@ -238,7 +238,7 @@ class LatticeEncoder:
         return parts[0] if len(parts) == 1 else torch.cat(parts, dim=1)
 
     def transform(self, X):
-        tensor = isinstance(X, TableTensor)
+        tensor = isinstance(X, TabTensor)
         frame = hasattr(X, "iloc") and hasattr(X, "to_numpy")
         if not tensor and not frame:
             X = self._array(X)

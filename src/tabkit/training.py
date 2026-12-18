@@ -6,10 +6,10 @@ from math import ceil
 import numpy as np
 import torch
 
-from .batch import TabularBatch
+from .batch import TabBatch
 from .task import (
-    TableSchema,
-    TabularTask,
+    TabSchema,
+    TabTask,
     classification_labels,
     context_labels,
     regression_targets,
@@ -114,23 +114,23 @@ def training_batches(
         preprocessing = PreprocessingConfig(**preprocessing)
     elif not isinstance(preprocessing, PreprocessingConfig):
         raise TypeError("preprocessing must be a PreprocessingConfig or dict")
-    schema, frame = TableSchema.fit(X, categorical_columns, preserve_tensor=True)
+    schema, frame = TabSchema.fit(X, categorical_columns, preserve_tensor=True)
     labels = (context_labels if task == "classification" else regression_targets)(y, len(frame))
     rows = getattr(frame, "iloc", frame)
     rng = np.random.default_rng(seed)
     for support, query in _splits(labels, task, max_rows, query_fraction, rng):
-        table = TabularTask(
+        table = TabTask(
             rows[support], labels[support], rows[query], schema.categorical, labels[query]
         )
-        (episode,) = TabularBatch.from_tasks([table], task=task).episodes
-        yield TabularBatch(task, tuple(_views(episode, num_estimators, preprocessing, rng)))
+        (episode,) = TabBatch.from_tasks([table], task=task).episodes
+        yield TabBatch(task, tuple(_views(episode, num_estimators, preprocessing, rng)))
 
 
 @torch.no_grad()
 def _evaluate(head, X, y, categorical, validation):
     """Score against a fresh training context using the ordinary table recipe."""
     query, labels = validation
-    prediction = head.eval().predict(TabularTask(X, y, query, categorical))
+    prediction = head.eval().predict(TabTask(X, y, query, categorical))
     if head.task == "classification":
         predicted = prediction.labels
         expected = classification_labels(labels, len(predicted))

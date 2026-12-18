@@ -67,9 +67,9 @@ class Causilo15Backbone(CausiloTaskHead):
             )
 
 
-class Causilo15ForClassification(Causilo15Backbone):
+class Causilo15ForTabClassification(Causilo15Backbone):
     task = "classification"
 
 
-class Causilo15ForRegression(Causilo15Backbone):
+class Causilo15ForTabRegression(Causilo15Backbone):
     task = "regression"

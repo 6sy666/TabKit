@@ -50,10 +50,10 @@ def checkpoint(tmp_path):
     [(2, 1, 1, False, "weights"), (3, 5, 7, False, "model_path"), (12, 7, 9, True, "weights")],
 )
 def test_native_classifier(checkpoint, classes, width, members, named, source):
-    from tabkit import AutoModelForTabularClassification
+    from tabkit import AutoModelForTabClassification
 
     x, y, q = table(classes, width, named)
-    model = AutoModelForTabularClassification.from_name(
+    model = AutoModelForTabClassification.from_name(
         "OrionMSP",
         **{source: checkpoint},
         device="cpu",

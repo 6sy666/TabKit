@@ -12,7 +12,7 @@ from ...preprocessing.sklearn import (
     UniqueFeatureFilter,
 )
 from ...preprocessing.transforms import resolve_array_transforms
-from ...task import TableSchema, context_labels
+from ...task import TabSchema, context_labels
 from .configuration_orionmsp import DEFAULT_TRANSFORMS
 from .layers.inference_config import InferenceConfig
 
@@ -37,7 +37,7 @@ class OrionMSPSupport(ShiftedMemberContext):
     ):
         self.head = head
         self.cache = None
-        self.schema, frame = TableSchema.fit_array(x, categorical_columns, preserve_mixed=True)
+        self.schema, frame = TabSchema.fit_array(x, categorical_columns, preserve_mixed=True)
         if self.schema.named or self.schema.categorical:
             self.encoder, features = OrdinalFrameEncoder.fit_transform(frame, self.schema)
         else:

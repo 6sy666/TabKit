@@ -52,9 +52,9 @@ def test_native_round_trip(local_weights, classes, tmp_path, block_model_sdks):
     block_model_sdks("tabarena", "autogluon", "TALENT")
     x, y, q = table(classes)
     factory = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if classes
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     )
     model = factory.from_name(
         "TabSwift", model_path=local_weights, device="cpu", n_estimators=4
@@ -85,10 +85,10 @@ def test_mixed_tensor_path_preserves_support_vocabulary(local_weights, monkeypat
         "TabSwift", weights=local_weights, device="cpu", num_estimators=2
     )
     expected = model.fit(x, y).predict_proba(q)
-    support, query = map(tk.TableTensor.from_pandas, (x, q))
+    support, query = map(tk.TabTensor.from_pandas, (x, q))
     pd.testing.assert_series_equal(support.series("c").rename("c"), x["c"])
     monkeypatch.setattr(
-        tk.TableTensor, "to_pandas", lambda _: pytest.fail("unexpected frame")
+        tk.TabTensor, "to_pandas", lambda _: pytest.fail("unexpected frame")
     )
     np.testing.assert_array_equal(model.predict_proba(query), expected)
     model.fit(support, y)
@@ -97,7 +97,7 @@ def test_mixed_tensor_path_preserves_support_vocabulary(local_weights, monkeypat
 
 
 def test_regression_split_and_retry(local_weights, monkeypatch):
-    head = tk.AutoModelForTabularRegression.from_native_checkpoint(
+    head = tk.AutoModelForTabRegression.from_native_checkpoint(
         "TabSwift", local_weights
     )
     rows = torch.randn(3, 7, 5)
@@ -122,7 +122,7 @@ def test_regression_split_and_retry(local_weights, monkeypatch):
 
 def test_fitted_pca_context_can_move_after_restore(local_weights):
     x, y, q = table(3)
-    head = tk.AutoModelForTabularClassification.from_native_checkpoint(
+    head = tk.AutoModelForTabClassification.from_native_checkpoint(
         "TabSwift", local_weights
     )
     with head.prepare_context(x, y, pca_dim=2) as context:
@@ -133,7 +133,7 @@ def test_fitted_pca_context_can_move_after_restore(local_weights):
             restored.move_with_owner("cpu")
             np.testing.assert_array_equal(restored.predict(q).probabilities, expected)
             values = torch.tensor(q.a.to_numpy(), requires_grad=True)
-            frame = tk.TableTensor.from_pandas(q).with_numeric_columns({"a": values})
+            frame = tk.TabTensor.from_pandas(q).with_numeric_columns({"a": values})
             scores = restored.predict_tensor(frame).scores
             np.testing.assert_allclose(scores.detach(), expected, atol=2e-5)
             grad, = torch.autograd.grad(scores[:, 0].sum(), values)
@@ -147,11 +147,11 @@ def test_fitted_pca_context_can_move_after_restore(local_weights):
 def test_released_checkpoint(classes, block_model_sdks):
     block_model_sdks("tabarena", "autogluon", "TALENT")
     x, y, q = table(classes)
-    device = os.getenv("TEST_PFN_DEVICE", "cpu")
+    device = os.getenv("TEST_TAB_DEVICE", "cpu")
     factory = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if classes
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     )
     model = factory.from_name(
         "TabSwift",

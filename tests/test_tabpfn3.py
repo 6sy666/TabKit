@@ -14,14 +14,14 @@ def test_task_checkpoint_and_common_context(task, tmp_path, block_model_sdks):
     block_model_sdks("tabpfn")
     clf = task == "classification"
     factory = (
-        tk.AutoModelForTabularClassification
+        tk.AutoModelForTabClassification
         if clf
-        else tk.AutoModelForTabularRegression
+        else tk.AutoModelForTabRegression
     )
     other = (
-        tk.AutoModelForTabularRegression
+        tk.AutoModelForTabRegression
         if clf
-        else tk.AutoModelForTabularClassification
+        else tk.AutoModelForTabClassification
     )
     architecture = small_tabpfn3_architecture(
         max_num_classes=4 if clf else 0, nlayers=2, icl_num_kv_heads_test=1,
@@ -56,7 +56,7 @@ def test_task_checkpoint_and_common_context(task, tmp_path, block_model_sdks):
     assert output.row_embeddings.shape[:2] == output.scores.shape[:2] == (1, 8)
     assert output.logits is output.scores
     predict = "probabilities" if clf else "mean"
-    uncached = getattr(restored.predict(tk.TabularTask(x[:16], y, x[16:])), predict)
+    uncached = getattr(restored.predict(tk.TabTask(x[:16], y, x[16:])), predict)
     with restored.prepare_context(x[:16], y, stream_from_cpu=True) as ctx:
         assert ctx.cache_bytes > 0
         for start in (16, 20):

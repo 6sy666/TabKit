@@ -7,10 +7,10 @@ import torch
 from tiny_models import small_seldon_architecture
 
 from tabkit import (
-    AutoModelForTabularClassification,
-    AutoModelForTabularRegression,
+    AutoModelForTabClassification,
+    AutoModelForTabRegression,
     SeldonConfig,
-    TabularTask,
+    TabTask,
     inference_preset,
 )
 
@@ -67,9 +67,9 @@ def test_seldon_cache_and_snapshot(tmp_path, num_classes, monkeypatch, block_mod
 
     x, y, query = example(num_classes)
     factory = (
-        AutoModelForTabularClassification
+        AutoModelForTabClassification
         if num_classes
-        else AutoModelForTabularRegression
+        else AutoModelForTabRegression
     )
     task = "classification" if num_classes else "regression"
     config = SeldonConfig(
@@ -99,7 +99,7 @@ def test_seldon_cache_and_snapshot(tmp_path, num_classes, monkeypatch, block_mod
     with head.prepare_context(x, y) as ctx:
         expected = ctx.predict(query)
         assert ctx.cache_bytes > 0
-    joint = head.predict(TabularTask(x, y, query))
+    joint = head.predict(TabTask(x, y, query))
     if num_classes:
         np.testing.assert_allclose(
             expected.probabilities, joint.probabilities, atol=1e-6

@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import torch
 
-from ..data.dataset import TableViews
+from ..data.dataset import TabViews
 from .direct import concatenate_parts, predict_chunks
 from .memory import available_bytes
 from ....callbacks import inner_member
@@ -90,7 +90,7 @@ def predict_sampled_context(engine, state, table, *, output_type, levels, layout
                 )
             if train is None:
                 train = dataset.training_table()
-            joint = TableViews((query,), (train,))
+            joint = TabViews((query,), (train,))
             return runner.predict_table(
                 dataset, joint, output_type=model_output, levels=member_levels, replay_contexts=replay[index],
             )

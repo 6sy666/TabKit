@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 from sklearn.preprocessing import OrdinalEncoder, PowerTransformer, QuantileTransformer
 
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 
 OUTLIER_SIGMA = 12.0
 MAX_ONE_HOT_CATEGORIES = 20
@@ -22,7 +22,7 @@ POWER_BOUND = 100.0
 
 def _category_strings(table, indices):
     """Preserve the release's string conversion and missing markers per column."""
-    if isinstance(table, TableTensor):
+    if isinstance(table, TabTensor):
         columns = (table.series(table.columns[i]) for i in indices)
         return np.column_stack([col.astype(str).where(col.notna()) for col in columns])
     cats = table.iloc[:, indices]
@@ -35,7 +35,7 @@ def to_numeric(
     if isinstance(X, np.ndarray) and not categorical and X.dtype.kind in "iuf":
         return apply_encoder(X, [], None), [], None
     cat = set(categorical or [])
-    if isinstance(X, TableTensor):
+    if isinstance(X, TabTensor):
         df = X
         declared = set(df.category_columns)
         cat.update(i for i, name in enumerate(df.columns) if name in declared)
@@ -55,19 +55,19 @@ def to_numeric(
 
 
 def apply_encoder(
-    df: pd.DataFrame | np.ndarray | TableTensor, cat_ix: list[int], encoder: Any
+    df: pd.DataFrame | np.ndarray | TabTensor, cat_ix: list[int], encoder: Any
 ) -> np.ndarray:
     if isinstance(df, np.ndarray) and not cat_ix and df.dtype.kind in "iuf":
         values = np.asarray(df, dtype=np.float64)
         return np.where(np.isfinite(values), values, np.nan)
-    if not isinstance(df, TableTensor):
+    if not isinstance(df, TabTensor):
         df = pd.DataFrame(df).reset_index(drop=True)
     out = np.empty(df.shape, dtype=np.float64)
     num_ix = [i for i in range(df.shape[1]) if i not in cat_ix]
     if num_ix:
         out[:, num_ix] = (
             df.host_array(df.columns[i] for i in num_ix)
-            if isinstance(df, TableTensor)
+            if isinstance(df, TabTensor)
             else df.iloc[:, num_ix].apply(pd.to_numeric, errors="coerce").to_numpy(float)
         )
         out[:, num_ix] = np.where(np.isfinite(out[:, num_ix]), out[:, num_ix], np.nan)

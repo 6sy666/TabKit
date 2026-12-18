@@ -29,6 +29,6 @@ class TabICLBackbone(TabICLFamilyBackbone):
     config_class = TabICLConfig
 
 
-class TabICLForTabularClassification(TabICLTaskHeadMixin, TabICLBackbone):
+class TabICLForTabClassification(TabICLTaskHeadMixin, TabICLBackbone):
     task = "classification"
     context_class = TabICLV1Context

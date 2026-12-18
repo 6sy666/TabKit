@@ -76,7 +76,7 @@ def test_switching_targets_reuses_only_released_networks(tiny_weights, monkeypat
         return net
 
     monkeypatch.setattr(frozen_weights, "validation_network", record)
-    table = tk.ConditionalTable.from_name("Kumo-Small", reference, **options)
+    table = tk.TabConditionalPredictor.from_name("Kumo-Small", reference, **options)
     expected = tk.AutoModel.from_name(
         "Kumo-Small", task="regression", cache_context=False, **options
     ).fit(reference.loc[1:, ["c", "b"]], reference.loc[1:, "a"])
@@ -110,7 +110,7 @@ def test_conditional_table_guards_against_leakage_and_preserves_fitted_model(tin
     ).fit(frame[["x"]], frame.label)
     pred = model.predict_distribution(frame[["x"]])
     fitted = model.backend_
-    table = tk.ConditionalTable(frame, classifier=model, categorical_columns=["label", "missing"])
+    table = tk.TabConditionalPredictor(frame, classifier=model, categorical_columns=["label", "missing"])
     frame["label"] = 100
     actual = table.predict_distribution(frame, target="label", given=["x"])
     np.testing.assert_allclose(pred.probabilities, actual.probabilities)
@@ -126,8 +126,8 @@ def test_conditional_table_guards_against_leakage_and_preserves_fitted_model(tin
 
 def test_conditional_custom_estimator_accepts_only_observed_columns(test_estimator_name):
     frame = pd.DataFrame({"x": [1, 2, 3], "group": ["a", "a", "b"], "y": [2, 3, 4]})
-    table = tk.ConditionalTable.from_name(test_estimator_name, frame)
-    query = tk.TableTensor.from_pandas(frame[["x"]])
+    table = tk.TabConditionalPredictor.from_name(test_estimator_name, frame)
+    query = tk.TabTensor.from_pandas(frame[["x"]])
     law = table.predict_distribution(query, target="group", given="x")
     np.testing.assert_allclose(np.exp(law.log_prob("a")), [2 / 3] * 3)
     np.testing.assert_array_equal(table.predict(query, target="y", given="x"), [3] * 3)
@@ -150,7 +150,7 @@ def test_conditional_positional_columns_resolve_weights_once_per_task(tiny_weigh
         monkeypatch.setattr(f"tabkit.{module}.inference_preset", lambda name: instrumented)
     x = np.random.default_rng(5).normal(size=(22, 3))
     x[:, 1] = np.arange(len(x)) % 2
-    table = tk.ConditionalTable.from_name(
+    table = tk.TabConditionalPredictor.from_name(
         "Kumo-Small",
         x[:16],
         categorical_columns=[1],
@@ -168,10 +168,10 @@ def test_conditional_positional_columns_resolve_weights_once_per_task(tiny_weigh
 def test_tensor_reference_decodes_only_the_conditional_target(tiny_weights, monkeypatch):
     values = torch.arange(72.0).reshape(24, 3)
     values[2, 2] = torch.nan
-    table = tk.TableTensor.from_tensor(values, columns=("a", "b", "target"))
-    monkeypatch.setattr(tk.TableTensor, "to_pandas", lambda *_: pytest.fail("full table decoded"))
+    table = tk.TabTensor.from_tensor(values, columns=("a", "b", "target"))
+    monkeypatch.setattr(tk.TabTensor, "to_pandas", lambda *_: pytest.fail("full table decoded"))
     with tk.record_inference() as trace:
-        reference = tk.ConditionalTable.from_name(
+        reference = tk.TabConditionalPredictor.from_name(
             "Kumo-Small", table, device="cpu", weights=tiny_weights, num_estimators=1
         )
         with reference.prepare_context("target") as context:

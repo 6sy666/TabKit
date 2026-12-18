@@ -31,7 +31,7 @@ def test_training_batches_keep_rare_classes_in_support_and_fit_only_on_support()
 
 
 def test_finetune_updates_weights_and_invalidates_old_context(tiny_weights, tmp_path):
-    factory = tk.AutoModelForTabularClassification
+    factory = tk.AutoModelForTabClassification
     head = factory.from_native_checkpoint("Kumo-Small", weights=tiny_weights, device="cpu")
     x = np.random.default_rng(9).normal(size=(32, 4))
     y = np.where(x[:, 0] > 0, "yes", "no")
@@ -51,19 +51,19 @@ def test_finetune_updates_weights_and_invalidates_old_context(tiny_weights, tmp_
     assert any(not torch.equal(v, before[k]) for k, v in head.state_dict().items())
     head.save_pretrained(tmp_path / "tuned")
     restored = factory.from_pretrained(tmp_path / "tuned", device="cpu")
-    table = tk.TabularTask(x, y, x[:3])
+    table = tk.TabTask(x, y, x[:3])
     np.testing.assert_allclose(
         restored.predict(table).probabilities, head.predict(table).probabilities
     )
 
 
 def test_validation_can_restore_pretrained_weights(tiny_weights):
-    head = tk.AutoModelForTabularRegression.from_native_checkpoint(
+    head = tk.AutoModelForTabRegression.from_native_checkpoint(
         "Kumo-Small", weights=tiny_weights, device="cpu"
     ).half()
     data = np.random.default_rng(7).normal(size=(27, 4))
     x, y, valid = data[:20], data[:20, 0], data[20:]
-    expected = head.float().predict(tk.TabularTask(x, y, valid)).mean
+    expected = head.float().predict(tk.TabTask(x, y, valid)).mean
     before = {k: v.clone() for k, v in head.state_dict().items()}
     result = head.half().finetune(x, y, epochs=2, validation_data=(valid, expected))
     assert result.metric == "rmse" and result.best_epoch == 0

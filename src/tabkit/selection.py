@@ -8,14 +8,14 @@ import numpy as np
 import pandas as pd
 
 if TYPE_CHECKING:
-    from .table_tensor import TableTensor
+    from .tab_tensor import TabTensor
 
 
 class ContextSelector(Protocol):
     """Return distinct row positions in the order to present to the model."""
 
     def __call__(
-        self, X: "pd.DataFrame | TableTensor", y, *, task: str, seed: int
+        self, X: "pd.DataFrame | TabTensor", y, *, task: str, seed: int
     ) -> list[int] | tuple[int, ...] | np.ndarray: ...
 
 
@@ -190,7 +190,7 @@ class QueryContextSelector(Protocol):
     """Choose one ordered list of support positions per aligned query row."""
 
     def __call__(
-        self, X: "pd.DataFrame | TableTensor", y, X_query: "pd.DataFrame | TableTensor",
+        self, X: "pd.DataFrame | TabTensor", y, X_query: "pd.DataFrame | TabTensor",
         *, task: str, seed: int,
     ) -> Iterable[list[int] | tuple[int, ...] | np.ndarray]: ...
 
@@ -209,10 +209,10 @@ class NearestContext:
     def __call__(self, X, y, X_query, *, task, seed):
         import torch
 
-        from .table_tensor import TableTensor
+        from .tab_tensor import TabTensor
 
         def matrix(table):
-            if isinstance(table, TableTensor):
+            if isinstance(table, TabTensor):
                 values = table.numeric_values(table.columns, dtype=torch.float64)
             else:
                 if not all(pd.api.types.is_numeric_dtype(dt) for dt in table.dtypes):
@@ -243,12 +243,12 @@ def predict_with_context(model, episode, selector, *, return_indices):
     """Fit one short-lived context per distinct support, preserving query order."""
     from sklearn.base import clone
 
-    from .table_tensor import TableTensor
-    from .task import ClassificationPrediction, TableSchema, context_labels, regression_targets
+    from .tab_tensor import TabTensor
+    from .task import ClassificationPrediction, TabSchema, context_labels, regression_targets
 
     if model.options.get("context_selector") is not None:
         raise ValueError("Use either a fit-time selector or a query-dependent selector")
-    schema, support = TableSchema.fit(
+    schema, support = TabSchema.fit(
         episode.x_context, episode.categorical_columns, preserve_tensor=True
     )
     query = schema.align(episode.x_query, preserve_tensor=True)
@@ -287,10 +287,10 @@ def predict_with_context(model, episode, selector, *, return_indices):
                 values[ids, np.searchsorted(classes, selected[0])] = 1
                 continue
         if schema.named:
-            part = query[ids] if isinstance(query, TableTensor) else query.iloc[ids]
+            part = query[ids] if isinstance(query, TabTensor) else query.iloc[ids]
         else:
             part = (
-                episode.x_query[ids] if isinstance(query, TableTensor) else query.iloc[ids].to_numpy()
+                episode.x_query[ids] if isinstance(query, TabTensor) else query.iloc[ids].to_numpy()
             )
         local = clone(model).set_params(context_selector=IndexContext(rows))
         with local.prepare_context(

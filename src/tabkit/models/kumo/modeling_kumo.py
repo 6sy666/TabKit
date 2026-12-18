@@ -7,7 +7,7 @@ from torch import nn
 
 from ...context import PreparedContext, icl_cache_mode
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import TabFoundationModel, categorical_mask_for
+from ...modeling_utils import TabModel, categorical_mask_for
 from ...nn import GatedRowReadout, MLPReadout
 from ...nn._backends import configure_operators
 from .configuration_kumo import KumoConfig, checkpoint_size
@@ -46,7 +46,7 @@ class KumoNetwork(nn.Module):
         return self.head(hidden)
 
 
-class KumoModel(TabFoundationModel):
+class KumoModel(TabModel):
     supports_input_grad = True
     config_class = KumoConfig
     uses_categorical_mask = True
@@ -138,10 +138,10 @@ class _KumoHead(KumoModel):
         return state.predict_once(task.x_query, **options_out)
 
 
-class KumoForTabularClassification(_KumoHead):
+class KumoForTabClassification(_KumoHead):
     task = "classification"
 
 
-class KumoForTabularRegression(_KumoHead):
+class KumoForTabRegression(_KumoHead):
     supports_distribution = True
     task = "regression"

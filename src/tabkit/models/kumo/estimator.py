@@ -1,9 +1,9 @@
 """Fitted-table interface to the three native NVIDIA Kumo-Tabular sizes."""
 
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class KumoTabularModel(NativeTableModel):
+class KumoTabularModel(NativeTabEstimator):
     model_name = "Kumo-Large"
     config_keys = ("max_features", "feature_shuffle")
     extra = "kumo"

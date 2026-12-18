@@ -9,16 +9,16 @@ import torch
 from ...context import CacheBlock, PreparedContext
 from ...member_cache import MemberBatchCache
 from ...preprocessing.columns import column_series, encode_category_codes
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 from ...task import (
     ClassificationPrediction,
-    TableSchema,
+    TabSchema,
     context_labels,
     regression_targets,
 )
 from .._numerical_support import (
     CachedNumericalSupport,
-    HostTableSupport,
+    HostTabSupport,
     prepare_family_support,
 )
 from .configuration_exaone_tabular import InferenceManifest, RuntimeConfig
@@ -71,7 +71,7 @@ class CommonSupport(CachedNetwork, CachedNumericalSupport):
         return self.head.network.can_cache_support(support.float())
 
 
-class OfficialSupport(CachedNetwork, HostTableSupport):
+class OfficialSupport(CachedNetwork, HostTabSupport):
     @property
     def device(self):
         return self.recipe.device
@@ -82,7 +82,7 @@ class OfficialSupport(CachedNetwork, HostTableSupport):
         from .official_recipe.recipe import ClassificationRecipe, RegressionRecipe
 
         self.head = head
-        self.schema, frame = TableSchema.fit(x, categorical_columns, preserve_tensor=True)
+        self.schema, frame = TabSchema.fit(x, categorical_columns, preserve_tensor=True)
         self.categories = {
             col: pd.Categorical(column_series(frame, col)).categories
             for col in self.schema.categorical
@@ -172,7 +172,7 @@ class OfficialSupport(CachedNetwork, HostTableSupport):
 
     def _matrix(self, x):
         frame = encode_category_codes(self.schema.align(x, preserve_tensor=True), self.categories)
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             values = frame.numeric_values(frame.columns).detach().cpu().numpy().copy()
         else:
             values = frame.to_numpy(dtype=np.float32, na_value=np.nan, copy=True)

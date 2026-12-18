@@ -3,7 +3,7 @@
 # Copyright 2026 Hachure-AI
 # SPDX-License-Identifier: Apache-2.0
 # Adapted from Lattice's ensemble/ensembles.py for a shared class set,
-# refit checks on TableModel members, and point-only regression.
+# refit checks on TabEstimator members, and point-only regression.
 # License and attribution: ../models/lattice/LICENSE and NOTICE.
 
 from numbers import Integral
@@ -14,7 +14,7 @@ from sklearn.base import BaseEstimator
 from sklearn.exceptions import NotFittedError
 from sklearn.utils.validation import check_is_fitted
 
-from ..estimator import TableModel
+from ..estimator import TabEstimator
 from ..task import class_probabilities
 from ._validation import _check_rows, _normalize_weights, _numbers
 from .adaptive import AdaptivePrediction, _adaptive
@@ -36,7 +36,7 @@ def _members(estimators, weights, task):
         if weight == 0:
             continue
         schema = None
-        if isinstance(model, TableModel):
+        if isinstance(model, TabEstimator):
             if model.task != task:
                 raise ValueError(f"Expected a {task} estimator.")
             if model.backend_ is None:

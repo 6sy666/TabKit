@@ -18,7 +18,7 @@ from ...batching import chunk_memory_limit
 from ...fit_offload import FitBuffer, offloading_fit
 from ...context import PreparedContext, icl_cache_mode
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import TabFoundationModel, categorical_mask_for
+from ...modeling_utils import TabModel, categorical_mask_for
 from ...nn.attention import configure_attention_layer
 from ...nn._backends import configure_operators
 from .configuration_seldon import SeldonConfig
@@ -31,8 +31,8 @@ if TYPE_CHECKING:
 __all__ = [
     "SeldonNetwork",
     "SeldonBackbone",
-    "SeldonForClassification",
-    "SeldonForRegression",
+    "SeldonForTabClassification",
+    "SeldonForTabRegression",
 ]
 
 
@@ -294,7 +294,7 @@ def _split(num_items: int, item_bytes: int, device: torch.device) -> int:
     return max(-(-num_items // chunks), 1)
 
 
-class SeldonBackbone(TabFoundationModel):
+class SeldonBackbone(TabModel):
     supports_input_grad = True
     config_class = SeldonConfig
     uses_categorical_mask = True
@@ -411,10 +411,10 @@ class _SeldonHead(SeldonBackbone):
         return state.predict(task.x_query, **options)
 
 
-class SeldonForClassification(_SeldonHead):
+class SeldonForTabClassification(_SeldonHead):
     task = "classification"
 
 
-class SeldonForRegression(_SeldonHead):
+class SeldonForTabRegression(_SeldonHead):
     supports_distribution = True
     task = "regression"

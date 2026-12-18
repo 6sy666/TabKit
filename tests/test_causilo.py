@@ -54,7 +54,7 @@ def tables(task):
 def test_native_checkpoint_roundtrip_and_cached_context(version, tmp_path, monkeypatch):
     """Exercise raw forward, a grouped cache and persisted configuration without downloads."""
     import torch
-    from tabkit import AutoConfig, AutoModelForTabularClassification as Auto
+    from tabkit import AutoConfig, AutoModelForTabClassification as Auto
 
     name = "Causilo" if version == "1.0" else "Causilo-1.5"
     if version == "1.0":
@@ -143,11 +143,11 @@ def test_native_checkpoint_roundtrip_and_cached_context(version, tmp_path, monke
             np.testing.assert_allclose(actual, projected.predict(q).probabilities, atol=1e-5)
             assert seen == {f"{head.config.model_type}.icl.rows"}
 
-    from tabkit import TableTensor
+    from tabkit import TabTensor
 
     with head.prepare_context(x, y, stream_from_cpu=True) as fitted:
         numeric = torch.tensor(q["b"].to_numpy(), requires_grad=True)
-        query = TableTensor.from_pandas(q).with_numeric_columns({"b": numeric})
+        query = TabTensor.from_pandas(q).with_numeric_columns({"b": numeric})
         scores = fitted.predict_tensor(query).scores
         np.testing.assert_allclose(scores.detach(), actual, atol=1e-5)
         grad, = torch.autograd.grad(scores[0, 0], numeric)
@@ -181,7 +181,7 @@ def _check_tiled_support_calibration(network, version, monkeypatch):
 
 @pytest.mark.parametrize("classes", [3, 12])
 def test_cached_code_or_member_group_serves_whole_window(classes, monkeypatch):
-    from tabkit import AutoConfig, AutoModelForTabularClassification as Auto
+    from tabkit import AutoConfig, AutoModelForTabClassification as Auto
 
     head = Auto.from_config(AutoConfig.for_model(
         "Causilo-1.5", interface="native",

@@ -15,8 +15,8 @@ from scipy.stats import norm
 from sklearn.base import BaseEstimator, clone
 from sklearn.utils.validation import check_is_fitted
 
-from ..conditional import ConditionalTable
-from ..estimator import TableModel
+from ..conditional import TabConditionalPredictor
+from ..estimator import TabEstimator
 from ..ensemble import FittedClassifierEnsemble, FittedRegressorEnsemble
 from ._table import _categories, _encode, _frame, _restore
 
@@ -99,10 +99,10 @@ class UnsupervisedModel(BaseEstimator):
         models = {
             key: template
             for key in ("classifier", "regressor")
-            if isinstance(template := getattr(self, key), TableModel)
+            if isinstance(template := getattr(self, key), TabEstimator)
         }
         self._conditionals = (
-            ConditionalTable(
+            TabConditionalPredictor(
                 values, categorical_columns=cats, conditioning_fill=dict(enumerate(fill)), **models
             )
             if models else None
@@ -129,7 +129,7 @@ class UnsupervisedModel(BaseEstimator):
         if j in self.categories_:
             labels = target.astype(int)
             if fit:
-                if isinstance(self.classifier, TableModel):
+                if isinstance(self.classifier, TabEstimator):
                     with self._conditionals.prepare_context(j, given=parents) as context:
                         prediction = context.predict(features)
                     classes, probs = prediction.classes, prediction.probabilities
@@ -159,7 +159,7 @@ class UnsupervisedModel(BaseEstimator):
 
         if fit:
             dist = None
-            if isinstance(self.regressor, TableModel):
+            if isinstance(self.regressor, TabEstimator):
                 with self._conditionals.prepare_context(j, given=parents) as context:
                     if self.regressor.supports_distribution:
                         dist = context.predict(features).as_distribution()

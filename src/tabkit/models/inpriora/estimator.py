@@ -1,7 +1,7 @@
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class InprioraModel(NativeTableModel):
+class InprioraModel(NativeTabEstimator):
     model_name = "Inpriora"
     supports_distribution = True
     extra = "inpriora"

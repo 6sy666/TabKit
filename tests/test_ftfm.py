@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from tabkit import (
-    AutoModelForTabularClassification, FTFMConfig, PreprocessingConfig, TableTensor, TabularTask,
+    AutoModelForTabClassification, FTFMConfig, PreprocessingConfig, TabTensor, TabTask,
 )
 
 
@@ -36,7 +36,7 @@ def table_case(classes):
 def test_chunked_support_matches_dense_context(device, grid_device, autocast, monkeypatch):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA is required to test moving the support grid through host memory")
-    model = AutoModelForTabularClassification.from_config(
+    model = AutoModelForTabClassification.from_config(
         FTFMConfig(dim=32, num_heads=4, num_layers=3)
     ).to(device).eval()
     rng = torch.Generator().manual_seed(123)
@@ -63,12 +63,12 @@ def test_chunked_support_matches_dense_context(device, grid_device, autocast, mo
 @pytest.mark.parametrize("custom_views", [False, True])
 def test_mixed_tensor_query_preserves_values_and_gradients(custom_views):
     views = PreprocessingConfig(backend="torch", transforms=("identity", "power")) if custom_views else None
-    model = AutoModelForTabularClassification.from_config(
+    model = AutoModelForTabClassification.from_config(
         FTFMConfig(dim=16, num_heads=2, num_layers=2, num_estimators=2, preprocessing=views)
     ).eval()
     train, labels, query = table_case(3)
     values = torch.tensor(query["value"].to_numpy(), requires_grad=True)
-    table = TableTensor.from_pandas(query).with_numeric_columns({"value": values})
+    table = TabTensor.from_pandas(query).with_numeric_columns({"value": values})
     with model.prepare_context(train, labels) as context:
         expected = context.predict(query).probabilities
         scores = context.predict_tensor(table).scores
@@ -79,7 +79,7 @@ def test_mixed_tensor_query_preserves_values_and_gradients(custom_views):
 
 @torch.inference_mode()
 def test_context_separation_and_pretrained_round_trip(tmp_path):
-    factory = AutoModelForTabularClassification
+    factory = AutoModelForTabClassification
     model = factory.from_config(
         FTFMConfig(dim=16, num_heads=2, num_layers=2, num_estimators=2)
     ).eval()
@@ -99,5 +99,5 @@ def test_context_separation_and_pretrained_round_trip(tmp_path):
         np.testing.assert_allclose(uncached.predict(query).probabilities, prediction)
     model.save_pretrained(tmp_path)
     restored = factory.from_pretrained(tmp_path)
-    actual = restored.predict(TabularTask(train, labels, query))
+    actual = restored.predict(TabTask(train, labels, query))
     np.testing.assert_allclose(actual.probabilities, prediction, atol=1e-6)

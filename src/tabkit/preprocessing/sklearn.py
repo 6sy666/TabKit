@@ -21,7 +21,7 @@ from sklearn.preprocessing import (
 )
 from sklearn.utils.validation import check_is_fitted
 
-from ..table_tensor import TableTensor
+from ..tab_tensor import TabTensor
 from .columns import TensorOrdinalEncoder, ordinal_values
 
 try:
@@ -80,7 +80,7 @@ class TransformToNumerical(TransformerMixin, BaseEstimator):
                 raise ValueError("categorical_indices must not contain duplicates.")
             return positions, [i for i in range(width) if i not in selected]
 
-        if isinstance(X, TableTensor):
+        if isinstance(X, TabTensor):
             kinds = tuple(X.types.values())
             return (
                 [i for i, kind in enumerate(kinds) if kind == "categorical"],
@@ -150,7 +150,7 @@ class TransformToNumerical(TransformerMixin, BaseEstimator):
             self.tfm_ = ColumnTransformer(
                 [numeric, categorical] if self.numeric_first else [categorical, numeric]
             )
-        values = self.tfm_.fit_transform(X.host_array() if isinstance(X, TableTensor) else X)
+        values = self.tfm_.fit_transform(X.host_array() if isinstance(X, TabTensor) else X)
         # Densely encoded input uses only an imputer. Mixed-column pipelines can
         # reorder or drop columns, so describe the output rather than the input.
         positions = getattr(self.tfm_, "output_indices_", {}).get("categorical", slice(0))
@@ -165,7 +165,7 @@ class TransformToNumerical(TransformerMixin, BaseEstimator):
     def transform(self, X):
         """Transform features using the fitted transformer."""
         check_is_fitted(self, "tfm_")
-        return self.tfm_.transform(X.host_array() if isinstance(X, TableTensor) else X)
+        return self.tfm_.transform(X.host_array() if isinstance(X, TabTensor) else X)
 
     def tensor_values(self, frame, schema):
         """Replay the fitted category order and missing-value policy on the input device."""
@@ -199,7 +199,7 @@ class TransformToNumerical(TransformerMixin, BaseEstimator):
 
 
 def ordinal_input(frame, schema):
-    if isinstance(frame, TableTensor):
+    if isinstance(frame, TabTensor):
         return frame.with_categorical_columns(schema.categorical)
     if isinstance(frame, np.ndarray):
         return frame
@@ -212,7 +212,7 @@ def ordinal_input(frame, schema):
 def fit_ordinal_table(encoder, frame, schema, *, tensor=False):
     """Fit on typed values before crossing the optional sklearn array boundary."""
     if (
-        isinstance(frame, TableTensor) and frame.supports_numeric_encoding
+        isinstance(frame, TabTensor) and frame.supports_numeric_encoding
         and encoder.keep_empty_features and not encoder.numeric_first
         and encoder.categorical_indices is None
     ):
@@ -225,9 +225,9 @@ def encode_ordinal_table(encoder, frame, schema, *, tensor):
     """Encode an aligned query with the same support vocabulary and output layout."""
     if isinstance(encoder, TensorOrdinalEncoder):
         if isinstance(frame, pd.DataFrame):
-            frame = TableTensor.from_pandas(frame)
+            frame = TabTensor.from_pandas(frame)
         elif isinstance(frame, np.ndarray):
-            frame = TableTensor.from_tensor(torch.as_tensor(frame), columns=schema.columns)
+            frame = TabTensor.from_tensor(torch.as_tensor(frame), columns=schema.columns)
         values = encoder.query_tensor(frame)
         return values if tensor else values.detach().cpu().numpy()
     if tensor:
@@ -258,7 +258,7 @@ class OrdinalFrameEncoder:
     @classmethod
     def fit_views(cls, frame, schema):
         """Keep mixed tensor input typed until the fitted numerical views are applied."""
-        if isinstance(frame, TableTensor) and frame.supports_numeric_encoding:
+        if isinstance(frame, TabTensor) and frame.supports_numeric_encoding:
             encoder = TensorOrdinalEncoder(frame, schema)
             return encoder, encoder.query_tensor(frame).detach()
         return cls.fit_transform(frame, schema)
@@ -268,7 +268,7 @@ class OrdinalFrameEncoder:
         """Return the fitted input encoder and its frame for the requested recipe."""
         if preprocessing is None or preprocessing.input_encoding == "family":
             return None, frame
-        if isinstance(frame, TableTensor) and frame.supports_numeric_encoding:
+        if isinstance(frame, TabTensor) and frame.supports_numeric_encoding:
             encoder = TensorOrdinalEncoder(frame, schema)
             return encoder, encoder.transform(frame)
         encoder, values = cls.fit_transform(frame, schema)
@@ -279,13 +279,13 @@ class OrdinalFrameEncoder:
 
     def transform_tensor(self, frame):
         """Apply the existing support vocabulary and imputer to numerical tensors."""
-        return TableTensor.from_tensor(self.encoder.tensor_values(frame, self.schema))
+        return TabTensor.from_tensor(self.encoder.tensor_values(frame, self.schema))
 
     def query_tensor(self, x):
         return self.encoder.tensor_values(self.schema.tensor_query(x), self.schema)
 
     def query_values(self, x):
-        if isinstance(x, TableTensor) and x.supports_numeric_encoding and len(x):
+        if isinstance(x, TabTensor) and x.supports_numeric_encoding and len(x):
             return self.query_tensor(x)
         return self.transform_array(x).astype(float, copy=False)
 

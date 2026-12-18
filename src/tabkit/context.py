@@ -12,8 +12,8 @@ from .batching import QueryWindow, query_batch_limit, query_windows
 from .callbacks import observing_members
 from .member_cache import MemberBatchCache, iter_member_batches, prefetch_first_group, reuse_staging_slots
 from .modeling_outputs import collecting_fitted_rows, collecting_readout
-from .table_tensor import is_cuda_table
-from .task import ClassificationPrediction, TabularTask, concatenate_predictions, predict_point
+from .tab_tensor import is_cuda_table
+from .task import ClassificationPrediction, TabTask, concatenate_predictions, predict_point
 
 
 def icl_cache_mode(requested, query_heads, kv_heads=None, *, kv_dtype="native"):
@@ -375,7 +375,7 @@ def predict_with_context(
     predictor = context
     if context is None:
         predictor = head
-        query = TabularTask(*support, query, categorical_columns=columns)
+        query = TabTask(*support, query, categorical_columns=columns)
     with offload_after_prediction(context, cache_device):
         if levels is not None:
             options["levels"] = levels

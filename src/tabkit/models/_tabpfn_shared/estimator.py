@@ -1,10 +1,10 @@
 """Table options for the native TabPFN v2 and v3 ensembles."""
 
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 from ...processing_config import PreprocessingConfig
 
 
-class NativeTabPFNEstimator(NativeTableModel):
+class NativeTabPFNEstimator(NativeTabEstimator):
     supports_distribution = True
     requirements = ("Prior Labs license acceptance for automatic weight downloads",)
 

@@ -16,8 +16,8 @@ _MODULES = {
     "auto": (
         "AutoConfig",
         "AutoModel",
-        "AutoModelForTabularClassification",
-        "AutoModelForTabularRegression",
+        "AutoModelForTabClassification",
+        "AutoModelForTabRegression",
         "register_family",
         "register_family_variant",
     ),
@@ -29,10 +29,10 @@ _MODULES = {
     "diagnostics": ("record_inference",),
     "distributions": ("PredictiveDistribution",),
     "ensemble": ("mix_distributions",),
-    "conditional": ("ConditionalTable",),
+    "conditional": ("TabConditionalPredictor",),
     "multioutput": ("MultiOutputRegressor",),
     "weights": ("Checkpoint", "HubWeights"),
-    "batch": ("TabularBatch", "TableEpisode"),
+    "batch": ("TabBatch", "TabEpisode"),
     "trainer": ("Trainer", "TrainResult"),
     "trainer_callback": ("TrainerCallback", "TrainerControl", "TrainerState", "EarlyStoppingCallback"),
     "trainer_runtime": ("distributed_training",),
@@ -45,7 +45,7 @@ _MODULES = {
         "TabICLV2Prior", "list_priors", "register_prior",
     ),
     "training": ("FineTuneResult", "training_batches"),
-    "table_tensor": ("TableTensor",),
+    "tab_tensor": ("TabTensor",),
     "selection": (
         "QueryContextSelector", "NearestContext",
         "ContextSelector", "IndexContext", "RandomContext", "StratifiedContext", "RecentContext",
@@ -71,7 +71,7 @@ _MODULES = {
         "register_member_reducer",
         "register_output_transform",
     ),
-    "configuration": ("EstimatorConfig", "PFNConfig", "ProcessingPFNConfig", "NumericalICLConfig"),
+    "configuration": ("TabConfig", "TabProcessingConfig", "TabEstimatorConfig", "NumericalICLConfig"),
     "context": (
         "CacheBlock",
         "CacheInfo",
@@ -80,12 +80,12 @@ _MODULES = {
         "MemberBatchContext",
         "PreparedContext",
     ),
-    "estimator": ("NativeTableModel", "TableModel"),
+    "estimator": ("TabEstimator", "NativeTabEstimator"),
     "batching": ("BatchMemory", "BatchPlan", "ServingBatchSizing"),
     "inference": ("InferencePreset", "inference_preset", "load_inference_head"),
     "member_cache": ("MemberBatchCache", "record_member_transfers"),
-    "modeling_outputs": ("OutputMetadata", "TabularModelOutput"),
-    "modeling_utils": ("TabFoundationModel",),
+    "modeling_outputs": ("OutputMetadata", "TabModelOutput"),
+    "modeling_utils": ("TabModel",),
     "models._numerical_support": ("NumericalICLModel", "CachedNumericalICLModel"),
     "models.registry": ("AttentionSite",),
     "nn.attention": (
@@ -100,7 +100,7 @@ _MODULES = {
         "register_kv_cache_format",
     ),
     "nn.rmsnorm": ("register_rmsnorm_backend", "rmsnorm_backends"),
-    "task": ("ClassificationPrediction", "RegressionPrediction", "TabularTask"),
+    "task": ("TabSchema", "TabTask", "ClassificationPrediction", "RegressionPrediction"),
 }
 _targets = {name: f".{module}" for module, names in _MODULES.items() for name in names}
 _targets.update({name: f".models.{module}" for name, module in _MODEL_EXPORTS.items()})

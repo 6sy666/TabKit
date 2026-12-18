@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from torch.utils.data import get_worker_info
 
-from ..batch import TableEpisode
+from ..batch import TabEpisode
 from ._base import OnlinePrior, bounds
 
 
@@ -39,7 +39,7 @@ class TabICLV2Prior(OnlinePrior):
             if type(self.max_classes) is not int or self.max_classes < 2:
                 raise ValueError("max_classes must be an integer >= 2")
 
-    def __iter__(self) -> Iterator[TableEpisode]:
+    def __iter__(self) -> Iterator[TabEpisode]:
         # Importing the upstream package also installs a global warning filter.
         with _preserve_rng():
             try:
@@ -136,4 +136,4 @@ def _episode(x, y, split):
         labels = y[:split].unique()
         classes = tuple(labels.tolist())
         y = torch.searchsorted(labels, y)
-    return TableEpisode(x, y[:split], categorical, y[split:], classes)
+    return TabEpisode(x, y[:split], categorical, y[split:], classes)

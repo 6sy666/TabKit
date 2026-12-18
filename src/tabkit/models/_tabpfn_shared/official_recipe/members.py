@@ -8,7 +8,7 @@ import pandas as pd
 from sklearn.preprocessing import OrdinalEncoder
 
 from ....preprocessing.columns import host_numeric_blocks
-from ....table_tensor import TableTensor
+from ....tab_tensor import TabTensor
 from ..v2_preprocessing.pipeline_interface import SharedColumnsTable
 from .columns import FeatureModality, _detect_feature_modality
 from .datetimes import DateTransformer
@@ -16,7 +16,7 @@ from .numerics import _subsample_features_balanced
 from .text import TextTransformer
 
 
-class TableEncoder:
+class TabEncoder:
     def __init__(self, config, categorical):
         self.config = config
         self.categorical = categorical
@@ -88,7 +88,7 @@ class TableEncoder:
         for i in range(frame.shape[1]):
             if i in done:
                 continue
-            if isinstance(frame, TableTensor):
+            if isinstance(frame, TabTensor):
                 yield i, frame.series(frame.columns[i]).to_numpy()
             elif isinstance(frame, pd.DataFrame):
                 yield i, frame.iloc[:, i].to_numpy()

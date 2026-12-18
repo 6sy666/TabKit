@@ -41,7 +41,7 @@ def _save_config(directory, model_type, config):
 
 
 @dataclass(frozen=True, kw_only=True)
-class PFNConfig:
+class TabConfig:
     model_type: ClassVar[str]
     format_version: int = 1
     task: str = "classification"
@@ -151,7 +151,7 @@ class PFNConfig:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ProcessingPFNConfig(PFNConfig):
+class TabProcessingConfig(TabConfig):
     """Families implementing configurable table processing opt into this contract."""
 
     estimator_processing_options = staticmethod(processing_options)
@@ -200,7 +200,7 @@ class ProcessingPFNConfig(PFNConfig):
 
 
 @dataclass(frozen=True, kw_only=True)
-class NumericalICLConfig(ProcessingPFNConfig):
+class NumericalICLConfig(TabProcessingConfig):
     """Configuration for a numerical network using the shared table recipe."""
 
     member_fields = {"transforms": "preprocessing.transforms"}
@@ -231,7 +231,7 @@ def resolve_view_recipe(recipe, native_edits, *, default="common"):
 
 
 @dataclass(frozen=True, kw_only=True)
-class NativeViewConfig(ProcessingPFNConfig):
+class NativeViewConfig(TabProcessingConfig):
     """Replace only the numeric rule assigned to each native ensemble member."""
 
     member_fields = {"transforms": "config.member_transforms"}
@@ -253,14 +253,14 @@ class NativeViewConfig(ProcessingPFNConfig):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ReleasedNetworkConfig(ProcessingPFNConfig):
+class ReleasedNetworkConfig(TabProcessingConfig):
     """A release supplies its network dimensions as a nested checkpoint dictionary."""
 
     network: dict = field(default_factory=dict)
     seed: int = 42
 
 
-class ShiftedMemberConfig(ProcessingPFNConfig):
+class ShiftedMemberConfig(TabProcessingConfig):
     """Native feature permutations paired with optional cyclic label shifts."""
 
     member_fields = {
@@ -296,7 +296,7 @@ class ShiftedMemberConfig(ProcessingPFNConfig):
 
 
 @dataclass(frozen=True, kw_only=True)
-class MemberwiseConfig(ProcessingPFNConfig):
+class MemberwiseConfig(TabProcessingConfig):
     """Cached ensembles whose query rows can be evaluated independently."""
 
     cache_traversals = ("query_first", "member_first")
@@ -314,7 +314,7 @@ class MemberwiseConfig(ProcessingPFNConfig):
 
 
 @dataclass(frozen=True, kw_only=True)
-class EstimatorConfig:
+class TabEstimatorConfig:
     """Constructor settings for a fitted-table model; weights live in its backend."""
 
     name: str
@@ -341,7 +341,7 @@ class EstimatorConfig:
         if options.get("compile_config") is not None:
             options["compile_config"] = CompileConfig.from_options(options["compile_config"])
         family = native_family(self.name)
-        if family is not None and issubclass(family.config, ProcessingPFNConfig):
+        if family is not None and issubclass(family.config, TabProcessingConfig):
             normalized = family.config.estimator_processing_options(options)
             family.config.check_member_reducer(
                 self.task,

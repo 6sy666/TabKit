@@ -1,7 +1,7 @@
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class TabSwiftModel(NativeTableModel):
+class TabSwiftModel(NativeTabEstimator):
     model_name = "TabSwift"
     extra = "tabswift"
     config_keys = ("use_amp",)

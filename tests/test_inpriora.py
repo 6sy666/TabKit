@@ -42,7 +42,7 @@ def _predictions(result):
 
 def test_auto_batch_sizes_follow_table_shape_with_all_members_retained():
     with torch.device("meta"):
-        head = tk.InprioraForTabularClassification(
+        head = tk.InprioraForTabClassification(
             tk.InprioraConfig(task="classification", num_estimators=8)
         )
     sizing = tk.inference_preset("Inpriora").serving_batch_sizing
@@ -92,13 +92,13 @@ def test_typed_support_keeps_inpriora_missing_and_unseen_codes(weights, monkeypa
     })
     table.loc[::7, "x"] = np.nan
     x, q, y = table[:24], table[24:], np.arange(24) % 3
-    model = tk.AutoModelForTabularClassification.from_name(
+    model = tk.AutoModelForTabClassification.from_name(
         "Inpriora", weights=weights, device="cpu", num_estimators=2
     )
     expected = model.fit(x, y).predict_proba(q)
-    monkeypatch.setattr(tk.TableTensor, "host_array", lambda *_: pytest.fail("decoded raw labels"))
-    model.fit(tk.TableTensor.from_pandas(x), y)
-    np.testing.assert_allclose(model.predict_proba(tk.TableTensor.from_pandas(q)), expected, atol=1e-5)
+    monkeypatch.setattr(tk.TabTensor, "host_array", lambda *_: pytest.fail("decoded raw labels"))
+    model.fit(tk.TabTensor.from_pandas(x), y)
+    np.testing.assert_allclose(model.predict_proba(tk.TabTensor.from_pandas(q)), expected, atol=1e-5)
     np.testing.assert_allclose(model.predict_proba(q), expected, atol=1e-5)
 
 
@@ -126,7 +126,7 @@ def test_table_estimator_routes_ensemble_options_to_the_head(weights):
         dict(num_estimators=2, seed=17, member_batch_size=1),
         dict(n_estimators=2, random_seed=17, batch_size=1),
     ):
-        model = tk.AutoModelForTabularClassification.from_name(
+        model = tk.AutoModelForTabClassification.from_name(
             "Inpriora", weights=weights, device="cpu", cache_device="device", **options
         ).fit(x, y)
         info = model.inference_info()
@@ -509,8 +509,8 @@ def test_fusion_backends_are_per_head_and_survive_reload(weights, tmp_path, monk
     default, _ = tk.load_inference_head("Inpriora", **options)
     snapshot = tmp_path / "snapshot"
     automatic.save_pretrained(snapshot)
-    restored = tk.AutoModelForTabularRegression.from_pretrained(snapshot)
-    eager = tk.AutoModelForTabularRegression.from_pretrained(
+    restored = tk.AutoModelForTabRegression.from_pretrained(snapshot)
+    eager = tk.AutoModelForTabRegression.from_pretrained(
         snapshot, swiglu_backend="torch", layernorm_backend="torch"
     )
     for head in (default, automatic, eager, restored):

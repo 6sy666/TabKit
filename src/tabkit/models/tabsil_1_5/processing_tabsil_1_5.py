@@ -5,7 +5,7 @@ import torch
 
 from ...context import CacheBlock, MemberBatchContext
 from ...modeling_outputs import fitted_tensor_output
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 from ...postprocessing import (
     align_class_logits,
     bar_statistics,
@@ -18,7 +18,7 @@ from ...task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
     RegressionPrediction,
-    TableSchema,
+    TabSchema,
     quantile_levels,
 )
 from .configuration_tabsil_1_5 import MAX_CLASSES
@@ -57,7 +57,7 @@ class TabSilTable(MemberBatchContext):
         self.policy = cfg.postprocessing or PostprocessingConfig(
             **cfg.output_defaults()
         )
-        self.schema, frame = TableSchema.fit_array(x, categorical_columns, preserve_mixed=True)
+        self.schema, frame = TabSchema.fit_array(x, categorical_columns, preserve_mixed=True)
         values, self.categorical, self.encoder = to_numeric(
             frame, [self.schema.columns.index(name) for name in self.schema.categorical]
         )
@@ -223,7 +223,7 @@ class TabSilTable(MemberBatchContext):
                     np.empty((0, self.n_classes)), self.classes.copy()
                 )
             return RegressionPrediction(np.empty(0), np.empty((0, len(levels))), levels)
-        if isinstance(frame, TableTensor) and frame.supports_numeric_encoding:
+        if isinstance(frame, TabTensor) and frame.supports_numeric_encoding:
             values = encode_query(frame, self.categorical, self.encoder)
         else:
             values = apply_encoder(frame, self.categorical, self.encoder)

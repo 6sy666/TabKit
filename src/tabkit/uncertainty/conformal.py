@@ -5,7 +5,7 @@ import math
 import numpy as np
 from sklearn.exceptions import NotFittedError
 
-from ..estimator import TableModel
+from ..estimator import TabEstimator
 from ..task import class_probabilities
 from ._validation import finite_array, interval_bounds, label_vector, targets
 
@@ -35,12 +35,12 @@ def _cutoff(scores, coverage, *, maximum=None):
 
 
 def _fitted_schema(model, task):
-    if isinstance(model, TableModel):
+    if isinstance(model, TabEstimator):
         if model.task != task:
             raise ValueError(f"Expected a TabKit {task} estimator.")
         if model.backend_ is None:
             raise NotFittedError("Fit the estimator before calibrating.")
-        # Every successful TableModel.fit assigns a new schema. Keeping just the
+        # Every successful TabEstimator.fit assigns a new schema. Keeping just the
         # schema lets refits release their previous backend and inference cache.
         return model.schema_
     return None

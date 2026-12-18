@@ -3,8 +3,8 @@
 from pathlib import Path
 
 from ..context import CacheBlock, MemberBatchContext, PreparedContext
-from ..estimator import TableModel, _FittedContext
-from ..modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from ..estimator import TabEstimator, _FittedContext
+from ..modeling_utils import SupportSetPredictionMixin, TabModel
 from ._table_views import with_table_views
 
 
@@ -44,11 +44,11 @@ class ReleasedMemberContext(_ReleasedContext, MemberBatchContext):
         super().move_with_owner(device)
 
 
-class _ReleasedTable(TableModel):
+class _ReleasedTabEstimator(TabEstimator):
     def __init__(self, head, options):
         super().__init__(task=head.config.task, **options)
         self.head = head
-        self._preserve_tensor = getattr(head, "supports_table_tensor", False)
+        self._preserve_tensor = getattr(head, "supports_tab_tensor", False)
         self.supports_distribution = head.supports_distribution
 
     def _make_backend(self, schema):
@@ -60,7 +60,7 @@ class _ReleasedTable(TableModel):
         return self.backend_.predict_distribution(frame, levels)
 
 
-class ReleasedTableBackbone(SupportSetPredictionMixin, TabFoundationModel):
+class ReleasedTabBackbone(SupportSetPredictionMixin, TabModel):
     supports_input_grad = True
     manages_autocast = True
     supports_training = False
@@ -86,7 +86,7 @@ class ReleasedTableBackbone(SupportSetPredictionMixin, TabFoundationModel):
                         recipe="official", **options):
         if recipe != "official":
             raise ValueError(f"Unknown {self.config.model_type} recipe: {recipe!r}")
-        fitted = _ReleasedTable(self, options).fit(
+        fitted = _ReleasedTabEstimator(self, options).fit(
             x_context, y_context, categorical_columns=categorical_columns
         )
         return PreparedContext(_ReleasedContext(fitted), kind="support",

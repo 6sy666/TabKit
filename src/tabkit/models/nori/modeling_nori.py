@@ -5,11 +5,11 @@ from pathlib import Path
 import torch
 
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from .configuration_nori import NoriConfig
 
 
-class NoriBackbone(TabFoundationModel):
+class NoriBackbone(TabModel):
     """Return query-row representations from the local FeaturesTransformer."""
 
     supports_input_grad = True
@@ -60,7 +60,7 @@ class NoriBackbone(TabFoundationModel):
         return model.eval()
 
 
-class NoriForTabularRegression(SupportSetPredictionMixin, NoriBackbone):
+class NoriForTabRegression(SupportSetPredictionMixin, NoriBackbone):
     """Run the pinned Nori regression recipe and expose its quantile head."""
     row_embedding_site = ("network.reg_y_decoder", 0)
     icl_layer_path = "network.transformer_encoder.layers"

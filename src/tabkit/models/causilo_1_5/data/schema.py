@@ -14,7 +14,7 @@ from pandas.api.types import (
     is_timedelta64_dtype,
 )
 
-from ....table_tensor import TableTensor
+from ....tab_tensor import TabTensor
 from ..._causilo.validation import describe_unmatched_columns
 
 _NONE_COLUMN_LABEL = object()
@@ -63,7 +63,7 @@ def named_column_positions(table, expected: Iterable | None) -> np.ndarray | Non
 
 def check_feature_types(table) -> None:
     """Reject unsupported raw feature dtypes before converting or selecting columns."""
-    if isinstance(table, TableTensor):
+    if isinstance(table, TabTensor):
         if not table.supports_numeric_encoding:
             raise TypeError("Expected numerical or categorical columns")
         return

@@ -5,7 +5,7 @@ import pandas as pd
 import torch
 
 from ...context import CacheBlock, MemberBatchContext
-from ...task import ClassificationPrediction, RegressionPrediction, TableSchema
+from ...task import ClassificationPrediction, RegressionPrediction, TabSchema
 from .._lightpfn_shared.classification import configure_class_pooling
 from .._lightpfn_shared.tensor_query import encode_query, predict_members
 from .._numerical_support import ManyClassSupport
@@ -52,7 +52,7 @@ class Classifier:
         self.classes_, codes = np.unique(labels, return_inverse=True)
         self.coded = len(self.classes_) > self.head.config.max_classes
         if self.coded:
-            schema, frame = TableSchema.fit(frame)
+            schema, frame = TabSchema.fit(frame)
             self.estimator = ManyClassSupport(
                 self.head, frame, codes, self.classes_, schema, _CodedPrediction,
                 {**self.options, "member_batch_limit": self.member_batch_limit},

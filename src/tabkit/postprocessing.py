@@ -67,7 +67,7 @@ def validate_output_transform(name):
 
 def transform_prediction(prediction, name):
     """Transform decoded table outputs once, preserving class and quantile metadata."""
-    from .modeling_outputs import TabularModelOutput
+    from .modeling_outputs import TabModelOutput
     from .processors import checked_tensor_result
     from .task import ClassificationPrediction, RegressionPrediction
 
@@ -88,7 +88,7 @@ def transform_prediction(prediction, name):
                 raise ValueError(f"{label} must return normalized probabilities")
         return result
 
-    if isinstance(prediction, TabularModelOutput):
+    if isinstance(prediction, TabModelOutput):
         return replace(prediction, scores=apply_tensor(prediction.scores, prediction.kind))
 
     def apply(values, kind):

@@ -20,7 +20,7 @@ print(model.classes_, model.predict_proba(X_val.head()))
 
 ## Weights and inputs
 
-- **Features.** Pass a DataFrame, array or [TableTensor](pytorch.md#table-tensors-and-representations). Keep the target separate. DataFrames need unique column names. TabKit aligns named columns to the training order and reads arrays by position. Mark integer-coded categories with `fit(X, y, categorical_columns=["city"])`.
+- **Features.** Pass a DataFrame, array or [TabTensor](pytorch.md#table-tensors-and-representations). Keep the target separate. DataFrames need unique column names. TabKit aligns named columns to the training order and reads arrays by position. Mark integer-coded categories with `fit(X, y, categorical_columns=["city"])`.
 - **Classification.** `predict` returns the original labels. The columns of `predict_proba` follow `model.classes_`.
 - **Regression.** Set `task="regression"` for a numerical target. `predict` returns a vector in the original units. [Check distribution support](models.md#find-a-model) for quantiles and intervals.
 
@@ -53,7 +53,7 @@ Use `predict_with_context` on a model without a fixed `context_selector`. Each d
 
 ```python
 model = tk.AutoModel.from_name("Kumo-Small", task="classification")
-task = tk.TabularTask(X_train, y_train, X_val.head(3))
+task = tk.TabTask(X_train, y_train, X_val.head(3))
 prediction, rows = model.predict_with_context(
     task, selector=tk.NearestContext(size=16), return_indices=True
 )

@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 import torch
 
-from .configuration import EstimatorConfig
+from .configuration import TabEstimatorConfig
 
 
 _BUNDLE_FORMAT = "tabkit.bundle.v1"
@@ -104,7 +104,7 @@ def save_estimator(model, directory):
     options["random_state"] = model.backend_.seed
     # A single snapshot always represents one task head. Its upstream file and
     # optional sidecars need not be present on the machine that loads the bundle.
-    config = EstimatorConfig(name=name, task=model.task, options=options)
+    config = TabEstimatorConfig(name=name, task=model.task, options=options)
     path = Path(directory)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() and (not path.is_dir() or any(path.iterdir())):
@@ -130,7 +130,7 @@ def save_fitted(model, path):
 
 def load_fitted(path, *, trusted=False):
     """Restore a trusted, same-environment snapshot. Never called by from_pretrained."""
-    from .estimator import TableModel
+    from .estimator import TabEstimator
 
     if trusted is not True:
         raise ValueError(
@@ -140,6 +140,6 @@ def load_fitted(path, *, trusted=False):
     if not isinstance(data, dict) or data.get("format") != "tabkit.fitted.v1":
         raise ValueError("Expected a fitted TabKit snapshot")
     model = data["model"]
-    if not isinstance(model, TableModel) or model.backend_ is None:
+    if not isinstance(model, TabEstimator) or model.backend_ is None:
         raise ValueError("Missing fitted table")
     return model

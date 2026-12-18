@@ -3,11 +3,11 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ...configuration import ProcessingPFNConfig
+from ...configuration import TabProcessingConfig
 
 
 @dataclass(frozen=True, kw_only=True)
-class NoriConfig(ProcessingPFNConfig):
+class NoriConfig(TabProcessingConfig):
     model_type: ClassVar[str] = "nori"
     task: str = "regression"
     size: str = "6m"

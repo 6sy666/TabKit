@@ -5,13 +5,13 @@ import torch
 
 from ...context import PreparedContext
 from ...nn.attention import ICLRowAttention
-from ...task import TableSchema
-from .._released_table import ReleasedTableBackbone
+from ...task import TabSchema
+from .._released_table import ReleasedTabBackbone
 from .context import TabDPTContext
 from .utils import pad_x
 
 
-class TabDPTFamilyBackbone(ReleasedTableBackbone):
+class TabDPTFamilyBackbone(ReleasedTabBackbone):
     tensor_query_requires = {"preprocessing": {"backend": "torch"}}
     classification_output = "logits"
     regression_output = "bucket_logits"
@@ -30,7 +30,7 @@ class TabDPTFamilyBackbone(ReleasedTableBackbone):
     icl_layer_path = "network.transformer_encoder"
     explicit_query_layers = True
     supports_member_cache = True
-    supports_table_tensor = True
+    supports_tab_tensor = True
 
     def __init__(self, config):
         super().__init__(config)
@@ -41,7 +41,7 @@ class TabDPTFamilyBackbone(ReleasedTableBackbone):
     def _common(self, x, y, categorical_columns, *, cache, stream_from_cpu=False):
         # The released recipe owns width reduction, large-class coding and retrieval.
         # Keep that fitted support when the current table requires one of those routes.
-        _, frame = TableSchema.fit(x, categorical_columns, preserve_tensor=True)
+        _, frame = TabSchema.fit(x, categorical_columns, preserve_tensor=True)
         limit = self.config.context_size
         if (
             frame.shape[1] > self.network.num_features

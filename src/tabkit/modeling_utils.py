@@ -13,8 +13,8 @@ from filelock import FileLock
 from safetensors.torch import save_file
 
 from .hub import HubMixin
-from .modeling_outputs import TabularModelOutput, capture_layers, table_output
-from .table_tensor import TableTensor
+from .modeling_outputs import TabModelOutput, capture_layers, table_output
+from .tab_tensor import TabTensor
 from .training import FineTuningMixin
 
 
@@ -78,7 +78,7 @@ class CachedSupportMixin(SupportSetPredictionMixin):
         return fitted
 
 
-class TabFoundationModel(torch.nn.Module, HubMixin, FineTuningMixin):
+class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
     """Base for native backbones and task heads with batched episodes and checkpoints."""
 
     config_class = None
@@ -141,7 +141,7 @@ class TabFoundationModel(torch.nn.Module, HubMixin, FineTuningMixin):
 
     def forward_tables(
         self,
-        x: torch.Tensor | TableTensor | list[TableTensor] | tuple[TableTensor, ...],
+        x: torch.Tensor | TabTensor | list[TabTensor] | tuple[TabTensor, ...],
         y_context: torch.Tensor,
         categorical_mask: torch.Tensor | None = None,
         *,
@@ -150,10 +150,10 @@ class TabFoundationModel(torch.nn.Module, HubMixin, FineTuningMixin):
         output_hidden_states: bool = False,
         output_feature_embeddings: bool = False,
         hidden_layers: tuple[str, ...] = (),
-    ) -> torch.Tensor | TabularModelOutput:
+    ) -> torch.Tensor | TabModelOutput:
         """Run one member on encoded, batch-first tables without fitting a recipe.
 
-        x: [batch, support + query rows, columns], or one or more equal-shaped TableTensor objects.
+        x: [batch, support + query rows, columns], or one or more equal-shaped TabTensor objects.
         y_context: [batch, support rows]. No query targets are accepted.
         categorical_mask: optional bool [batch, columns] for mask-aware networks.
 
@@ -170,15 +170,15 @@ class TabFoundationModel(torch.nn.Module, HubMixin, FineTuningMixin):
                 f"{self.config.model_type} requires tokenized named tables. "
                 "Use prepare_support or forward(data)."
             )
-        if isinstance(x, (TableTensor, list, tuple)):
+        if isinstance(x, (TabTensor, list, tuple)):
             if categorical_mask is not None:
-                raise ValueError("TableTensor already declares its categorical mask")
-            tables = (x,) if isinstance(x, TableTensor) else x
+                raise ValueError("TabTensor already declares its categorical mask")
+            tables = (x,) if isinstance(x, TabTensor) else x
             if y_context.ndim == 1:
                 y_context = y_context.unsqueeze(0)
             if y_context.ndim != 2 or y_context.size(0) != len(tables):
-                raise ValueError("TableTensor requires one support label vector per table")
-            x, categorical_mask = TableTensor.stack(
+                raise ValueError("TabTensor requires one support label vector per table")
+            x, categorical_mask = TabTensor.stack(
                 tables, dtype=next(self.parameters()).dtype, support_rows=y_context.size(1)
             )
         if x.ndim != 3 or y_context.ndim != 2 or x.shape[0] != y_context.shape[0]:
@@ -234,13 +234,13 @@ class TabFoundationModel(torch.nn.Module, HubMixin, FineTuningMixin):
         Like forward_batch, this encodes labels and fits feature statistics on
         support rows. It never uses query labels or a detached fitted cache.
         """
-        from .batch import TabularBatch
-        from .task import TabularTask
+        from .batch import TabBatch
+        from .task import TabTask
 
-        episode = TabularTask(
+        episode = TabTask(
             task.x_context, task.y_context, task.x_query, task.categorical_columns
         )
-        batch = TabularBatch.from_tasks([episode], task=self.config.task)
+        batch = TabBatch.from_tasks([episode], task=self.config.task)
         return self.forward_batch(batch, return_dict=return_dict, **options)[0]
 
     def forward_batch(
@@ -267,7 +267,7 @@ class TabFoundationModel(torch.nn.Module, HubMixin, FineTuningMixin):
             for position, i in enumerate(indices):
                 outputs[i] = (
                     out._episode(position, episodes[position].classes)
-                    if isinstance(out, TabularModelOutput) else out[position]
+                    if isinstance(out, TabModelOutput) else out[position]
                 )
         return tuple(outputs)
 

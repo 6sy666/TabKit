@@ -15,7 +15,7 @@ from torch import Tensor, nn
 
 from ...context import PreparedContext, icl_cache_mode
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from ...nn.attention import configure_attention_layer, group_setting
 from ...nn.readout import hierarchical_probabilities
 from ...nn._backends import configure_operators
@@ -285,7 +285,7 @@ class InprioraNetwork(nn.Module):
         return temperature * torch.log(probabilities + 1e-6)
 
 
-class InprioraBackbone(TabFoundationModel):
+class InprioraBackbone(TabModel):
     supports_input_grad = True
     config_class = InprioraConfig
 
@@ -373,10 +373,10 @@ class _InprioraHead(SupportSetPredictionMixin, InprioraBackbone):
         )
 
 
-class InprioraForTabularClassification(_InprioraHead):
+class InprioraForTabClassification(_InprioraHead):
     task = "classification"
 
 
-class InprioraForTabularRegression(_InprioraHead):
+class InprioraForTabRegression(_InprioraHead):
     task = "regression"
     supports_distribution = True

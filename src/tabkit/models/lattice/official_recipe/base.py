@@ -80,7 +80,7 @@ class LatticeBaseEstimator(BaseEstimator):
 
     def _load_model(self) -> None:
         """Use the same native head and frozen weights as the public benchmark path."""
-        from ....auto import AutoModelForTabularClassification, AutoModelForTabularRegression
+        from ....auto import AutoModelForTabClassification, AutoModelForTabRegression
         from ....frozen_weights import frozen_checkpoint_head
         from ..configuration_lattice import MODEL_IMPL
         from ..inference import checkpoint
@@ -88,7 +88,7 @@ class LatticeBaseEstimator(BaseEstimator):
         task = "classification" if self._default_checkpoint_file == "cls.ckpt" else "regression"
         name = {"default": "Lattice", "tiny": "Lattice-tiny"}[self.model_size]
         self.model_path_ = checkpoint(task, self.model_path, size=self.model_size)
-        factory = AutoModelForTabularClassification if task == "classification" else AutoModelForTabularRegression
+        factory = AutoModelForTabClassification if task == "classification" else AutoModelForTabRegression
         head = frozen_checkpoint_head(
             factory, name, self.model_path_, device=self.device_,
             seed=self.random_state, num_estimators=self.n_estimators,

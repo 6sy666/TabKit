@@ -7,24 +7,24 @@ import numpy as np
 import pandas as pd
 
 from ...preprocessing.columns import encoded_feature_matrix, host_numeric_blocks
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 
 AUTO_MAX_LEVELS = 20
 
 
 def is_frame(X):
-    return isinstance(X, TableTensor) or (
+    return isinstance(X, TabTensor) or (
         hasattr(X, "columns") and hasattr(X, "dtypes") and hasattr(X, "iloc")
     )
 
 
 def column_index(X):
-    return pd.Index(X.columns) if isinstance(X, TableTensor) else X.columns
+    return pd.Index(X.columns) if isinstance(X, TabTensor) else X.columns
 
 
 def fit_categories(X):
     """LightPFN retains declared ordering, including unused levels."""
-    if isinstance(X, TableTensor):
+    if isinstance(X, TabTensor):
         return {
             j: X.category_levels(name)
             for j, (name, kind) in enumerate(X.types.items())
@@ -41,7 +41,7 @@ def fit_categories(X):
 
 def encode_frame(X, categories, origins=None, shift=None):
     """Encode both releases in original column order, retaining unknowns as NaN."""
-    if isinstance(X, TableTensor):
+    if isinstance(X, TabTensor):
         positions = {name: i for i, name in enumerate(X.columns)}
         special = {X.columns[i] for i in categories.keys() | (origins or {}).keys()}
 
@@ -162,7 +162,7 @@ def fit_frame_columns(X, max_levels, *, infinities_missing, time_as_ticks, fit_o
     """
     origins = {}
     out = np.zeros(X.shape[1], bool)
-    if isinstance(X, TableTensor):
+    if isinstance(X, TabTensor):
         out[:] = [kind == "categorical" for kind in X.types.values()]
     else:
         out[:] = [is_categorical(dtype) for dtype in X.dtypes]
@@ -200,7 +200,7 @@ def fit_frame_columns(X, max_levels, *, infinities_missing, time_as_ticks, fit_o
         if j in done:
             continue
         # Nullable integers must not round through float64 before offset fitting.
-        column = X.series(X.columns[j]) if isinstance(X, TableTensor) else X.iloc[:, j]
+        column = X.series(X.columns[j]) if isinstance(X, TabTensor) else X.iloc[:, j]
         if time_as_ticks and is_time(column.dtype):
             if fit_offsets is not None:
                 origins[j] = (column.dtype.kind, column.min())

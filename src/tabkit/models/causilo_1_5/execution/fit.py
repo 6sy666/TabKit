@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from ....table_tensor import TableTensor
+from ....tab_tensor import TabTensor
 
 from ..data.context_sampling import sample_context_rows, validate_context_limit
 from ..data.dataset import PreparedDataset, prepare_inputs, take_rows
@@ -86,7 +86,7 @@ def prepare_state(
         labels = labels.astype(np.float64, copy=False)
         if not np.isfinite(labels).all():
             raise ValueError("Targets must be finite")
-    if not isinstance(table, (pd.DataFrame, TableTensor)):
+    if not isinstance(table, (pd.DataFrame, TabTensor)):
         table = np.asarray(table)
     feature_layout = fit_sampling_columns(table, frequencies)
     trim_count = 0 if classification else regression_trim(member_count, trim_fraction)

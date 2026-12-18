@@ -8,7 +8,7 @@ from torch.utils._pytree import register_dataclass
 
 from ...member_cache import MemberBatchCache
 from ...nn._backends import with_fused_kernels
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 from ...preprocessing.columns import column_series
 from .._causilo.modeling import CausiloTable
 from .execution.cache import ContextCache
@@ -79,7 +79,7 @@ class Causilo15Context(CausiloTable):
 
     def _frame(self, frame):
         if self.label_columns:
-            if isinstance(frame, TableTensor):
+            if isinstance(frame, TabTensor):
                 return frame.map_categories(self.label_columns, _label)
             frame = frame.copy(deep=False)
             for c in self.label_columns:

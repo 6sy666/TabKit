@@ -59,7 +59,7 @@ class LightPFNBackbone(LightPFNFamilyBackbone):
         return LightPFNMemberCache(self, state, stream_from_cpu=stream_from_cpu)
 
 
-class LightPFNForTabularClassification(LightPFNBackbone):
+class LightPFNForTabClassification(LightPFNBackbone):
     attention_readouts = {"decoder": "network.decoder"}
     row_embedding_site = ("network.decoder", 2)
     classification_output = "logits"
@@ -67,7 +67,7 @@ class LightPFNForTabularClassification(LightPFNBackbone):
     task = "classification"
 
 
-class LightPFNForTabularRegression(LightPFNBackbone):
+class LightPFNForTabRegression(LightPFNBackbone):
     row_embedding_site = ("network.reg.head", 0)
     regression_output = "quantiles"
     task = "regression"

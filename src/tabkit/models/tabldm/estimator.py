@@ -1,7 +1,7 @@
-from ...estimator import NativeTableModel
+from ...estimator import NativeTabEstimator
 
 
-class TabLDMModel(NativeTableModel):
+class TabLDMModel(NativeTabEstimator):
     model_name = "Xiaomi-TabLDM"
     extra = "tabldm"
     supports_distribution = True

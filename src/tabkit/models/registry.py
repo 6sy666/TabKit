@@ -37,26 +37,35 @@ class Variant:
 @dataclass(frozen=True, kw_only=True)
 class Architecture:
     module: str
-    config: str
+    prefix: str
     backbone: str
-    classification: str | None = None
-    regression: str | None = None
+    tasks: tuple[str, ...] = ("classification", "regression")
     inference_module: str | None = None
     context_kind: str
     managed_cache: bool = True
     attention_site: AttentionSite | None = None
     variants: tuple[Variant, ...]
 
+    @property
+    def config(self):
+        return f"{self.prefix}Config"
+
+    @property
+    def classification(self):
+        return f"{self.prefix}ForTabClassification" if "classification" in self.tasks else None
+
+    @property
+    def regression(self):
+        return f"{self.prefix}ForTabRegression" if "regression" in self.tasks else None
+
     @classmethod
     def standard(cls, module, prefix, name, *, aliases=(), preset_kwargs=None, **options):
-        """Declare one dual-task model following the standard family file names."""
+        """Declare a single variant with conventional backbone and estimator names."""
         variant = Variant(name, f"{prefix}Model", aliases=aliases, preset_kwargs=preset_kwargs)
         return cls(
             module=module,
-            config=f"{prefix}Config",
+            prefix=prefix,
             backbone=f"{prefix}Backbone",
-            classification=f"{prefix}ForClassification",
-            regression=f"{prefix}ForRegression",
             variants=(variant,),
             **options,
         )
@@ -98,24 +107,14 @@ ARCHITECTURES = (
         attention_site=AttentionSite.context_rows("causilo.icl.rows"),
         preset_kwargs={"version": "1.0"},
     ),
-    Architecture(
-        module="tababax",
-        config="TabAbaxConfig",
-        backbone="TabAbaxBackbone",
-        classification="TabAbaxForTabularClassification",
-        regression="TabAbaxForTabularRegression",
+    Architecture.standard(
+        "tababax", "TabAbax", "TabAbax",
         context_kind="kv",
-        variants=(Variant("TabAbax", "TabAbaxModel"),),
     ),
-    Architecture(
-        module="tabh2o",
-        config="TabH2OConfig",
-        backbone="TabH2OBackbone",
-        classification="TabH2OForTabularClassification",
-        regression="TabH2OForTabularRegression",
+    Architecture.standard(
+        "tabh2o", "TabH2O", "TabH2O",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabh2o.icl.rows"),
-        variants=(Variant("TabH2O", "TabH2OModel"),),
     ),
     Architecture.standard(
         "lightpfn_2", "LightPFN2", "LightPFN-2",
@@ -123,15 +122,10 @@ ARCHITECTURES = (
         attention_site=AttentionSite.context_rows("lightpfn_2.icl.rows"),
         aliases=("LightPFN-2.0.1",),
     ),
-    Architecture(
-        module="lightpfn",
-        config="LightPFNConfig",
-        backbone="LightPFNBackbone",
-        classification="LightPFNForTabularClassification",
-        regression="LightPFNForTabularRegression",
+    Architecture.standard(
+        "lightpfn", "LightPFN", "LightPFN",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("lightpfn.icl.rows"),
-        variants=(Variant("LightPFN", "LightPFNModel"),),
     ),
     Architecture.standard(
         "sap_rpt_oss", "SAPRPTOSS", "SAP-RPT-OSS",
@@ -139,9 +133,9 @@ ARCHITECTURES = (
     ),
     Architecture(
         module="nori",
-        config="NoriConfig",
+        prefix="Nori",
         backbone="NoriBackbone",
-        regression="NoriForTabularRegression",
+        tasks=("regression",),
         context_kind="kv",
         variants=(
             Variant("Nori", "NoriModel", defaults={"size": "6m"}),
@@ -152,14 +146,11 @@ ARCHITECTURES = (
             ),
         ),
     ),
-    Architecture(
-        module="ftfm",
-        config="FTFMConfig",
-        backbone="FTFMBackbone",
-        classification="FTFMForTabularClassification",
+    Architecture.standard(
+        "ftfm", "FTFM", "FTFM",
+        tasks=("classification",),
         context_kind="kv",
         attention_site=AttentionSite.context_rows("ftfm.icl.rows"),
-        variants=(Variant("FTFM", "FTFMModel"),),
     ),
     Architecture.standard(
         "tabldm", "TabLDM", "Xiaomi-TabLDM",
@@ -176,13 +167,10 @@ ARCHITECTURES = (
             query_to_query=False,
         ),
     ),
-    Architecture(
-        module="orionmsp",
-        config="OrionMSPConfig",
-        backbone="OrionMSPBackbone",
-        classification="OrionMSPForTabularClassification",
+    Architecture.standard(
+        "orionmsp", "OrionMSP", "OrionMSP",
+        tasks=("classification",),
         context_kind="repr",
-        variants=(Variant("OrionMSP", "OrionMSPModel"),),
     ),
     Architecture.standard(
         "tabswift", "TabSwift", "TabSwift",
@@ -199,22 +187,15 @@ ARCHITECTURES = (
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabfm.icl.rows"),
     ),
-    Architecture(
-        module="inpriora",
-        config="InprioraConfig",
-        backbone="InprioraBackbone",
-        classification="InprioraForTabularClassification",
-        regression="InprioraForTabularRegression",
+    Architecture.standard(
+        "inpriora", "Inpriora", "Inpriora",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("inpriora.icl.rows"),
-        variants=(Variant("Inpriora", "InprioraModel"),),
     ),
     Architecture(
         module="kumo",
-        config="KumoConfig",
+        prefix="Kumo",
         backbone="KumoModel",
-        classification="KumoForTabularClassification",
-        regression="KumoForTabularRegression",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("kumo.icl.rows"),
         variants=(
@@ -240,10 +221,8 @@ ARCHITECTURES = (
     ),
     Architecture(
         module="seldon",
-        config="SeldonConfig",
+        prefix="Seldon",
         backbone="SeldonBackbone",
-        classification="SeldonForClassification",
-        regression="SeldonForRegression",
         context_kind="context_states",
         attention_site=AttentionSite.context_rows("seldon.icl.rows"),
         variants=(
@@ -261,10 +240,8 @@ ARCHITECTURES = (
     ),
     Architecture(
         module="tabpfn_v2_5",
-        config="TabPFNV25Config",
+        prefix="TabPFNV25",
         backbone="TabPFNV25Model",
-        classification="TabPFNV25ForTabularClassification",
-        regression="TabPFNV25ForTabularRegression",
         inference_module="tabpfn_v2",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabpfn_v2_5.column.rows"),
@@ -276,10 +253,8 @@ ARCHITECTURES = (
     ),
     Architecture(
         module="tabpfn_v2_6",
-        config="TabPFNV26Config",
+        prefix="TabPFNV26",
         backbone="TabPFNV26Model",
-        classification="TabPFNV26ForTabularClassification",
-        regression="TabPFNV26ForTabularRegression",
         inference_module="tabpfn_v2",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabpfn_v2_6.column.rows"),
@@ -289,31 +264,24 @@ ARCHITECTURES = (
     ),
     Architecture(
         module="tabpfn_v2",
-        config="TabPFNV2Config",
+        prefix="TabPFNV2",
         backbone="TabPFNV2Model",
-        classification="TabPFNV2ForTabularClassification",
-        regression="TabPFNV2ForTabularRegression",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabpfn_v2.column.rows"),
         variants=(
             Variant("TabPFNv2", "TabPFNV2Estimator", preset_kwargs={"version": "v2"}),
         ),
     ),
-    Architecture(
-        module="tabicl",
-        config="TabICLConfig",
-        backbone="TabICLBackbone",
-        classification="TabICLForTabularClassification",
+    Architecture.standard(
+        "tabicl", "TabICL", "TabICL",
+        tasks=("classification",),
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabicl.icl.rows"),
-        variants=(Variant("TabICL", "TabICLModel"),),
     ),
     Architecture(
         module="tabicl_v2",
-        config="TabICLV2Config",
+        prefix="TabICLV2",
         backbone="TabICLV2Backbone",
-        classification="TabICLV2ForTabularClassification",
-        regression="TabICLV2ForTabularRegression",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabicl_v2.icl.rows"),
         variants=(Variant("TabICLv2", "TabICLv2Model"),),
@@ -325,10 +293,8 @@ ARCHITECTURES = (
     ),
     Architecture(
         module="tabpfn_v3_5",
-        config="TabPFN35Config",
+        prefix="TabPFN35",
         backbone="TabPFN35Backbone",
-        classification="TabPFN35ForClassification",
-        regression="TabPFN35ForRegression",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabpfn_v3_5.icl.rows"),
         variants=(
@@ -346,10 +312,8 @@ ARCHITECTURES = (
     ),
     Architecture(
         module="lattice",
-        config="LatticeConfig",
+        prefix="Lattice",
         backbone="LatticeBackbone",
-        classification="LatticeForClassification",
-        regression="LatticeForRegression",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("lattice.icl.rows"),
         variants=(
@@ -369,44 +333,26 @@ ARCHITECTURES = (
         "limix_2", "LimiX2", "LimiX-2-1016",
         context_kind="kv",
     ),
-    Architecture(
-        module="tabdpt",
-        config="TabDPTConfig",
-        backbone="TabDPTBackbone",
-        classification="TabDPTForTabularClassification",
-        regression="TabDPTForTabularRegression",
+    Architecture.standard(
+        "tabdpt", "TabDPT", "TabDPT",
         inference_module="_tabdpt_shared",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabdpt.icl.rows"),
-        variants=(Variant("TabDPT", "TabDPTModel", preset_kwargs={"version": "1.1"}),),
+        preset_kwargs={"version": "1.1"},
     ),
-    Architecture(
-        module="tabdpt_turbo",
-        config="TabDPTTurboConfig",
-        backbone="TabDPTTurboBackbone",
-        classification="TabDPTTurboForTabularClassification",
-        regression="TabDPTTurboForTabularRegression",
+    Architecture.standard(
+        "tabdpt_turbo", "TabDPTTurbo", "TabDPT-Turbo",
         inference_module="_tabdpt_shared",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabdpt_turbo.icl.rows"),
-        variants=(
-            Variant(
-                "TabDPT-Turbo", "TabDPTTurboModel", preset_kwargs={"version": "1.2"}
-            ),
-        ),
+        preset_kwargs={"version": "1.2"},
     ),
-    Architecture(
-        module="tabdpt_v1_3",
-        config="TabDPTv13Config",
-        backbone="TabDPTv13Backbone",
-        classification="TabDPTv13ForTabularClassification",
-        regression="TabDPTv13ForTabularRegression",
+    Architecture.standard(
+        "tabdpt_v1_3", "TabDPTv13", "TabDPT-1.3",
         inference_module="_tabdpt_shared",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabdpt_v1_3.icl.rows"),
-        variants=(
-            Variant("TabDPT-1.3", "TabDPTv13Model", preset_kwargs={"version": "1.3"}),
-        ),
+        preset_kwargs={"version": "1.3"},
     ),
 )
 

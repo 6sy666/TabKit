@@ -28,7 +28,7 @@ def main():
     args = parser.parse_args()
     classification = args.task == "classification"
     factory = (
-        tk.AutoModelForTabularClassification if classification else tk.AutoModelForTabularRegression
+        tk.AutoModelForTabClassification if classification else tk.AutoModelForTabRegression
     )
     if classification:
         x, y = load_wine(return_X_y=True, as_frame=True)
@@ -51,7 +51,7 @@ def main():
         )
     print(result)
     with torch.no_grad():
-        prediction = head.predict(tk.TabularTask(x, y, test_x))
+        prediction = head.predict(tk.TabTask(x, y, test_x))
     if classification:
         score = np.mean(prediction.labels == test_y.to_numpy())
     else:

@@ -128,7 +128,7 @@ def test_tensor_query_reuses_fitted_steps_and_aligns_classes(table):
         assert not members.values[..., 1].any()
         assert ctx.get_embeddings(query, layer=-1).shape == (len(query), 64)
         for _ in range(2):
-            table_query = tk.TableTensor.from_tensor(values, columns=("s", "n"))
+            table_query = tk.TabTensor.from_tensor(values, columns=("s", "n"))
             output = ctx.predict_tensor(
                 table_query, return_logits=True, return_members=True, return_embeddings=True
             )
@@ -223,7 +223,7 @@ def test_context_selection_precedes_fitted_steps_and_survives_replay(table, tmp_
     reference = make("classification", processing=processing).fit(
         train.iloc[positions], labels.iloc[positions]
     )
-    x = tk.TableTensor.from_pandas(train) if tensor else train
+    x = tk.TabTensor.from_pandas(train) if tensor else train
     with tk.record_inference() as trace:
         replay.fit(x, labels)
         actual = replay.predict_proba(query)
@@ -244,7 +244,7 @@ def test_context_selectors_are_positional_and_fit_local(table):
     make, train, _ = table
     x = train.assign(time=[1, 2, 1, 5, 5, 3] * 3)
     y = np.array([0] * 14 + [1] * 3 + [2])
-    for frame in (x, tk.TableTensor.from_pandas(x)):
+    for frame in (x, tk.TabTensor.from_pandas(x)):
         model = make("classification", context_selector=tk.StratifiedContext(6, seed=9))
         indices = model.fit(frame, y).context_indices_
         assert len(indices) == 6 and set(y[indices]) == {0, 1, 2}
@@ -283,7 +283,7 @@ def test_custom_context_selector_replaces_family_sampling(monkeypatch):
     assert prepared.frame.index.tolist() == [2, 4]
     np.testing.assert_allclose(prepared.targets, [-1.0, 1.0])
     categories = x.assign(city=pd.Categorical(["held-out", "b", "a"], ordered=True))
-    for frame in (categories, tk.TableTensor.from_pandas(categories)):
+    for frame in (categories, tk.TabTensor.from_pandas(categories)):
         selected = prepare_profile_inputs(
             "Inpriora", "regression", frame, y,
             {"column_types": "category_codes", "context_selector": tk.IndexContext([2, 1])}, 17,
@@ -315,20 +315,20 @@ def test_builtin_steps_fit_support_once_for_both_table_types(encoding, monkeypat
         "frequency": [[0.5], [0.0], [0.0]],
         "one_hot": [[0, 1], [0, 0], [0, 0]],
     }[encoding]
-    monkeypatch.setattr(tk.TableTensor, "to_pandas", lambda *_: pytest.fail("unexpected fallback"))
+    monkeypatch.setattr(tk.TabTensor, "to_pandas", lambda *_: pytest.fail("unexpected fallback"))
     monkeypatch.setattr(
-        tk.TableTensor, "series", lambda *_: pytest.fail("unexpected column decode")
+        tk.TabTensor, "series", lambda *_: pytest.fail("unexpected column decode")
     )
-    for x in (support, tk.TableTensor.from_pandas(support)):
+    for x in (support, tk.TabTensor.from_pandas(support)):
         train, fitted = fit_features(x, steps)
         assert train.index.equals(support.index)
         assert "constant" not in train.columns
-        for q in (query, tk.TableTensor.from_pandas(query)):
+        for q in (query, tk.TabTensor.from_pandas(query)):
             result = fitted.transform(q)
             assert result.index.equals(query.index)
             assert tuple(result.columns) == tuple(train.columns)
             matrix = (
-                result.host_array() if isinstance(result, tk.TableTensor) else result.to_numpy()
+                result.host_array() if isinstance(result, tk.TabTensor) else result.to_numpy()
             )
             np.testing.assert_array_equal(matrix[:, 0], [3, 5, 2])
             np.testing.assert_array_equal(matrix[:, 1:], expected)
@@ -339,21 +339,21 @@ def test_column_dispatch_uses_support_types_statistics_and_order(monkeypatch):
     x = pd.DataFrame({"a": [1.0, 3.0, None], "b": ["x", "x", "y"], "c": [1, 2, 3]})
     q = pd.DataFrame({"c": [3], "b": [8], "a": [np.nan]}, index=[17])
     pipeline = tk.Sequential(tk.Dispatch(numerical="impute_mean", categorical="frequency"))
-    monkeypatch.setattr(tk.TableTensor, "to_pandas", lambda *_: pytest.fail("unexpected fallback"))
-    for support in (x, tk.TableTensor.from_pandas(x)):
+    monkeypatch.setattr(tk.TabTensor, "to_pandas", lambda *_: pytest.fail("unexpected fallback"))
+    for support in (x, tk.TabTensor.from_pandas(x)):
         fitted = pipeline.fit_transform(support)
         assert tuple(fitted.columns) == ("a", "b", "c")
-        for query in (q, tk.TableTensor.from_pandas(q)):
+        for query in (q, tk.TabTensor.from_pandas(q)):
             result = pipeline.transform(query)
             assert result.index.equals(q.index)
-            values = result.numeric_array() if isinstance(result, tk.TableTensor) else result.to_numpy()
+            values = result.numeric_array() if isinstance(result, tk.TabTensor) else result.to_numpy()
             np.testing.assert_array_equal(values, [[2.0, 0.0, 3.0]])
     with pytest.raises(ValueError, match="Dispatch"):
         tk.ProcessingRecipe(feature_steps=({"typo": "frequency"},))
 
 
 def test_sequential_fits_support_only_and_inverts_targets():
-    combined = tk.TableTensor.from_pandas(
+    combined = tk.TabTensor.from_pandas(
         pd.DataFrame({"x": [1.0, 3.0, 900.0, np.nan]}), support_rows=2
     )
     pipeline = tk.Sequential("impute_mean")
@@ -376,7 +376,7 @@ def test_parameterized_feature_steps_share_support_projection_and_keep_gradients
         {"name": "select", "columns": ["bias", "group", "x"]},
         tk.Dispatch(numerical={"name": "pca", "n_components": 1}, categorical="frequency"),
     )
-    combined = tk.TableTensor.from_pandas(frame, support_rows=3)
+    combined = tk.TabTensor.from_pandas(frame, support_rows=3)
     result = pipeline.fit_transform(combined)
     assert result.columns == ("group", "pca__0") and result.support_rows == 3
     np.testing.assert_allclose(result.numeric_array(), [[2 / 3, -2], [2 / 3, 0], [1 / 3, 2], [0, 4]])
@@ -384,7 +384,7 @@ def test_parameterized_feature_steps_share_support_projection_and_keep_gradients
     fitted.fit(frame.iloc[:3])
     pd.testing.assert_frame_equal(fitted.transform(frame), result.to_pandas())
     x = torch.tensor([[6.0, 1e6, 1.0, 0.0]], requires_grad=True)
-    query = tk.TableTensor.from_tensor(x, columns=frame.columns)
+    query = tk.TabTensor.from_tensor(x, columns=frame.columns)
     projected = fitted.transform(query).numeric_values(["pca__0"])
     grad, = torch.autograd.grad(projected.sum(), x)
     torch.testing.assert_close(grad, torch.tensor([[1.0, 0.0, 0.0, 0.0]]))
@@ -400,15 +400,15 @@ def test_calendar_expands_only_typed_dates_in_local_time(table, monkeypatch):
     expected = tk.Sequential("calendar").fit_transform(frame)
     assert expected.iloc[0].tolist() == [2026, 1, 1, 3, "2026-01-01"]
     assert expected.iloc[1, :4].isna().all()
-    actual = tk.Sequential("calendar").fit_transform(tk.TableTensor.from_pandas(frame))
+    actual = tk.Sequential("calendar").fit_transform(tk.TabTensor.from_pandas(frame))
     pd.testing.assert_frame_equal(actual.to_pandas(), expected)
     make, x, q = table
     x = x.assign(date=pd.date_range("2026-01-01", periods=len(x)))
     q = q.assign(date=pd.date_range("2026-02-01", periods=len(q)))
     model = make("classification", feature_transform="calendar")
-    monkeypatch.setattr(tk.TableTensor, "to_pandas", lambda *_: pytest.fail("full table decode"))
-    model.fit(tk.TableTensor.from_pandas(x), np.arange(len(x)) % 2)
-    assert np.isfinite(model.predict_proba(tk.TableTensor.from_pandas(q))).all()
+    monkeypatch.setattr(tk.TabTensor, "to_pandas", lambda *_: pytest.fail("full table decode"))
+    model.fit(tk.TabTensor.from_pandas(x), np.arange(len(x)) % 2)
+    assert np.isfinite(model.predict_proba(tk.TabTensor.from_pandas(q))).all()
 
 
 def test_tensor_feature_statistics_preserve_nullable_values_and_sliced_vocabularies():
@@ -420,7 +420,7 @@ def test_tensor_feature_statistics_preserve_nullable_values_and_sliced_vocabular
         "unique": [2**54, 2**54 + 1, 2**54, 2**54, 2**54],
         "group": ["z", "a", "z", None, "held-out"],
     })
-    table = tk.TableTensor.from_pandas(frame)
+    table = tk.TabTensor.from_pandas(frame)
     for impute in ("impute_median", "impute_mean"):
         prepared, plan = fit_features(table[:4], (impute, "frequency", "drop_constant"))
         assert prepared.columns == ("count", "unique", "group")
@@ -451,9 +451,9 @@ def test_builtin_steps_keep_table_encoding_and_native_member_settings(table, mon
     y = np.arange(len(x)) % 2
     model = make("classification", processing=recipe)
     reference = model.fit(x, y).predict_proba(q)
-    monkeypatch.setattr(tk.TableTensor, "to_pandas", lambda *_: pytest.fail("unexpected fallback"))
-    typed = make("classification", processing=recipe).fit(tk.TableTensor.from_pandas(x), y)
-    np.testing.assert_array_equal(typed.predict_proba(tk.TableTensor.from_pandas(q)), reference)
+    monkeypatch.setattr(tk.TabTensor, "to_pandas", lambda *_: pytest.fail("unexpected fallback"))
+    typed = make("classification", processing=recipe).fit(tk.TabTensor.from_pandas(x), y)
+    np.testing.assert_array_equal(typed.predict_proba(tk.TabTensor.from_pandas(q)), reference)
     assert typed.recipe.processing["features"]["outlier_threshold"] == 2.5
 
 
@@ -501,8 +501,8 @@ def test_composable_recipe_is_fold_local_and_roundtrips(table, tmp_path, monkeyp
     assert model.processing_recipe == recipe
     events = []
     with tk.inference_callback(events.append):
-        model.fit(tk.TableTensor.from_pandas(x), x.n)
-        result = model.predict(tk.TableTensor.from_pandas(q))
+        model.fit(tk.TabTensor.from_pandas(x), x.n)
+        result = model.predict(tk.TabTensor.from_pandas(q))
     io = model.inference_info()["table_io"]
     for phase in ("fit", "query"):
         assert io[phase]["pandas_fallback"] == "feature_transform"
@@ -535,7 +535,7 @@ def test_tensor_feature_extension_receives_isolated_tables(table, monkeypatch):
 
     class Scale:
         def fit(self, frame):
-            assert isinstance(frame, tk.TableTensor)
+            assert isinstance(frame, tk.TabTensor)
             frame.dense()[0].zero_()  # A third-party processor cannot mutate caller-owned data.
 
         def transform(self, frame):
@@ -548,7 +548,7 @@ def test_tensor_feature_extension_receives_isolated_tables(table, monkeypatch):
     train, query = (torch.tensor(t.to_numpy(), dtype=torch.float32) for t in (x, q))
     expected = make("classification").fit(2 * train, y).predict_proba(2 * query)
     original = train.clone(), query.clone()
-    monkeypatch.setattr(tk.TableTensor, "to_pandas", lambda *_: pytest.fail("unexpected fallback"))
+    monkeypatch.setattr(tk.TabTensor, "to_pandas", lambda *_: pytest.fail("unexpected fallback"))
     fitted = make("classification", feature_transform="scale").fit(train, y)
     np.testing.assert_allclose(fitted.predict_proba(query), expected)
     assert calls[0] == len(x) and sum(calls[1:]) == len(q)
@@ -609,7 +609,7 @@ def test_member_predictions_preserve_classes_batches_and_callbacks(
 def test_regression_output_coordinates_match_the_scoring_stage(table, tiny_weights):
     make, x, q = table
     y = np.arange(len(x), dtype=np.float32)
-    head = tk.AutoModelForTabularRegression.from_native_checkpoint(
+    head = tk.AutoModelForTabRegression.from_native_checkpoint(
         "Kumo-Small", weights=tiny_weights
     )
     rows = torch.tensor(pd.concat([x, q]).to_numpy(), dtype=torch.float32)
@@ -806,7 +806,7 @@ def test_query_dependent_context_groups_and_aligns(table):
         np.testing.assert_array_equal(labels, y)
         return selections
 
-    task = tk.TabularTask(x, y, q.iloc[:, ::-1], y_query=["unseen"] * len(q))
+    task = tk.TabTask(x, y, q.iloc[:, ::-1], y_query=["unseen"] * len(q))
     with tk.inference_callback(calls.append, stages="context"):
         result, rows = model.predict_with_context(task, selector=select, return_indices=True)
     assert len(calls) == 1 and rows == tuple(selections)
@@ -827,7 +827,7 @@ def test_nearest_context_and_attention_follow_support_positions(table):
     values = torch.tensor(x[["n"]].to_numpy(copy=True))
     queries = torch.tensor([[2.5], [15.0], [2.5]])
     preds, indices = model.predict_with_context(
-        tk.TabularTask(values, y, queries),
+        tk.TabTask(values, y, queries),
         selector=tk.NearestContext(6, batch_size=1), return_indices=True,
     )
     assert indices == (tuple(range(6)), tuple(range(12, 18)), tuple(range(6)))
@@ -869,6 +869,6 @@ def test_multioutput_contexts_and_support_gradients(table):
     head = base.backend_.head
     support = torch.tensor(x.to_numpy(copy=True), requires_grad=True)
     labels = torch.tensor(x.n.to_numpy(copy=True), requires_grad=True)
-    out = head.forward_episode(tk.TabularTask(support, labels, query, y_query=["unused"]))
+    out = head.forward_episode(tk.TabTask(support, labels, query, y_query=["unused"]))
     for grad in torch.autograd.grad(out.scores[0, 0], (support, labels, query)):
         assert grad.isfinite().all() and grad.abs().max() > 0

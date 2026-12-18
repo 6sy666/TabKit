@@ -10,13 +10,13 @@ import torch
 from .._table_views import with_table_views
 from ...context import CacheBlock, ManagedCache, PreparedContext, icl_cache_mode
 from ...estimator import _features
-from ...modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from ...nn.attention import ICLRowAttention
 from ...task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
     RegressionPrediction,
-    TableSchema,
+    TabSchema,
     quantile_levels,
 )
 
@@ -30,7 +30,7 @@ class CausiloTable(ManagedCache):
         if cache:
             attention = head.network.prediction.layers[0].attention
             self.kind = icl_cache_mode(cache_mode, attention.heads, kv_dtype=attention.storage)
-        self.schema, frame = TableSchema.fit(x, categorical_columns, preserve_tensor=True)
+        self.schema, frame = TabSchema.fit(x, categorical_columns, preserve_tensor=True)
         self.groups = []
         self.member_ids = []
         self.fit(_features(frame, self.schema), y, cache, stream_from_cpu, **options)
@@ -80,7 +80,7 @@ class CausiloTable(ManagedCache):
         )
 
 
-class CausiloTaskHead(SupportSetPredictionMixin, TabFoundationModel):
+class CausiloTaskHead(SupportSetPredictionMixin, TabModel):
     tensor_query_requires = {}
     supports_input_grad = True
     supports_distribution = True

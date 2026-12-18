@@ -3,11 +3,11 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ...configuration import ProcessingPFNConfig
+from ...configuration import TabProcessingConfig
 
 
 @dataclass(frozen=True, kw_only=True)
-class SAPRPTOSSConfig(ProcessingPFNConfig):
+class SAPRPTOSSConfig(TabProcessingConfig):
     model_type: ClassVar[str] = "sap_rpt_oss"
     postprocessing_defaults = {"average_logits": False}
     size: str = "base"

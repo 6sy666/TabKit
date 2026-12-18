@@ -9,7 +9,7 @@ import torch
 from ...callbacks import observe_members
 from ...context import CacheBlock, MemberBatchContext, PreparedContext
 from ...postprocessing import mean_array_members, mean_members, normalize_member_probabilities
-from ...task import ClassificationPrediction, TableSchema, context_labels, regression_targets
+from ...task import ClassificationPrediction, TabSchema, context_labels, regression_targets
 from .data.sentence_embedder import SentenceEmbedder
 from .data.tokenizer import Tokenizer
 from .inference import MINILM_REVISION
@@ -214,7 +214,7 @@ class SAPRPTSupport(MemberBatchContext):
 def prepare_support(head, x, y, categorical_columns, recipe, query_chunk_size):
     if recipe != "official":
         raise ValueError(f"Unknown SAP-RPT-OSS recipe {recipe!r}")
-    schema, frame = TableSchema.fit(x, categorical_columns)
+    schema, frame = TabSchema.fit(x, categorical_columns)
     labels = (
         context_labels(y, len(frame)) if head.task == "classification"
         else regression_targets(y, len(frame))

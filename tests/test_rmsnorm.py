@@ -41,10 +41,10 @@ def test_instance_backend_and_checkpoint(tmp_path, monkeypatch):
         num_icl_layers=1,
         rmsnorm_backend=name,
     )
-    model = tk.AutoModelForTabularClassification.from_config(cfg).eval()
+    model = tk.AutoModelForTabClassification.from_config(cfg).eval()
     model.save_pretrained(tmp_path)
-    own = tk.AutoModelForTabularClassification.from_pretrained(tmp_path)
-    other = tk.AutoModelForTabularClassification.from_pretrained(
+    own = tk.AutoModelForTabClassification.from_pretrained(tmp_path)
+    other = tk.AutoModelForTabClassification.from_pretrained(
         tmp_path, rmsnorm_backend="torch"
     )
     args = (

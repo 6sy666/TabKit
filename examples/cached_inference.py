@@ -20,8 +20,8 @@ def main():
 
     x, y = load_wine(return_X_y=True, as_frame=True)
     x_train, x_test, y_train, _ = train_test_split(x, y, stratify=y, random_state=42)
-    context = tk.TableTensor.from_pandas(x_train)
-    queries = tk.TableTensor.from_pandas(x_test)
+    context = tk.TabTensor.from_pandas(x_train)
+    queries = tk.TabTensor.from_pandas(x_test)
 
     options = {"cache_mode": args.cache_mode} if args.cache_mode else {}
     model = tk.AutoModel.from_name(args.model, task="classification", device=args.device, **options)

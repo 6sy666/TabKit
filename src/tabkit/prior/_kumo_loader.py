@@ -21,7 +21,7 @@ from sdm.prior.tabular.transform._table import (
 )
 from torch.utils.data import get_worker_info
 
-from ..batch import TableEpisode
+from ..batch import TabEpisode
 from ._base import bounds
 from ._kumo_recipe import make_prior
 from .kumo import KumoPrior
@@ -40,7 +40,7 @@ MAX_COLUMNS_LADDER = (
 )
 
 
-def episodes(config: KumoPrior) -> Iterator[TableEpisode]:
+def episodes(config: KumoPrior) -> Iterator[TabEpisode]:
     prior = make_prior(Task(config.task), **config.prior_options)
     columns = UniformInt(*bounds(config.num_columns))
     prior.schema_sampler.num_columns = columns
@@ -100,7 +100,7 @@ def episodes(config: KumoPrior) -> Iterator[TableEpisode]:
                 y = (y - context.mean()) / torch.where(scale < 1e-8, 1.0, scale)
             else:
                 labels = tuple(range(int(y[:split].max()) + 1))
-            yield TableEpisode(x, y[:split], categorical, y[split:], labels)
+            yield TabEpisode(x, y[:split], categorical, y[split:], labels)
 
 
 def _sample_dataset(

@@ -10,16 +10,16 @@ import pytest
 import torch
 
 from tabkit import (
-    AutoModelForTabularClassification,
-    AutoModelForTabularRegression,
+    AutoModelForTabClassification,
+    AutoModelForTabRegression,
     SAPRPTOSSConfig,
-    TabularTask,
+    TabTask,
 )
 
 
 FACTORIES = {
-    "classification": AutoModelForTabularClassification,
-    "regression": AutoModelForTabularRegression,
+    "classification": AutoModelForTabClassification,
+    "regression": AutoModelForTabRegression,
 }
 
 
@@ -27,7 +27,7 @@ FACTORIES = {
     "task,name", [("classification", "risk_level"), ("regression", "blood_pressure")]
 )
 def test_sap_fit_passes_series_name_to_backend(monkeypatch, task, name):
-    from tabkit.inference.table import TableInference
+    from tabkit.inference.table import TabInference
 
     frame = pd.DataFrame(
         {"age": [23, 56], "TARGET": ["a", "b"], "TARGET_": [1, 2]}, index=[3, 9]
@@ -47,7 +47,7 @@ def test_sap_fit_passes_series_name_to_backend(monkeypatch, task, name):
             pd.testing.assert_index_equal(x.index, y.index)
         received.append(y)
 
-    monkeypatch.setattr(TableInference, "fit", capture)
+    monkeypatch.setattr(TabInference, "fit", capture)
 
     model.fit(frame, pd.Series(values, index=frame.index, name=name))
     model.fit(frame, np.asarray(values))
@@ -126,7 +126,7 @@ def test_initialized_structure_and_reload_without_sdk(task, monkeypatch, tmp_pat
     config = SAPRPTOSSConfig(task=task, size="tiny", num_estimators=1, text_encoder_path=str(text))
     model = factory.from_config(config).eval()
     train, targets, query = table(task)
-    episode = TabularTask(train, targets, query)
+    episode = TabTask(train, targets, query)
     result = model.predict(episode)
     model.save_pretrained(tmp_path)
     new = factory.from_pretrained(tmp_path).predict(episode)

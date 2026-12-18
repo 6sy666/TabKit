@@ -12,7 +12,7 @@ import pandas as pd
 from sklearn.preprocessing import PowerTransformer
 
 from ...preprocessing.sklearn import TransformToNumerical
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 
 NORM_METHODS = ("none", "power")
 OUTLIER_THRESHOLD = 4.0
@@ -31,9 +31,9 @@ class Member:
     flipped: bool
 
 
-def column_kinds(X: pd.DataFrame | TableTensor) -> dict:
+def column_kinds(X: pd.DataFrame | TabTensor) -> dict:
     """Each column's kind: "categorical", "numeric" or None (unsupported)."""
-    if isinstance(X, TableTensor):
+    if isinstance(X, TabTensor):
         mapping = {"categorical": "categorical", "numerical": "numeric"}
         return {c: mapping.get(kind) for c, kind in X.types.items()}
     categorical = set(X.select_dtypes(include=CATEGORICAL_DTYPES).columns)
@@ -64,7 +64,7 @@ def fit_encoder(X_train):
 
 def _nan_for_na(X):
     """Replace pandas NA in categorical columns before sklearn sees the data."""
-    if isinstance(X, TableTensor):
+    if isinstance(X, TabTensor):
         return X
     labels = X.select_dtypes(include=CATEGORICAL_DTYPES).columns
     if labels.empty:

@@ -206,10 +206,10 @@ class _TabPFNV2Head(TabPFNTaskMixin, TabPFNV2Model):
         )
 
 
-class TabPFNV2ForTabularClassification(_TabPFNV2Head):
+class TabPFNV2ForTabClassification(_TabPFNV2Head):
     task = "classification"
 
 
-class TabPFNV2ForTabularRegression(_TabPFNV2Head):
+class TabPFNV2ForTabRegression(_TabPFNV2Head):
     supports_distribution = True
     task = "regression"

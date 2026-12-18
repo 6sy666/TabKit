@@ -13,7 +13,7 @@ from torch import nn
 
 from ...fit_offload import offloading_fit
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from ...nn.attention import configure_attention_layer, group_setting
 from ...nn.rotary import RotaryEmbedding
 from ...postprocessing import QuantileToDistribution
@@ -245,7 +245,7 @@ class LatticeNetwork(TabICLNetworkBase):
             yield stage_config_on_device(config.ICL_CONFIG, rows.device)
 
 
-class LatticeBackbone(TabFoundationModel):
+class LatticeBackbone(TabModel):
     supports_input_grad = True
     config_class = LatticeConfig
     uses_categorical_mask = True
@@ -339,10 +339,10 @@ class _LatticeHead(SupportSetPredictionMixin, LatticeBackbone):
         )
 
 
-class LatticeForClassification(_LatticeHead):
+class LatticeForTabClassification(_LatticeHead):
     task = "classification"
 
 
-class LatticeForRegression(_LatticeHead):
+class LatticeForTabRegression(_LatticeHead):
     task = "regression"
     supports_distribution = True

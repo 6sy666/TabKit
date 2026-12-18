@@ -9,7 +9,7 @@ import pandas as pd
 from pandas.api.types import infer_dtype, is_bool_dtype, is_numeric_dtype
 from sklearn.utils.validation import check_array
 
-from ....table_tensor import TableTensor
+from ....tab_tensor import TabTensor
 from .categorical import CategoricalEncoder
 from .columns import CanonicalColumns
 from .schema import check_feature_count, check_feature_types, named_column_positions, table_shape
@@ -29,7 +29,7 @@ def _to_float_array(table):
 
 
 def _categorical_columns(table) -> tuple[int, ...]:
-    if isinstance(table, TableTensor):
+    if isinstance(table, TabTensor):
         return tuple(i for i, kind in enumerate(table.types.values()) if kind == "categorical")
     if isinstance(table, pd.DataFrame):
         return tuple(
@@ -45,7 +45,7 @@ def _categorical_columns(table) -> tuple[int, ...]:
 
 
 def _select_columns(table, indices: tuple[int, ...], width: int):
-    if isinstance(table, TableTensor):
+    if isinstance(table, TabTensor):
         return table.host_array(table.columns[i] for i in indices)
     if len(indices) == width:
         return table
@@ -71,7 +71,7 @@ class InputLayout:
     def from_table(cls, table) -> InputLayout:
         _, width = table_shape(table)
         check_feature_types(table)
-        names = tuple(table.columns) if isinstance(table, (pd.DataFrame, TableTensor)) else None
+        names = tuple(table.columns) if isinstance(table, (pd.DataFrame, TabTensor)) else None
         if isinstance(table, pd.DataFrame) and not table.columns.is_unique:
             raise ValueError("DataFrame columns must have unique names")
         categorical = _categorical_columns(table)

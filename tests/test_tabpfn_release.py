@@ -38,7 +38,7 @@ def test_shared_member_rows_keep_fp64_selection_and_hash_across_blocks(monkeypat
     pytest.importorskip("skrub")
     from tabkit.models._tabpfn_shared import fingerprints, model_input
     from tabkit.models._tabpfn_shared.official_recipe.members import (
-        TableEncoder,
+        TabEncoder,
     )
     from tabkit.models.tabpfn_v3_5.processing_tabpfn_v3_5 import TabPFN35Member
 
@@ -61,15 +61,15 @@ def test_shared_member_rows_keep_fp64_selection_and_hash_across_blocks(monkeypat
         FINGERPRINT_FEATURE=True,
         OUTLIER_REMOVAL_STD=None,
     )
-    encoder = TableEncoder(config, [1])
+    encoder = TabEncoder(config, [1])
     train = encoder.fit_transform(frame, use_float32=TabPFN35Member.use_float32)
     assert train.dtype == np.float32
     assert np.ptp(train[:, 0]) == 0
     np.testing.assert_array_equal(encoder.nonconstant, [True, True, False])
-    typed = TableEncoder(config, [1])
+    typed = TabEncoder(config, [1])
     with tk.record_inference() as trace:
         tensor_train = typed.fit_transform(
-            tk.TableTensor.from_pandas(frame), use_float32=TabPFN35Member.use_float32
+            tk.TabTensor.from_pandas(frame), use_float32=TabPFN35Member.use_float32
         )
     assert trace.table_conversions["cpu->series"] == 1  # Only the declared category.
     np.testing.assert_array_equal(tensor_train, train)
@@ -77,8 +77,8 @@ def test_shared_member_rows_keep_fp64_selection_and_hash_across_blocks(monkeypat
     assert typed.cats == encoder.cats
 
     ids = pd.DataFrame({"group": 2**54 + np.arange(3)})
-    labels = TableEncoder(config, [0])
-    codes = labels.fit_transform(tk.TableTensor.from_pandas(ids))
+    labels = TabEncoder(config, [0])
+    codes = labels.fit_transform(tk.TabTensor.from_pandas(ids))
     np.testing.assert_array_equal(codes[:, 0], [0, 1, 2])
     np.testing.assert_array_equal(labels.transform(ids + 1)[:, 0], [1, 2, -1])
 
@@ -212,7 +212,7 @@ def tiny_architecture():
 def test_native_transform_override_reaches_cached_and_joint_views(table, tiny_architecture):
     x, q = table
     y = targets(x, "classification")
-    head = tk.AutoModelForTabularClassification.from_name(
+    head = tk.AutoModelForTabClassification.from_name(
         "TabPFN-3.5-Fast", interface="native", architecture=tiny_architecture,
         num_estimators=3, member_transforms=("rank_gaussian", "power"),
     ).eval()
@@ -233,7 +233,7 @@ def test_custom_processing_and_both_cache_formats(table, tiny_architecture, task
     y = targets(x, task)
     if task == "regression":
         y += 1e8  # A float32 inverse would lose the variation around the target mean.
-    factory = tk.AutoModelForTabularClassification if task == "classification" else tk.AutoModelForTabularRegression
+    factory = tk.AutoModelForTabClassification if task == "classification" else tk.AutoModelForTabRegression
     head = factory.from_name(
         "TabPFN-3.5-Fast", interface="native", architecture=tiny_architecture,
         num_estimators=2, estimator_batch_size=2, preprocessing={"transforms": ["identity", "power"]},
@@ -251,7 +251,7 @@ def test_custom_processing_and_both_cache_formats(table, tiny_architecture, task
             assert cached.kind == mode
             actual = values(cached)
             np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
-            result = cached.predict_tensor(tk.TableTensor.from_pandas(q))
+            result = cached.predict_tensor(tk.TabTensor.from_pandas(q))
             np.testing.assert_allclose(result.scores, actual, rtol=0, atol=1e-6)
 
 
@@ -265,9 +265,9 @@ def test_native_model_and_cache_without_sdk(table, tiny_architecture, task, monk
     y = targets(x, task)
     arch = tiny_architecture
     factory = (
-        tk.AutoModelForTabularRegression
+        tk.AutoModelForTabRegression
         if task == "regression"
-        else tk.AutoModelForTabularClassification
+        else tk.AutoModelForTabClassification
     )
     head = factory.from_name(
         "TabPFN-3.5-Fast", interface="native", architecture=arch
@@ -303,7 +303,7 @@ def test_native_model_and_cache_without_sdk(table, tiny_architecture, task, monk
 
         monkeypatch.setattr(backbone.network.heads, "forward", unexpected_decoder)
         torch.testing.assert_close(backbone(rows, labels), expected_hidden)
-    expected = head.predict(tk.TabularTask(x, y, q))
+    expected = head.predict(tk.TabTask(x, y, q))
     attr = "mean" if task == "regression" else "probabilities"
     for mode in ("auto", "repr"):
         with head.prepare_context(x, y, cache_mode=mode) as ctx:
@@ -731,7 +731,7 @@ def test_tabpfn_kv_precision_survives_member_staging_and_pickle(table, tiny_arch
     from tabkit.models._tabpfn_shared.processing import _unpack
 
     x, q = table
-    model = tk.AutoModelForTabularClassification.from_name(
+    model = tk.AutoModelForTabClassification.from_name(
         "TabPFN-3.5-Fast",
         interface="native",
         num_estimators=2,

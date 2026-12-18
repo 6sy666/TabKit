@@ -15,7 +15,7 @@ from torch.nn import functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from ...nn.attention import ICLRowAttention
 from ...nn.transformer import GELUFeedForward
 from .configuration_ftfm import FTFMConfig
@@ -362,7 +362,7 @@ class TensorContext(NamedTuple):
     readout: ReadoutContext
 
 
-class FTFMBackbone(TabFoundationModel):
+class FTFMBackbone(TabModel):
     """FTFM-1 row representations for prepared numeric tensors of shape (B, N, F)."""
     supports_input_grad = True
     feature_embedding_site = FeatureSite("readout.norm_cells")
@@ -408,7 +408,7 @@ class FTFMBackbone(TabFoundationModel):
         return model.eval()
 
 
-class FTFMForTabularClassification(SupportSetPredictionMixin, FTFMBackbone):
+class FTFMForTabClassification(SupportSetPredictionMixin, FTFMBackbone):
     """Return vote scores for each query row and checkpoint class slot."""
 
     task = "classification"

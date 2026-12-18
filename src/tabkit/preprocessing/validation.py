@@ -54,7 +54,7 @@ def _get_feature_names(X):
     if feature_names is None or len(feature_names) == 0:
         return None
 
-    # The public TableSchema already aligns arbitrary unique labels, including
+    # The public TabSchema already aligns arbitrary unique labels, including
     # mixed integer/string labels. Only expose the sklearn attribute for strings.
     if all(isinstance(name, str) for name in feature_names):
         return feature_names

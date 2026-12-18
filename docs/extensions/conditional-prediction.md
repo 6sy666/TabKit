@@ -1,6 +1,6 @@
 # Conditional prediction
 
-`ConditionalTable` treats one column as the target and fits on rows where
+`TabConditionalPredictor` treats one column as the target and fits on rows where
 that target is observed. Select the other columns with `given`. Keep evaluation
 rows out of the reference table, even when you plan to hide the target at query time.
 
@@ -17,7 +17,7 @@ import tabkit as tk
 wine = load_wine(as_frame=True)
 data = wine.data.assign(cultivar=wine.target_names[wine.target])
 reference, test = train_test_split(data, test_size=12, random_state=42, stratify=data.cultivar)
-table = tk.ConditionalTable.from_name("Kumo-Small", reference, device="cpu")
+table = tk.TabConditionalPredictor.from_name("Kumo-Small", reference, device="cpu")
 observed = test[["alcohol", "malic_acid", "cultivar"]]
 
 features = ["alcohol", "malic_acid"]
@@ -49,7 +49,7 @@ print(pool.mean(), pool.sample(5, random_state=42).shape)  # Five draws for each
 When the target and conditioning columns stay fixed, prepare the context once and reuse it for later batches. Continue with the Wine data above.
 
 ```python
-cached = tk.ConditionalTable.from_name("Kumo-Small", reference, cache_context=True, device="cpu")
+cached = tk.TabConditionalPredictor.from_name("Kumo-Small", reference, cache_context=True, device="cpu")
 with cached.prepare_context("color_intensity", given=features) as ctx:
     first = ctx.predict(test[features].iloc[:5])
     second = ctx.predict(test[features].iloc[5:])

@@ -9,14 +9,14 @@ import torch
 from ...batching import request_batch_rows
 from ...context import CacheBlock, ManagedCache
 from ...preprocessing.ensemble import member_feature_counts
-from ...table_tensor import TableTensor
+from ...tab_tensor import TabTensor
 from ...frozen_weights import validation_network
 from ...member_cache import MemberBatchCache
 from ...task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
     RegressionPrediction,
-    TableSchema,
+    TabSchema,
     quantile_levels,
 )
 from .configuration_lattice import MODEL_IMPL
@@ -95,7 +95,7 @@ class OfficialContext(ManagedCache):
     def __init__(
         self, head, x, y, categories, cached, stream_from_cpu, *, reuse_network=False, **options
     ):
-        self.schema, frame = TableSchema.fit(x, categories, preserve_tensor=True)
+        self.schema, frame = TabSchema.fit(x, categories, preserve_tensor=True)
         classifier = head.task == "classification"
         if classifier and len(np.unique(y)) > head.network.max_classes:
             cached = (
@@ -193,7 +193,7 @@ class OfficialContext(ManagedCache):
         )
 
     def _features(self, frame):
-        if isinstance(frame, TableTensor):
+        if isinstance(frame, TabTensor):
             if self.estimator._use_lattice_preprocessing() and frame.supports_numeric_encoding:
                 # With no explicit column list, the release infers bool as
                 # categorical. A declared list leaves other booleans numeric.

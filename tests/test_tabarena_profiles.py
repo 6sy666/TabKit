@@ -9,13 +9,13 @@ import torch
 
 from tabkit import (
     FTFMConfig,
-    FTFMForTabularClassification,
+    FTFMForTabClassification,
     list_models,
     model_info,
     resolve_inference_profile,
 )
 from tabkit.context import ManagedCache, PreparedContext
-from tabkit.modeling_utils import SupportSetPredictionMixin, TabFoundationModel
+from tabkit.modeling_utils import SupportSetPredictionMixin, TabModel
 from tabkit.nn._backends import FUSION_OPTIONS
 from tabkit.task import ClassificationPrediction
 
@@ -37,7 +37,7 @@ def test_ftfm_refit_decodes_all_chunks_per_member(arena_model, monkeypatch, tmp_
 
     (tmp_path / "config.json").touch()
     (tmp_path / "model.safetensors").touch()
-    head = FTFMForTabularClassification(FTFMConfig(dim=16, num_heads=2, num_layers=2, num_estimators=2))
+    head = FTFMForTabClassification(FTFMConfig(dim=16, num_heads=2, num_layers=2, num_estimators=2))
     monkeypatch.setattr(loading, "frozen_checkpoint_head", lambda *args, **kwargs: head)
     hp = config.manual_configs[0].copy()
     hp.update(hp.pop("ag.refit_hyperparameters"))
@@ -190,7 +190,7 @@ class _SmallTableContext(ManagedCache):
         return ClassificationPrediction(np.column_stack((1 - positive, positive)), np.arange(2))
 
 
-class _SmallTableHead(SupportSetPredictionMixin, TabFoundationModel):
+class _SmallTableHead(SupportSetPredictionMixin, TabModel):
     supports_member_cache = True
 
     def __init__(self, config):
