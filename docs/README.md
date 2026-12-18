@@ -1,6 +1,6 @@
 # TabKit documentation
 
-Start by [comparing Kumo-Small and Lattice-tiny](../README.md#quickstart) on Iris or [training a small Kumo classifier](../README.md#pretrain-and-fine-tune-models) on CPU. Both examples use the same PyTorch implementation of Kumo.
+Follow the [quickstart](quickstart.md) to install TabKit, compare Kumo-Small and Lattice-tiny on Iris, run regression or train a small classifier on CPU.
 
 [Model catalog](models.md) · [Runnable examples](../examples/README.md) · [Architecture](architecture.md) · [Benchmarks](../benchmarks/README.md)
 

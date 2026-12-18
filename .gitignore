@@ -47,6 +47,10 @@ dmypy.json
 
 # Documentation, notebooks and editors
 /docs/build/
+/website/node_modules/
+/website/.vitepress/cache/
+/website/.vitepress/.temp/
+/website/.pages/
 /site/
 .ipynb_checkpoints/
 .idea/

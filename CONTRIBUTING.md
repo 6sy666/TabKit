@@ -25,6 +25,21 @@ Reinstall after moving the checkout or changing package metadata. CI runs the CP
 | Registration or plugins | See [registration tests](tests/test_registration.py). |
 | Benchmark execution | Install the [TabArena dependencies](benchmarks/tabarena/README.md#run-a-benchmark) and run `python -m pytest -q -m tabarena_cpu -ra`. These CPU checks use local data and small weights. |
 
+## Documentation
+
+Edit the Markdown in [docs](docs/README.md), [examples](examples/README.md) or [benchmarks](benchmarks/README.md). To add a guide, register its title and route in [the sidebar](website/.vitepress/pages.mts). Keep relative links valid on GitHub. The site resolves them to published guides or repository files.
+
+Use Node.js 24 and npm from the repository root. The documentation build is independent of the Python environment.
+
+```bash
+npm --prefix website ci
+npm --prefix website run dev
+```
+
+Run `npm --prefix website run build` to check links and generate `site/`. To preview the result, run `npm --prefix website run preview` and open the printed URL under `/TabKit/`.
+
+The [Documentation workflow](.github/workflows/docs.yml) builds documentation changes on pull requests and deploys them from `main`. For the initial deployment, set **Settings → Pages → Source** to **GitHub Actions**. You can also run the workflow manually on `main`.
+
 ## Pull requests
 
 - Fill in the [PR template](.github/PULL_REQUEST_TEMPLATE.md). Describe the change, link the issue and give a minimal reproduction. Omit the model section for other changes.

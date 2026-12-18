@@ -17,7 +17,7 @@
   <a href="#quickstart">Quickstart</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#applications">Applications</a> ·
-  <a href="docs/README.md">Documentation</a> ·
+  <a href="https://lamda-tabular.github.io/TabKit/">Documentation</a> ·
   <a href="examples/README.md">Examples</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="#citation">Citation</a>

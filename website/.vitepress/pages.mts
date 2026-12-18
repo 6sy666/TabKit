@@ -1,0 +1,126 @@
+import { copyFileSync, cpSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, posix, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export const repository = 'https://github.com/LAMDA-Tabular/TabKit'
+const root = fileURLToPath(new URL('../../', import.meta.url))
+const pages = join(root, 'website/.pages')
+const sources = new Map<string, string>()
+const routes = new Map<string, string>()
+
+function page(text: string, route: string, source = `docs/${route}.md`) {
+  sources.set(`${route}.md`, source)
+  routes.set(source, `/${route}.html`)
+  return { text, link: `/${route}.html` }
+}
+
+export const sidebar = [
+  {
+    text: 'Get started',
+    items: [
+      page('Quickstart', 'quickstart'),
+      page('Guide overview', 'guides', 'docs/README.md'),
+      page('Model catalog', 'models'),
+      page('Runnable examples', 'examples', 'examples/README.md'),
+    ],
+  },
+  {
+    text: 'Inference',
+    items: [
+      page('Predict on a table', 'inference'),
+      page('Processing recipes', 'processing'),
+      page('Analyze predictions', 'predictions'),
+      page('Saving and loading', 'checkpoints'),
+      page('Performance', 'runtime'),
+    ],
+  },
+  {
+    text: 'Training',
+    items: [
+      page('PyTorch interface', 'pytorch'),
+      page('Trainer', 'trainer'),
+      page('Fine-tuning', 'finetuning'),
+      page('Develop a model', 'develop-a-model'),
+    ],
+  },
+  {
+    text: 'Extensions',
+    collapsed: true,
+    items: [
+      page('Overview', 'extensions/index', 'docs/extensions/README.md'),
+      page('Interpretability', 'extensions/interpretability'),
+      page('Permutation importance', 'extensions/grouped-permutation-importance'),
+      page('Conditional prediction', 'extensions/conditional-prediction'),
+      page('Conformal prediction', 'extensions/conformal-prediction'),
+      page('Many-class classification', 'extensions/many-class'),
+      page('Binary decisions', 'extensions/binary-decision-threshold'),
+      page('Unsupervised learning', 'extensions/unsupervised'),
+      page('TabEBM', 'extensions/tabebm'),
+      page('Fitted ensembles', 'extensions/fitted-ensemble'),
+      page('Adaptive ensembles', 'extensions/adaptive-ensemble'),
+      page('Ensemble weights', 'extensions/ensemble-weights'),
+      page('Ensemble disagreement', 'extensions/ensemble-disagreement'),
+    ],
+  },
+  {
+    text: 'Benchmarks',
+    items: [
+      page('Protocols', 'benchmarks', 'benchmarks/README.md'),
+      page('TabArena & BeyondArena', 'tabarena', 'benchmarks/tabarena/README.md'),
+      page('TALENT', 'talent', 'benchmarks/talent/README.md'),
+    ],
+  },
+  {
+    text: 'Contributing',
+    items: [
+      page('Architecture', 'architecture'),
+      page('Add a model', 'native-model-adaptation'),
+      page('Contribution guide', 'contributing', 'CONTRIBUTING.md'),
+    ],
+  },
+]
+
+// Include original Markdown so VitePress watches it during local development.
+export function preparePages() {
+  rmSync(pages, { recursive: true, force: true })
+  mkdirSync(join(pages, 'public'), { recursive: true })
+  copyFileSync(join(root, 'website/.vitepress/index.md'), join(pages, 'index.md'))
+  copyFileSync(join(root, 'docs/assets/tabkit-icon.svg'), join(pages, 'public/tabkit-icon.svg'))
+  cpSync(join(root, 'benchmarks/tabarena/results'), join(pages, 'public/plots'), {
+    recursive: true,
+    filter: path => statSync(path).isDirectory() || path.endsWith('.svg'),
+  })
+  for (const [file, source] of sources) {
+    const dest = join(pages, file)
+    const original = join(root, source)
+    if (!statSync(original).isFile()) throw new Error(`Expected a Markdown file at ${source}`)
+    mkdirSync(dirname(dest), { recursive: true })
+    const include = relative(dirname(dest), original).replaceAll('\\', '/')
+    writeFileSync(dest, `<!--@include: ${include}-->\n`)
+  }
+}
+
+export function sourceLink(file: string) {
+  return `${repository}/blob/main/${sources.get(file) ?? 'website/.vitepress/index.md'}`
+}
+
+// Resolve links relative to the GitHub source, before VitePress adds the Pages base.
+export function resolveLink(file: string, href: string) {
+  const source = sources.get(file)
+  if (!source || /^(?:[a-z]+:|[/#])/i.test(href)) return href
+
+  const [path, fragment] = href.split('#')
+  const target = posix.join(posix.dirname(source), path)
+  const hash = fragment ? `#${fragment}` : ''
+  if (target === 'README.md' && fragment === 'quickstart') return '/quickstart.html'
+  if (target === 'README.md' && fragment === 'pretrain-and-fine-tune-models') {
+    return '/quickstart.html#train-from-scratch'
+  }
+  const route = routes.get(target)
+  if (route) return route + hash
+  const directory = statSync(join(root, target)).isDirectory()
+  if (target.startsWith('benchmarks/tabarena/results/') && target.endsWith('.svg')) {
+    return target.replace('benchmarks/tabarena/results/', '/plots/') + hash
+  }
+  return `${repository}/${directory ? 'tree' : 'blob'}/main/${target}${hash}`
+}

@@ -35,7 +35,7 @@ dependencies = [
 
 [project.urls]
 Repository = "https://github.com/LAMDA-Tabular/TabKit"
-Documentation = "https://github.com/LAMDA-Tabular/TabKit/tree/main/docs"
+Documentation = "https://lamda-tabular.github.io/TabKit/"
 Examples = "https://github.com/LAMDA-Tabular/TabKit/tree/main/examples"
 Issues = "https://github.com/LAMDA-Tabular/TabKit/issues"
 

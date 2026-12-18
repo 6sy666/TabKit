@@ -38,4 +38,4 @@ Here `fit` supplies labeled examples for in-context learning and keeps the weigh
 
 [Fine-tune a checkpoint](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/finetuning.md) on your table or [pretrain a model from scratch](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/develop-a-model.md) on synthetic tasks. Both use the same [Trainer](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/trainer.md).
 
-[Documentation](https://github.com/LAMDA-Tabular/TabKit/tree/main/docs) · [Examples](https://github.com/LAMDA-Tabular/TabKit/tree/main/examples) · [Benchmarks](https://github.com/LAMDA-Tabular/TabKit/tree/main/benchmarks)
+[Documentation](https://lamda-tabular.github.io/TabKit/) · [Examples](https://github.com/LAMDA-Tabular/TabKit/tree/main/examples) · [Benchmarks](https://github.com/LAMDA-Tabular/TabKit/tree/main/benchmarks)
