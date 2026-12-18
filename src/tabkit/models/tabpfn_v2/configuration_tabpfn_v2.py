@@ -5,6 +5,10 @@ from .._tabpfn_shared.configuration import TabPFNProcessingConfig
 
 @dataclass(frozen=True, kw_only=True)
 class TabPFNV2Config(TabPFNProcessingConfig):
+    architecture_fields = (
+        "emsize", "nlayers", "nhead", "features_per_group", "max_num_classes", "num_buckets",
+        "embedding_seed",
+    )
     model_type = "tabpfn_v2"
     transform_names = TabPFNProcessingConfig.transform_names + (
         "quantile_uni_coarse", "quantile_uni", "quantile_norm", "safepower",

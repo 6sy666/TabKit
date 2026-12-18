@@ -8,6 +8,9 @@ from ...configuration import TabProcessingConfig
 
 @dataclass(frozen=True, kw_only=True)
 class SAPRPTOSSConfig(TabProcessingConfig):
+    architecture_fields = (
+        "size",
+    )
     model_type: ClassVar[str] = "sap_rpt_oss"
     postprocessing_defaults = {"average_logits": False}
     size: str = "base"

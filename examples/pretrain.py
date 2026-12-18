@@ -159,8 +159,6 @@ def resolve_recipe(args, world_size=1):
     if task == "regression" and name in ("kumo", "tabiclv2"):
         options.pop("num_classes", None)
         options.pop("max_classes", None)
-    if not recipe_path and name == "kumo" and args.model not in (None, "kumo"):
-        options["impute_missing"] = True
     if args.seed is not None:
         options["seed"] = args.seed + 1
     settings = asdict(base.training)
@@ -216,6 +214,7 @@ def resolve_recipe(args, world_size=1):
     return replace(
         base,
         prior=tk.PriorConfig(name, options),
+        processor=base.processor if base.prior.name == name else None,
         training=tk.TrainingArguments(**settings),
         world_size=world_size,
         **overrides,
@@ -227,6 +226,19 @@ def run_pretraining(args, device):
     recipe = resolve_recipe(args, dist.get_world_size() if dist.is_initialized() else 1)
     settings = recipe.training
     output = Path(settings.output_dir)
+    random.seed(recipe.seed)
+    np.random.seed(recipe.seed % (2**32))
+    torch.manual_seed(recipe.seed)
+    task = recipe.prior.options["task"]
+    name, config = model_config(args.model, task)
+    architecture = config.to_architecture_config()
+    factory = (
+        tk.AutoModelForTabClassification
+        if task == "classification"
+        else tk.AutoModelForTabRegression
+    )
+    head = factory.from_config(architecture).to(device)
+    recipe = recipe.for_model(head)
     if args.resume_from_checkpoint:
         saved = tk.PretrainingRecipe.load(args.resume_from_checkpoint.parent / "recipe.json")
         # Logging, checkpoint cadence and output location do not affect the data or updates.
@@ -240,21 +252,10 @@ def run_pretraining(args, device):
             compatible = replace(compatible, max_steps=settings.max_steps)
         if replace(saved, training=compatible) != recipe:
             raise ValueError("Resume with the original recipe, precision and world size")
-    random.seed(recipe.seed)
-    np.random.seed(recipe.seed % (2**32))
-    torch.manual_seed(recipe.seed)
     stream, validation = recipe.datasets()
-    task = stream.task
     workers = args.workers or 0
     if workers:
         stream = _ParallelPrior(stream, settings.batch_size, workers)
-    name, config = model_config(args.model, task)
-    factory = (
-        tk.AutoModelForTabClassification
-        if task == "classification"
-        else tk.AutoModelForTabRegression
-    )
-    head = factory.from_config(config).to(device)
     count = sum(p.numel() for p in head.parameters())
     metadata = {
         "model": args.model,
@@ -279,6 +280,8 @@ def run_pretraining(args, device):
         benchmark = ForestBenchmark(task, recipe.eval_suite, output, seed=recipe.eval_seed)
         recipe.save(output / "recipe.json")
         recipe.prior.save_pretrained(output)
+        architecture.save_pretrained(output)
+        recipe.processor.save_pretrained(output)
         (output / "run.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     callbacks = [benchmark] if main else []
     if recipe.early_stopping_patience:
@@ -289,6 +292,7 @@ def run_pretraining(args, device):
     trainer = tk.Trainer(
         head, replace(settings, **reporting),
         train_dataset=stream, eval_dataset=validation, callbacks=callbacks,
+        processing_class=recipe.processor, compute_loss_func=tk.TabLoss.for_model(head),
     )
     result = trainer.train(resume_from_checkpoint=args.resume_from_checkpoint)
     if main:

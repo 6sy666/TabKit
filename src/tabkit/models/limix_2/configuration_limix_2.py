@@ -18,6 +18,9 @@ def recipe_config(task):
 
 @dataclass(frozen=True, kw_only=True)
 class LimiX2Config(NativeViewConfig):
+    architecture_fields = (
+        "width", "heads", "layers", "ffn_width", "target_tokens", "max_classes", "bins",
+    )
     model_type = "limix_2"
     transform_names = (
         "identity", "robust", "power", "rank_gaussian", "kdi_uni", "kdi_norm",

@@ -4,12 +4,16 @@ from dataclasses import dataclass
 
 from ...configuration import NativeViewConfig
 
-
 NUMERIC_RULES = ("identity", "asinh", "power", "rank_gaussian")
 
 
 @dataclass(frozen=True, kw_only=True)
 class EXAONETabularConfig(NativeViewConfig):
+    architecture_fields = (
+        "width", "head_count", "block_count", "feedforward_widths", "columns_per_group",
+        "item_summary_count", "feature_summary_count", "feature_attention_repeats",
+        "class_capacity", "quantile_count", "decoder_hidden_width",
+    )
     model_type = "exaone_tabular"
     transform_names = NUMERIC_RULES
     attention_groups = {"icl": ("icl.rows",)}

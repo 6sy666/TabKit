@@ -47,8 +47,8 @@ Use a finite set of tables. `Trainer.predict()` runs a single member per table w
 
 ```python
 def accuracy(result: tk.EvalPrediction):
-    logits, labels = result
-    correct = [s.argmax(-1) == y for s, y in zip(logits, labels, strict=True)]
+    scores, labels = result
+    correct = [s.argmax(-1) == y for s, y in zip(scores, labels, strict=True)]
     return {"accuracy": torch.cat(correct).float().mean()}
 
 held_out = [task() for _ in range(4)]
@@ -66,7 +66,7 @@ print(unlabeled.predictions[0].argmax(-1))
 
 `PredictionOutput.predictions` contains one detached CPU tensor per table in input order. Query counts and class counts may vary. For classification, each column corresponds to one entry in that table's `classes` tuple. The example compares encoded IDs and weights each query row equally. To weight each table equally, average each table's accuracy first.
 
-For regression, `kind` identifies the raw head output, such as `mean`, `quantiles` or `bucket_logits`. Both the scores and `label_ids` use the episode's target coordinates. For raw tasks, targets are standardized with support statistics. Use the [estimator](inference.md) for predictions in original units.
+By default, regression `kind` identifies the raw head output, such as `mean`, `quantiles` or `bucket_logits`. Both the scores and `label_ids` use the episode's target coordinates. For raw tasks, targets are standardized with support statistics. Set `output_decoder=tk.TabOutputDecoder()` to obtain point predictions and metric labels in original units when the episode has support statistics. The [estimator](inference.md) applies the full family recipe for released checkpoints.
 
 - Supply `y_query` for every table or omit it for the entire prediction set. Without labels, `label_ids` is `None`, `metrics` is empty and `compute_metrics` is skipped.
 - For labeled data, `compute_metrics` runs once on the complete set and returns a dictionary of finite scalars. The built-in loss and predictions share one forward. Override `Trainer.prediction_step(batch)` to return a custom loss and episode scores together.
@@ -89,14 +89,14 @@ For finite data, supply a repeatable iterable or a function `train_dataset(epoch
 
 ## Use an online prior
 
-A prior is a repeatable source of encoded tables. `tk.list_priors()` lists the available constructors. `gaussian` only needs the base package. Install `.[kumo-prior]` for [Kumo](develop-a-model.md#use-the-kumo-data-engine) or `.[tabiclv2-prior]` for [TabICLv2](develop-a-model.md#use-the-tabiclv2-data-engine). Optional engines load on first iteration.
+A prior generates independent support and query tasks online. `tk.list_priors()` lists the available constructors. `gaussian` only needs the base package. Install `.[kumo-prior]` for [Kumo](develop-a-model.md#use-the-kumo-data-engine) or `.[tabiclv2-prior]` for [TabICLv2](develop-a-model.md#use-the-tabiclv2-data-engine). Optional engines load on first iteration.
 
 ```python
 from itertools import islice
 
 config = tk.PriorConfig("gaussian", {
     "task": "classification", "num_rows": (48, 64), "num_columns": 8,
-    "support_fraction": 0.75, "group_size": 4, "seed": 43,
+    "support_fraction": 0.75, "group_size": 4, "seed": 43, "raw": True,
 })
 config.save_pretrained("results/stream")
 source = tk.AutoPrior.from_pretrained("results/stream")
@@ -106,6 +106,10 @@ trainer = tk.Trainer(
     tk.TrainingArguments(max_steps=20, batch_size=4, learning_rate=0.003, eval_steps=5),
     train_dataset=source,
     eval_dataset=validation,
+    processing_class=source.default_processor(),
+    compute_loss_func=tk.TabLoss.for_model(head),
+    output_decoder=tk.TabOutputDecoder(),
+    compute_metrics=accuracy,
 )
 history = trainer.train()
 print(history.validation_steps, history.validation)
@@ -113,9 +117,11 @@ print(history.validation_steps, history.validation)
 
 `tk.AutoPrior.from_name("kumo", num_classes=2, seed=43)` builds the engine directly. `prior_config.json` stores the name and constructor arguments. A fresh iterator replays the seed. Give validation its own seed. For parallel CPU sampling, use `torch.utils.data.DataLoader(source, batch_size=None, num_workers=2)` and keep the worker count fixed.
 
+The three built-in priors default to encoded `TabEpisode` objects. With `raw=True`, each returns a `TabTask` after the generator's own sampling, distribution transforms, filtering and split. Kumo retains synthetic missingness and categorical values. TabICLv2 retains the upstream graph prior's numerical encoding and feature permutations. The [processor](#choose-the-processor-loss-and-decoder) handles subsequent support-fitted transforms. To replay the default encoding, pass `processing_class=source.default_processor()` as above.
+
 ### Register a generator
 
-Subclass `tk.OnlinePrior` and implement `__iter__` yielding `tk.TabEpisode` objects. Keep sampling reproducible, use local random generators and isolate worker seeds. An existing prior can also supply the sampling code for a new distribution.
+Subclass `tk.OnlinePrior` and implement `raw_tasks()` yielding `tk.TabTask` objects. Optionally override `default_processor()` for the encoded stream. A generator that already prepares episodes can implement `__iter__` directly. Keep sampling reproducible, use local random generators and isolate worker seeds. An existing prior can also supply the sampling code for a new distribution.
 
 ```python
 from dataclasses import dataclass
@@ -130,6 +136,63 @@ wide = tk.AutoPrior.from_name("wide", seed=43)
 ```
 
 Register the name once per process before loading its configuration. A custom finite source needs only the iterable or epoch factory interface. See [matched pretraining runs](develop-a-model.md#compare-architectures-with-one-recipe) to reuse the same generator across models.
+
+## Choose the processor, loss and decoder
+
+Each component can change independently. This example reuses the classifier and accuracy function above and runs on CPU.
+
+```python
+architecture = head.config.to_architecture_config()
+fresh = tk.AutoModelForTabClassification.from_config(architecture)
+processor = tk.TabProcessor(feature_scaling="standard", missing="median")
+decoder = tk.TabOutputDecoder(temperature=1.2)
+source = tk.GaussianPrior(raw=True, seed=43)
+trainer = tk.Trainer(
+    model=fresh,
+    args=tk.TrainingArguments(max_steps=2, batch_size=4),
+    train_dataset=source,
+    processing_class=processor,
+    compute_loss_func=tk.TabLoss("cross_entropy"),
+    output_decoder=decoder,
+    compute_metrics=accuracy,
+)
+trainer.train()
+table = next(iter(tk.GaussianPrior(raw=True, seed=44)))
+print(trainer.predict([table]).metrics)
+prediction = fresh.eval().forward_episode(
+    table, processing_class=processor, output_decoder=decoder
+)
+print(prediction.classes, prediction.probabilities.shape)
+```
+
+### Build a fresh network
+
+`TabArchitectureConfig` contains the family, task and network parameters. Save a design with `architecture.save_pretrained(path)` and reload it with `tk.TabArchitectureConfig.from_pretrained(path)`. Use `architecture.to_config(**options)` to add table and execution settings. For a custom flat configuration, declare the network fields in `architecture_fields`.
+
+### Encode raw tasks
+
+Call `processor.encode(table, task=head.task)` for one episode or `processor(tables, task=head.task)` for a batch. The trainer passes raw tasks through this hook. Encoded episodes and batches go straight to the head.
+
+Registered `feature_steps` run first. The default processor fits medians, category vocabularies and regression target statistics on support rows. Use `categorical_encoding="preserve"` for tensors with numerical category codes. Scaling and clipping then include those columns and preserve their mask. Use `missing="zero"` to fill after scaling. The optional `preprocessing` configuration selects additional numerical views.
+
+### Customize the objective
+
+| Interface | Behavior |
+|---|---|
+| `TabLoss.for_model(head)` | Select the native objective. |
+| `TabLoss(name)` | Choose `cross_entropy`, `mse`, `pinball` or `bucket_cross_entropy`. Pass `grid=` for custom quantile levels or bucket borders. |
+| `TabLoss(row_fn)` | Call `row_fn(scores, targets)` once per table, then average its per-query losses across the batch. |
+| `compute_loss_func(outputs, batch)` | Receive raw tensors in episode order and return a scalar floating tensor. Read labels from `batch.episodes[i].y_query` and move them to the score device as needed. |
+
+### Decode predictions
+
+`TabOutputDecoder` converts logits to probabilities and regression scores to means. It integrates quantiles on their declared grid with constant tails and uses the model borders for bucket logits. Set `original_units=False` to keep model units. Batches created with `from_tensors` lack the support statistics needed to invert scaling.
+
+A custom decoder implements two methods. `decoder(output, episode)` receives the support vocabulary and an episode with `y_query=None`. For labeled evaluation, `decoder.decode_target(episode)` receives the complete episode to put metric labels in the same units as predictions. Loss computation always uses raw scores.
+
+### Save and reuse the processor
+
+`trainer.save_model(path)` writes a portable processor to `processor_config.json` alongside the model. Reload it with `tk.TabProcessor.from_pretrained(path)`. Recreate custom callables before resuming. Checkpoints validate built-in processor, loss and decoder settings and compare custom hooks by qualified name.
 
 ## Choose an optimizer
 
@@ -204,7 +267,7 @@ The [grouping rules](../src/tabkit/trainer_optimizer.py) also recognize the labe
 
 ## Control optimization and validation
 
-- **Optimization.** The default optimizer is AdamW with a constant learning rate of `1e-5` and weight decay of `0.01`. Only parameters with `requires_grad=True` participate. Half-precision heads are promoted to FP32. Set `max_grad_norm` to control clipping, or pass your own `optimizer=` to the trainer with its own learning rate. Override `Trainer.compute_loss(batch)` for a different scalar objective.
+- **Optimization.** The default optimizer is AdamW with a constant learning rate of `1e-5` and weight decay of `0.01`. Only parameters with `requires_grad=True` participate. Half-precision heads are promoted to FP32. Set `max_grad_norm` to control clipping, or pass your own `optimizer=` to the trainer with its own learning rate. Use `compute_loss_func` or override `Trainer.compute_loss(batch)` for a different scalar objective.
 - **Validation.** Supply a finite, repeatable `eval_dataset` for mean query loss or `eval_fn(model)` for a custom score. Set `greater_is_better=True` for accuracy. With validation enabled, the trainer evaluates at step zero, every `eval_steps` updates (default, each epoch) and the final step. Set `load_best_model_at_end=True` to retain a CPU copy of the best weights.
 - **Results.** `train()` updates the head in place, invalidates old prediction contexts and leaves it in evaluation mode. `TrainResult.train_loss` contains a query-weighted mean for each complete or partial epoch. `validation_steps` aligns with `validation`. `best_step` and `best_epoch` identify the best score, including the initial model at zero.
 - **Device and saving.** Move the head to the desired device before creating the trainer. The head transfers each group at forward time. `head.save_pretrained(path)` saves weights and configuration for [reloading](checkpoints.md). To keep the optimizer moments and scheduler position, see [Save and restore optimization state](#save-and-restore-optimization-state).

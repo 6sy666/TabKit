@@ -6,7 +6,6 @@ import math
 
 import torch
 
-
 DEFAULT_NUMERICAL_TRANSFORMS = ("identity", "power", "robust", "rank_gaussian")
 _RANK_BATCH_CELLS = 1 << 20
 
@@ -16,7 +15,11 @@ def finite_stats(x, *, dim=-2, correction=0, keepdim=True):
     count = finite.sum(dim, keepdim=True)
     observed = x.masked_fill(~finite, torch.nan)
     mean = observed.nansum(dim, keepdim=True) / count.clamp_min(1)
-    var = (observed - mean).square().nansum(dim, keepdim=True) / (
+    centered = observed - mean
+    if torch.is_grad_enabled() and x.requires_grad:
+        # A zero upstream gradient still multiplies NaN in the square's backward pass.
+        centered = centered.masked_fill(~finite, 0)
+    var = centered.square().nansum(dim, keepdim=True) / (
         count - correction
     ).clamp_min(1)
     if keepdim:
@@ -29,9 +32,26 @@ def constant_features(var, mean, count):
     return var <= count * eps * var + (count * mean * eps) ** 2
 
 
+def std_from_variance(var):
+    """Use a zero subgradient for a constant or entirely missing column."""
+    if torch.is_grad_enabled() and var.requires_grad:
+        zero = var == 0
+        return var.masked_fill(zero, 1).sqrt().masked_fill(zero, 0)
+    return var.sqrt()
+
+
+def scale_values(x, center, scale):
+    """Keep missing cells out of the backward pass through a fitted denominator."""
+    if torch.is_grad_enabled() and x.requires_grad:
+        missing = x.isnan() | scale.isnan()
+        values = (x - center).masked_fill(missing, 0) / scale.masked_fill(scale.isnan(), 1)
+        return values.masked_fill(missing, torch.nan)
+    return (x - center) / scale
+
+
 def standardization(x, *, eps=0.0, dim=-2, keepdim=True):
     mean, var, count = finite_stats(x, dim=dim, keepdim=keepdim)
-    scale = var.sqrt()
+    scale = std_from_variance(var)
     if eps:
         return mean, scale + eps
     return mean, scale.masked_fill(constant_features(var, mean, count), 1)
@@ -206,14 +226,14 @@ def transform_columns(x, method, state):
 def sigma_bounds(x, threshold):
     """Refit the clipping interval on observations inside the first interval."""
     mean, var, _ = finite_stats(x, correction=1)
-    radius = threshold * var.sqrt().clamp_min(1e-6)
+    radius = threshold * std_from_variance(var).clamp_min(1e-6)
     outside = (x < mean - radius) | (x > mean + radius)
     trimmed_mean, trimmed_var, kept = finite_stats(
         x.masked_fill(outside, torch.nan), correction=1
     )
     center = torch.where(kept > 0, trimmed_mean, mean)
     radius = torch.where(
-        kept > 0, threshold * trimmed_var.sqrt().clamp_min(1e-6), radius
+        kept > 0, threshold * std_from_variance(trimmed_var).clamp_min(1e-6), radius
     )
     return center - radius, center + radius
 

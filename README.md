@@ -141,7 +141,7 @@ Each pair shows **upstream → TabKit**. Times are median seconds per 1,000 rows
 </details>
 
 <details>
-<summary><strong>BeyondArena Quickstart results · Inference Pareto fronts on 40 splits</strong></summary>
+<summary><strong>BeyondArena Quickstart results · Inference Pareto fronts</strong></summary>
 
 [![BeyondArena Quickstart inference time and Improvability for published methods and TabKit variants. Lower values are better on both axes.](benchmarks/tabarena/results/beyondarena-quickstart/inference.svg)](benchmarks/tabarena/README.md#beyondarena-quickstart-results)
 
@@ -239,8 +239,8 @@ We thank the maintainers and contributors of the following projects for helping 
 
 - [Hugging Face Transformers](https://github.com/huggingface/transformers) inspired our unified model interface and the way we organize model families.
 - [NVIDIA Structured Data Models](https://github.com/NVIDIA/structured-data-models) provided the basis for parts of our attention and KV caching code.
-- [TabICL](https://github.com/soda-inria/tabicl) provided the original code for both model generations and the synthetic data generator we use for TabICLv2 pretraining.
-- [modded-nanoTabPFN](https://github.com/borawhocodess/modded-nanotabpfn) inspired our comparison against Random Forest during pretraining and the choice of evaluation tasks.
+- [TabICL](https://github.com/soda-inria/tabicl) provided the original code for both model generations and the synthetic data generator.
+- [modded-nanoTabPFN](https://github.com/borawhocodess/modded-nanotabpfn) inspired the choice of evaluation tasks and the baseline during pretraining.
 - [TabPFN Extensions](https://github.com/PriorLabs/tabpfn-extensions) provided interpretability and unsupervised learning tools that we adapted for multiple model families.
 - [Lattice](https://github.com/hachure-ai/Lattice) contributed methods we adapted for ensemble weighting, permutation importance and decision thresholds.
 - [TabArena](https://github.com/autogluon/tabarena) provides the evaluation protocols and leaderboard tools we use for TabArena-Lite and BeyondArena.

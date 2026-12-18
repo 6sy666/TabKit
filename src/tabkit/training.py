@@ -7,6 +7,7 @@ import numpy as np
 import torch
 
 from .batch import TabBatch, tensor_targets
+from .losses import compute_batch_loss
 from .tab_tensor import TabTensor
 from .task import (
     TabSchema,
@@ -62,38 +63,24 @@ def _splits(labels, task, max_rows, query_fraction, rng):
         yield rng.permutation(np.concatenate((anchors, chunk[size:]))), chunk[:size]
 
 
-def _views(episode, count, preprocessing, rng):
-    from .preprocessing import NumericalViews
-
-    # Fit on support rows only. Permute target IDs consistently on both sides.
-    x, y, target = episode.x, episode.y_context, episode.y_query
-    numeric = ~episode.categorical
-    values = x[:, numeric].double()
-    if values.size(1):
-        views = NumericalViews(preprocessing, count, seed=int(rng.integers(2**31)))
-        transformed = views.fit(values[: len(y)]).transform(values)
-    else:
-        transformed = (None,) * count
-    for view in transformed:
-        features = x.clone()
-        if view is not None:
-            features[:, numeric] = view.to(x)
-        order = torch.as_tensor(rng.permutation(x.size(1)), device=x.device)
-        classes = episode.classes
-        support, query = y, target
-        if classes:
-            perm = rng.permutation(len(classes))
-            ids = torch.as_tensor(perm, device=x.device)
-            support, query = ids[y], ids[target]
-            classes = tuple(classes[j] for j in perm.argsort())
-        yield replace(
-            episode,
-            x=features[:, order],
-            categorical=episode.categorical[order],
-            y_context=support,
-            y_query=query,
-            classes=classes,
-        )
+def _augment(episode, features, rng):
+    """Permute columns and label IDs consistently across support and query rows."""
+    order = torch.as_tensor(rng.permutation(features.size(1)), device=features.device)
+    classes = episode.classes
+    support, query = episode.y_context, episode.y_query
+    if classes:
+        perm = rng.permutation(len(classes))
+        ids = torch.as_tensor(perm, device=features.device)
+        support, query = ids[support], ids[query]
+        classes = tuple(classes[j] for j in perm.argsort())
+    return replace(
+        episode,
+        x=features[:, order],
+        categorical=episode.categorical[order],
+        y_context=support,
+        y_query=query,
+        classes=classes,
+    )
 
 
 def training_batches(
@@ -106,6 +93,7 @@ def training_batches(
     query_fraction=0.2,
     num_estimators=1,
     preprocessing=None,
+    processing_class=None,
     seed=0,
 ):
     """Yield one epoch of independently augmented, labeled table batches.
@@ -113,6 +101,7 @@ def training_batches(
     Each step uses at most max_rows per member, including support and query.
     The same seed reproduces the same partitions, columns and class permutations.
     """
+    from .processing import TabProcessor, feature_views
     from .processing_config import PreprocessingConfig
 
     if task not in ("classification", "regression"):
@@ -121,11 +110,20 @@ def training_batches(
         raise ValueError("Require max_rows >= 3 and 0 < query_fraction < 1")
     if type(num_estimators) is not int or num_estimators < 1:
         raise ValueError("num_estimators must be a positive integer")
-    if preprocessing is None:
+    rng = np.random.default_rng(seed)
+    view_seed = rng
+    if isinstance(processing_class, TabProcessor) and processing_class.preprocessing is not None:
+        if preprocessing is not None:
+            raise ValueError("Specify preprocessing only once")
+        # Fit the complete member schedule together after encoding the table.
+        preprocessing = processing_class.preprocessing
+        view_seed = processing_class.seed
+        processing_class = replace(processing_class, preprocessing=None)
+    elif preprocessing is None and processing_class is None:
         preprocessing = PreprocessingConfig(transforms=("identity",))
     elif isinstance(preprocessing, dict):
         preprocessing = PreprocessingConfig(**preprocessing)
-    elif not isinstance(preprocessing, PreprocessingConfig):
+    elif preprocessing is not None and not isinstance(preprocessing, PreprocessingConfig):
         raise TypeError("preprocessing must be a PreprocessingConfig or dict")
     if isinstance(X, torch.Tensor):
         X = TabTensor.from_tensor(
@@ -138,22 +136,35 @@ def training_batches(
         validate = context_labels if task == "classification" else regression_targets
         labels = validate(y, len(frame))
     rows = getattr(frame, "iloc", frame)
-    rng = np.random.default_rng(seed)
     for support, query in _splits(labels, task, max_rows, query_fraction, rng):
         table = TabTask(
             rows[support], labels[support], rows[query], schema.categorical, labels[query]
         )
-        (episode,) = TabBatch.from_tasks([table], task=task).episodes
-        yield TabBatch(task, tuple(_views(episode, num_estimators, preprocessing, rng)))
+        (episode,) = TabBatch.from_tasks(
+            [table], task=task, processing_class=processing_class
+        ).episodes
+        views = feature_views(episode, preprocessing, num_estimators, seed=view_seed)
+        yield TabBatch(task, tuple(_augment(episode, x, rng) for x in views))
 
 
 @torch.no_grad()
-def _evaluate(head, X, y, categorical, validation):
-    """Score against a fresh training context using the ordinary table recipe."""
+def _evaluate(head, X, y, categorical, validation, processing_class):
+    """Validate with the explicit training processor or the fitted table recipe."""
     query, labels = validation
-    prediction = head.eval().predict(TabTask(X, y, query, categorical))
+    table = TabTask(X, y, query, categorical)
+    head.eval()
+    if processing_class is not None:
+        from .decoding import TabOutputDecoder
+
+        output = head.forward_episode(
+            table, processing_class=processing_class, output_decoder=TabOutputDecoder()
+        )
+        scores = output.scores.float().cpu().numpy()
+        prediction = output.classes[scores.argmax(-1)] if head.task == "classification" else scores
+    else:
+        prediction = head.predict(table)
     if head.task == "classification":
-        predicted = prediction.labels
+        predicted = prediction if isinstance(prediction, np.ndarray) else prediction.labels
         expected = classification_labels(labels, len(predicted))
         return float(np.mean(predicted == expected))
     point = prediction if isinstance(prediction, np.ndarray) else prediction.mean
@@ -179,6 +190,8 @@ class FineTuningMixin:
         query_fraction=0.2,
         num_estimators=1,
         preprocessing=None,
+        processing_class=None,
+        compute_loss_func=None,
         categorical_columns=None,
         validation_data=None,
         seed=0,
@@ -201,7 +214,8 @@ class FineTuningMixin:
             return training_batches(
                 X, y, task=self.task, categorical_columns=categorical_columns,
                 max_rows=max_rows, query_fraction=query_fraction,
-                num_estimators=num_estimators, preprocessing=preprocessing, seed=seed + epoch,
+                num_estimators=num_estimators, preprocessing=preprocessing,
+                processing_class=processing_class, seed=seed + epoch,
             )
 
         metric = None
@@ -209,7 +223,7 @@ class FineTuningMixin:
             metric = "accuracy" if self.task == "classification" else "rmse"
 
         def evaluate(head):
-            return _evaluate(head, X, y, categorical_columns, validation_data)
+            return _evaluate(head, X, y, categorical_columns, validation_data, processing_class)
 
         if training_args is not None and (epochs != 1 or lr != 1e-5 or optim != "adamw"):
             raise ValueError("Use training_args or epochs, lr and optim")
@@ -220,6 +234,8 @@ class FineTuningMixin:
                 load_best_model_at_end=validation_data is not None,
             ),
             train_dataset=batches,
+            processing_class=processing_class,
+            compute_loss_func=compute_loss_func,
             eval_fn=evaluate if validation_data is not None else None,
             greater_is_better=metric == "accuracy",
             log_fn=log_fn,
@@ -229,44 +245,7 @@ class FineTuningMixin:
             result.train_loss, result.steps, metric, result.validation, result.best_epoch
         )
 
-    def batch_loss(self, batch, *, return_outputs=False):
+    def batch_loss(self, batch, *, return_outputs=False, compute_loss_func=None):
         """Mean per query row, optionally returning the same forward's episode scores."""
-        if getattr(self, "task", None) != batch.task:
-            raise ValueError("batch_loss requires a matching task head")
-        if any(e.y_query is None for e in batch.episodes):
-            raise ValueError("Training requires y_query for every episode")
-        losses = []
-        outputs = self.forward_batch(batch)
-        for episode, result in zip(batch.episodes, outputs, strict=True):
-            # Accumulate losses in at least FP32, including under autocast.
-            if result.dtype in (torch.float16, torch.bfloat16):
-                result = result.float()
-            target = episode.y_query.to(result.device)
-            if batch.task == "classification":
-                count = len(episode.classes)
-                if count > result.size(-1):
-                    raise ValueError("Class count exceeds the native head width")
-                loss = torch.nn.functional.cross_entropy(
-                    result[:, :count], target, reduction="none"
-                )
-            else:
-                loss = self._regression_loss(result, target.to(result))
-            losses.append(loss)
-        mean = torch.cat(losses).mean()
-        return (mean, outputs) if return_outputs else mean
-
-    def _regression_loss(self, scores, target):
-        """One loss per row using the same grid exposed by forward_tables."""
-        if self.regression_output == "mean":
-            return (scores.reshape_as(target) - target).square()
-        if self.regression_output == "quantiles":
-            levels = self.output_levels(scores.size(-1), scores.device).to(scores)
-            error = target[:, None] - scores
-            return torch.maximum(levels * error, (levels - 1) * error).mean(-1)
-        if self.regression_output == "bucket_logits":
-            borders = self.output_borders(scores.device)
-            if borders is None or borders.shape != (scores.size(-1) + 1,):
-                raise ValueError("Expected one more bucket border than regression logits")
-            bins = torch.bucketize(target.contiguous(), borders[1:-1].to(scores))
-            return torch.nn.functional.cross_entropy(scores, bins, reduction="none")
-        raise NotImplementedError(f"Missing regression loss for {self.regression_output!r}")
+        loss, outputs = compute_batch_loss(self, batch, compute_loss_func)
+        return (loss, outputs) if return_outputs else loss

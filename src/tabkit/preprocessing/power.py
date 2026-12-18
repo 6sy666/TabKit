@@ -8,7 +8,7 @@ import math
 import torch
 from torch import Tensor
 
-from .numerical import constant_features, finite_stats, standardization
+from .numerical import constant_features, finite_stats, scale_values, standardization
 
 # Keep GPU execution batched; adaptive per-column stopping would resynchronize.
 # For float32 overflow-safe bounds, 44 golden steps reaches ~1.48e-8.
@@ -214,10 +214,17 @@ def fit_power_lambdas(x, *, search_dtype=None):
 
 def _fit_power(x, standardize):
     x = x.masked_fill(~x.isfinite(), torch.nan)
-    lambdas = fit_power_lambdas(x)
+    # The discrete search chooses a fixed exponent. Differentiate the resulting
+    # transform and its support statistics, keeping search buffers out of autograd.
+    lambdas = fit_power_lambdas(x.detach())
     transformed = None
     if standardize:
-        transformed = yeo_johnson_transform(x, lambdas)
+        if x.requires_grad and torch.is_grad_enabled():
+            missing = x.isnan()
+            transformed = yeo_johnson_transform(x.masked_fill(missing, 0), lambdas)
+            transformed = transformed.masked_fill(missing, torch.nan)
+        else:
+            transformed = yeo_johnson_transform(x, lambdas)
         mean, scale = standardization(transformed)
     else:
         mean, scale = torch.zeros_like(lambdas), torch.ones_like(lambdas)
@@ -239,6 +246,6 @@ def apply_power(x, lambdas, mean, scale):
 
 
 def _scale_power(transformed, mean, scale):
-    out = (transformed - mean) / scale
+    out = scale_values(transformed, mean, scale)
     bound = torch.finfo(out.dtype).max
     return out.clamp_(-bound, bound)

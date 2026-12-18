@@ -14,13 +14,13 @@ from .numerical import (
     apply_rank_gaussian,
     fit_rank_gaussian,
     robust_scaling,
+    scale_values,
     sigma_bounds,
     sigma_clip,
     soft_clip,
     standardization,
 )
 from .power import apply_power, fit_transform_power
-
 
 _SKLEARN_NAMES = {"identity": "none", "rank_gaussian": "quantile"}
 _TORCH_NAMES = {value: key for key, value in _SKLEARN_NAMES.items()}
@@ -71,7 +71,7 @@ class NumericalTransform(nn.Module):
         self.register_buffer("upper", upper.squeeze(-2))
 
     def standardize(self, x):
-        z = (x - self.mean.to(x.device)) / self.scale.to(x.device)
+        z = scale_values(x, self.mean.to(x.device), self.scale.to(x.device))
         return z.clamp(-self.clip_value, self.clip_value)
 
     def transform_variant(self, z):
@@ -81,7 +81,8 @@ class NumericalTransform(nn.Module):
                 z, self.power.to(z.device), self.power_mean.to(z.device), self.power_scale.to(z.device)
             )
         if name == "robust":
-            return soft_clip((z - self.median.to(z.device)) / self.iqr.to(z.device), 3.0)
+            median, iqr = self.median.to(z.device), self.iqr.to(z.device)
+            return soft_clip(scale_values(z, median, iqr), 3.0)
         if name == "rank_gaussian":
             return apply_rank_gaussian(z, self.rank_values.to(z.device), self.rank_probabilities.to(z.device))
         return z

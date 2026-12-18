@@ -8,9 +8,15 @@
       "support_fraction": 0.75,
       "group_size": 8,
       "seed": 43,
-      "num_classes": 2,
-      "impute_missing": true
+      "num_classes": 2
     }
+  },
+  "processor": {
+    "categorical_encoding": "preserve",
+    "feature_scaling": "nan_standard",
+    "missing": "zero",
+    "clip": 100.0,
+    "target_min_scale": 1e-8
   },
   "training": {
     "max_steps": 300,

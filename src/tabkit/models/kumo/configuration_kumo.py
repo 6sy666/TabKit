@@ -1,9 +1,8 @@
 from dataclasses import asdict, dataclass
 
 from ...configuration import MemberwiseConfig
-from ...nn.attention import FP8ICLConfigMixin, ROW_ICL_ATTENTION_GROUPS
+from ...nn.attention import ROW_ICL_ATTENTION_GROUPS, FP8ICLConfigMixin
 from ...processing_config import PreprocessingConfig
-
 
 DEFAULT_MAX_FEATURES = 500
 REGRESSION_OUTPUT = {"trim_fraction": 0.2, "quantile_tails": "error"}
@@ -30,6 +29,10 @@ _PRESETS = {
 
 @dataclass(frozen=True, kw_only=True)
 class KumoConfig(FP8ICLConfigMixin, MemberwiseConfig):
+    architecture_fields = (
+        "size", "readout", "cell_channels", "icl_channels", "num_embedding_layers",
+        "num_icl_layers", "num_icl_heads", "num_readout_tokens",
+    )
     member_fields = {
         "outlier_threshold": "preprocessing.outlier_threshold",
         "transforms": "preprocessing.transforms",

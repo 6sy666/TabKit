@@ -12,6 +12,7 @@ Shared table abstractions use `Tab`. A `TabEstimator` exposes `fit` and `predict
 |---|---|
 | Feature values and column metadata | `TabTensor`, `TabSchema` |
 | Support and query rows | `TabTask` for raw inputs, `TabEpisode` for one encoded task, `TabBatch` for a group of episodes |
+| Network definition | [TabArchitectureConfig](../src/tabkit/architecture.py) for a fresh network independent of processing and runtime options |
 | PyTorch network | `TabConfig` or `TabProcessingConfig`, `TabModel`, `TabModelOutput` |
 | Estimator | `TabEstimatorConfig`, `TabEstimator`, `NativeTabEstimator` |
 | Task factories | `AutoModelForTabClassification`, `AutoModelForTabRegression` |
@@ -63,6 +64,7 @@ Use [model metadata](models.md#find-a-model) to check declared capabilities. Aft
 | Attention, KV formats and compilation | [Attention dispatcher](../src/tabkit/nn/attention.py), [KV codecs](../src/tabkit/nn/kv_cache.py), [compile regions](../src/tabkit/compilation.py) |
 | Pretraining, fine-tuning and validation | [Trainer](../src/tabkit/trainer.py), [TrainingArguments](../src/tabkit/training_args.py) and [single-table fine-tuning](../src/tabkit/training.py) |
 | Precision, DDP, events and recovery | [Runtime](../src/tabkit/trainer_runtime.py), [callbacks](../src/tabkit/trainer_callback.py), [checkpoint state](../src/tabkit/trainer_checkpoint.py) |
+| Episode processing | [TabProcessor](../src/tabkit/processing.py), [TabLoss](../src/tabkit/losses.py) and [TabOutputDecoder](../src/tabkit/decoding.py) for [shared training and prediction](trainer.md#choose-the-processor-loss-and-decoder) |
 | Training data | [Pretraining recipes](../src/tabkit/pretraining.py), [Online priors](../src/tabkit/prior/), [TabEpisode and TabBatch](../src/tabkit/batch.py) |
 | Optimizers and schedules | [Registry and parameter grouping](../src/tabkit/trainer_optimizer.py), [MuonAdamW and learning rate schedules](../src/tabkit/optimization.py) |
 | Checkpoints, fitted snapshots and Hub distribution | [Persistence](../src/tabkit/persistence.py) and [Hub](../src/tabkit/hub.py) |

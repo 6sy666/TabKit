@@ -3,14 +3,19 @@ from math import isfinite
 
 from ...configuration import MemberwiseConfig
 from ...nn.attention import (
-    FP8ICLConfigMixin,
     ROW_ICL_ATTENTION_GROUPS,
+    FP8ICLConfigMixin,
 )
 
 
 @dataclass(frozen=True, kw_only=True)
 class TabFMConfig(FP8ICLConfigMixin, MemberwiseConfig):
     """Google TabFM 1.0.0. Classification and point regression use separate weights."""
+    architecture_fields = (
+        "channels", "num_embedding_layers", "num_embedding_repeats", "num_embedding_col_heads",
+        "num_embedding_row_heads", "group_size", "num_frequencies", "num_inducing_points",
+        "num_readout_tokens", "num_icl_layers", "num_icl_heads",
+    )
 
     model_type = "tabfm"
     member_fields = {

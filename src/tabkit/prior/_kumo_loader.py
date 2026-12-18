@@ -21,7 +21,7 @@ from sdm.prior.tabular.transform._table import (
 )
 from torch.utils.data import get_worker_info
 
-from ..batch import TabEpisode
+from ..task import TabTask
 from ._base import bounds
 from ._kumo_recipe import make_prior
 from .kumo import KumoPrior
@@ -40,7 +40,7 @@ MAX_COLUMNS_LADDER = (
 )
 
 
-def episodes(config: KumoPrior) -> Iterator[TabEpisode]:
+def tasks(config: KumoPrior) -> Iterator[TabTask]:
     prior = make_prior(Task(config.task), **config.prior_options)
     columns = UniformInt(*bounds(config.num_columns))
     prior.schema_sampler.num_columns = columns
@@ -90,17 +90,8 @@ def episodes(config: KumoPrior) -> Iterator[TabEpisode]:
             x, y, categorical = _sample_dataset(
                 prior, config, column_sampler, num_classes, num_rows, split, generator, trivial_rng
             )
-            x = _standardize_features(x, split)
-            if config.impute_missing:
-                x = x.nan_to_num(nan=0.0)
-            labels = ()
-            if y.is_floating_point():
-                context = y[:split]
-                scale = context.std(correction=0)
-                y = (y - context.mean()) / torch.where(scale < 1e-8, 1.0, scale)
-            else:
-                labels = tuple(range(int(y[:split].max()) + 1))
-            yield TabEpisode(x, y[:split], categorical, y[split:], labels)
+            cat_columns = tuple(categorical.nonzero().flatten().tolist())
+            yield TabTask(x[:split], y[:split], x[split:], cat_columns, y[split:])
 
 
 def _sample_dataset(
@@ -191,16 +182,6 @@ def _sample_dataset(
                 continue
         return features, target, categorical
     raise RuntimeError(f"No valid dataset after 100 attempts (rows={num_rows}, split={train_size})")
-
-
-def _standardize_features(x: torch.Tensor, train_size: int) -> torch.Tensor:
-    values = x.double()
-    context = values[..., :train_size, :]
-    context = context.masked_fill(~context.isfinite(), torch.nan)
-    mean = context.nanmean(dim=-2, keepdim=True).nan_to_num(nan=0.0)
-    var = (context - mean).square().nanmean(dim=-2, keepdim=True)
-    scale = var.nan_to_num(nan=0.0).sqrt() + 1e-6
-    return ((values - mean) / scale).clamp(-100.0, 100.0).to(x.dtype)
 
 
 def _robust_probe_target(y: torch.Tensor) -> torch.Tensor:

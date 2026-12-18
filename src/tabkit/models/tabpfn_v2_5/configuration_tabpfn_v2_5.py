@@ -5,6 +5,9 @@ from ..tabpfn_v2.configuration_tabpfn_v2 import TabPFNV2Config
 
 @dataclass(frozen=True, kw_only=True)
 class TabPFNV25Config(TabPFNV2Config):
+    architecture_fields = TabPFNV2Config.architecture_fields + (
+        "num_thinking_rows", "encoder_type", "encoder_mlp_hidden_dim",
+    )
     model_type = "tabpfn_v2_5"
     nhead: int = 3
     nlayers: int = 24

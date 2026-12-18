@@ -33,6 +33,8 @@ _MODULES = {
     "multioutput": ("MultiOutputRegressor",),
     "weights": ("Checkpoint", "HubWeights"),
     "batch": ("TabBatch", "TabEpisode"),
+    "losses": ("TabLoss",),
+    "decoding": ("TabOutputDecoder",),
     "trainer": ("Trainer", "TrainResult"),
     "trainer_evaluation": ("EvalPrediction", "PredictionOutput"),
     "trainer_callback": ("TrainerCallback", "TrainerControl", "TrainerState", "EarlyStoppingCallback"),
@@ -52,6 +54,7 @@ _MODULES = {
         "ContextSelector", "IndexContext", "RandomContext", "StratifiedContext", "RecentContext",
     ),
     "catalog": ("list_models", "model_info", "register_model"),
+    "processing": ("TabProcessor",),
     "processors": ("Processor", "Sequential", "Dispatch", "Choice"),
     "preprocessing.features": ("register_feature_transform", "feature_transforms"),
     "preprocessing": (
@@ -72,6 +75,7 @@ _MODULES = {
         "register_member_reducer",
         "register_output_transform",
     ),
+    "architecture": ("TabArchitectureConfig",),
     "configuration": ("TabConfig", "TabProcessingConfig", "TabEstimatorConfig", "NumericalICLConfig"),
     "context": (
         "CacheBlock",

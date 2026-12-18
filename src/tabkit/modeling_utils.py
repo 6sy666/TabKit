@@ -17,7 +17,6 @@ from .modeling_outputs import TabModelOutput, capture_layers, table_output
 from .tab_tensor import TabTensor
 from .training import FineTuningMixin
 
-
 _INPUT_GRAD = ContextVar("tabkit_input_grad", default=False)
 
 
@@ -84,6 +83,7 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
     config_class = None
     supports_dense_tables = True
     supports_input_grad = False
+    supports_missing_values = False
     # Minimal estimator options for cached tensor queries. None means unsupported.
     tensor_query_requires = None
     uses_categorical_mask = False
@@ -228,7 +228,9 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
             return self(x, y_context, categorical_mask_for(x, categorical_mask))
         return self(x, y_context)
 
-    def forward_episode(self, task, *, return_dict=True, **options):
+    def forward_episode(
+        self, task, *, processing_class=None, output_decoder=None, return_dict=True, **options
+    ):
         """Run a fresh episode, preserving support and query feature gradients.
 
         Like forward_batch, this encodes labels and fits feature statistics on
@@ -240,16 +242,23 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
         episode = TabTask(
             task.x_context, task.y_context, task.x_query, task.categorical_columns
         )
-        batch = TabBatch.from_tasks([episode], task=self.config.task)
-        return self.forward_batch(batch, return_dict=return_dict, **options)[0]
+        batch = TabBatch.from_tasks(
+            [episode], task=self.config.task, processing_class=processing_class
+        )
+        return self.forward_batch(
+            batch, output_decoder=output_decoder, return_dict=return_dict, **options
+        )[0]
 
     def forward_batch(
         self, batch, *, return_dict=False, output_row_embeddings=False,
-        output_hidden_states=False, output_feature_embeddings=False,
+        output_hidden_states=False, output_feature_embeddings=False, output_decoder=None,
     ):
         """Group equal shapes and return scores or structured results in input order."""
         if batch.task != self.config.task:
             raise ValueError("Batch task differs from model task")
+        structured = (
+            return_dict or output_row_embeddings or output_hidden_states or output_feature_embeddings
+        )
         param = next(self.parameters())
         outputs = [None] * len(batch.episodes)
         for indices in batch.groups():
@@ -260,15 +269,20 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
                 y = y.to(param.dtype)
             cat = torch.stack([e.categorical for e in episodes]).to(param.device)
             out = self.forward_tables(
-                x, y, cat, return_dict=return_dict, output_row_embeddings=output_row_embeddings,
+                x, y, cat, return_dict=structured or output_decoder is not None,
+                output_row_embeddings=output_row_embeddings,
                 output_hidden_states=output_hidden_states,
                 output_feature_embeddings=output_feature_embeddings,
             )
             for position, i in enumerate(indices):
-                outputs[i] = (
-                    out._episode(position, episodes[position].classes)
-                    if isinstance(out, TabModelOutput) else out[position]
-                )
+                if not isinstance(out, TabModelOutput):
+                    outputs[i] = out[position]
+                    continue
+                episode = episodes[position]
+                result = out._episode(position, episode.classes)
+                if output_decoder is not None:
+                    result = result._decode_episode(output_decoder, episode)
+                outputs[i] = result if structured else result.scores
         return tuple(outputs)
 
     def save_pretrained(self, directory):

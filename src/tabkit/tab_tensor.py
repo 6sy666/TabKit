@@ -10,7 +10,6 @@ import numpy as np
 import pandas as pd
 import torch
 
-
 _TYPES = ("numerical", "categorical", "datetime", "text", "id")
 _OBJECT_NULLS = (None, pd.NA, pd.NaT)
 _NUMERIC_BLOCK_CELLS = 1 << 20
@@ -340,6 +339,11 @@ class TabTensor:
                 col = _Column("numerical", levels[col.values])
             data.append(col)
         return replace(self, _data=tuple(data), _encoded=None)
+
+    @property
+    def has_category_vocabulary(self):
+        """Whether any column stores local dictionary IDs that must be aligned across tables."""
+        return any(col.vocabulary is not None for col in self._data)
 
     @property
     def supports_numeric_encoding(self):

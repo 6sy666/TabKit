@@ -6,7 +6,7 @@ from random import Random
 import torch
 from torch.utils.data import get_worker_info
 
-from ..batch import TabEpisode
+from ..task import TabTask
 from ._base import OnlinePrior, bounds
 
 
@@ -19,7 +19,14 @@ class GaussianPrior(OnlinePrior):
     support_fraction: float | tuple[float, float] = 0.75
     group_size: int = 1
 
-    def __iter__(self):
+    def default_processor(self):
+        from ..processing import TabProcessor
+
+        return TabProcessor(
+            categorical_encoding="preserve", feature_scaling="sample", missing="preserve",
+        )
+
+    def raw_tasks(self):
         worker = get_worker_info()
         seed = self.seed + (worker.id if worker else 0)
         layout = Random(seed)
@@ -31,17 +38,10 @@ class GaussianPrior(OnlinePrior):
             for _ in range(self.group_size):
                 direction = torch.randn(columns, generator=rng)
                 x = torch.randn(rows, columns, generator=rng)
-                classes = ()
                 if self.task == "classification":
                     y = torch.randint(2, (rows,), generator=rng)
                     y[1] = 1 - y[0]
                     x += (2 * y[:, None] - 1) * direction
-                    classes = (0, 1)
                 else:
                     y = x @ direction
-                    y = (y - y[:split].mean()) / y[:split].std(correction=0).clamp_min(1e-6)
-                std, mean = torch.std_mean(x[:split], dim=0)
-                x = (x - mean) / std.clamp_min(1e-6)
-                yield TabEpisode(
-                    x, y[:split], torch.zeros(columns, dtype=torch.bool), y[split:], classes
-                )
+                yield TabTask(x[:split], y[:split], x[split:], y_query=y[split:])

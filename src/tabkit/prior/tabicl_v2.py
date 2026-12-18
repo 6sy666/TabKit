@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from torch.utils.data import get_worker_info
 
-from ..batch import TabEpisode
+from ..task import TabTask
 from ._base import OnlinePrior, bounds
 
 
@@ -39,7 +39,15 @@ class TabICLV2Prior(OnlinePrior):
             if type(self.max_classes) is not int or self.max_classes < 2:
                 raise ValueError("max_classes must be an integer >= 2")
 
-    def __iter__(self) -> Iterator[TabEpisode]:
+    def default_processor(self):
+        from ..processing import TabProcessor
+
+        return TabProcessor(
+            categorical_encoding="preserve", feature_scaling="standard", clip=100.0,
+            missing="preserve", target_min_scale=1e-6,
+        )
+
+    def raw_tasks(self) -> Iterator[TabTask]:
         # Importing the upstream package also installs a global warning filter.
         with _preserve_rng():
             try:
@@ -73,7 +81,7 @@ class TabICLV2Prior(OnlinePrior):
                 n_jobs=1,
             )
         worker = get_worker_info()
-        return _episodes(dataset, self.seed + (worker.id if worker else 0))
+        return _tasks(dataset, self.seed + (worker.id if worker else 0))
 
 
 def _rng_state():
@@ -100,7 +108,7 @@ def _preserve_rng():
             _set_rng_state(state)
 
 
-def _episodes(dataset, seed):
+def _tasks(dataset, seed):
     # Upstream samples from process-wide RNGs. Swap only for get_batch so
     # dropout and other consumers between yields keep their own RNG streams.
     state = (
@@ -116,24 +124,5 @@ def _episodes(dataset, seed):
         for i, (width, rows, split) in enumerate(zip(widths, lengths, splits, strict=True)):
             x = features[i][:rows, :width]
             y = targets[i][:rows]
-            yield _episode(x, y, int(split))
-
-
-def _standardize(values, split):
-    scale, mean = torch.std_mean(values[:split], dim=0, correction=0)
-    return (values - mean) / torch.where(scale < 1e-6, 1.0, scale)
-
-
-def _episode(x, y, split):
-    # GraphSCM returns a shuffled, numerically encoded matrix without type metadata.
-    categorical = torch.zeros(x.size(1), dtype=torch.bool)
-    x = _standardize(x, split).clamp(-100, 100)
-    classes = ()
-    if y.is_floating_point():
-        y = _standardize(y, split)
-    else:
-        # Upstream validates equal class sets, but permuted IDs can have gaps.
-        labels = y[:split].unique()
-        classes = tuple(labels.tolist())
-        y = torch.searchsorted(labels, y)
-    return TabEpisode(x, y[:split], categorical, y[split:], classes)
+            split = int(split)
+            yield TabTask(x[:split], y[:split], x[split:], y_query=y[split:])

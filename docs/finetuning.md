@@ -59,6 +59,10 @@ Choose a [registered optimizer](trainer.md#choose-an-optimizer) with `optim`. Fo
 
 ## Use Trainer directly
 
+Pass `processing_class=processor` and `compute_loss_func=loss_fn` to `head.finetune` to reuse a [pretraining processor and loss](trainer.md#choose-the-processor-loss-and-decoder). With an explicit processor, validation uses a single forward and restores original target units. The default validation path uses the family estimator.
+
+For custom loops, pass the processor to `tk.training_batches` and the objective to `head.batch_loss`. The processor seed controls numerical views for every ensemble member. The `training_batches` seed controls the split and the column and label permutations.
+
 `head.finetune` uses [Trainer](trainer.md) internally. It also evaluates on a separate table split and restores the best accuracy or RMSE when you pass `validation_data`. Pass `training_args=tk.TrainingArguments(...)` to configure [precision, accumulation and saving](trainer.md#mixed-precision-and-distributed-training). This replaces the `epochs`, `lr` and `optim` shortcuts and uses the explicit `load_best_model_at_end` setting. `callbacks` and `resume_from_checkpoint` work through the same training loop. Keep `batch_size=1` because `training_batches` already yields assembled batches.
 
 ```python

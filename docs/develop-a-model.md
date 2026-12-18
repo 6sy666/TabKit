@@ -54,7 +54,17 @@ training, validation = recipe.datasets()
 print(recipe.tables_per_step, recipe.training.max_steps)
 ```
 
-Each run writes `recipe.json` with the effective settings, `prior_config.json` for `tk.AutoPrior.from_pretrained` and `run.json` with the model, parameter count and global batch size. Reuse the saved `recipe.json` with another `--model` and a fresh `--output`. The example loads registry entries from explicitly selected installed packages with `--plugin NAME`. See [register a generator](trainer.md#register-a-generator) for user-defined priors.
+The CLI calls `recipe.for_model(head)` before creating the streams. This resolves the processor, requests raw tasks and saves the effective settings in `recipe.json`. Each run also writes the following files.
+
+| File | Purpose |
+|---|---|
+| `architecture.json` | Rebuild the network with fresh weights via `tk.TabArchitectureConfig.from_pretrained` |
+| `prior_config.json` | Replay the task generator via `tk.AutoPrior.from_pretrained` |
+| `processor_config.json` | Reuse support-fitted input settings via `tk.TabProcessor.from_pretrained` |
+| `config.json`, `model.safetensors` | Load the trained head via `tk.AutoModel.from_pretrained` |
+| `run.json` | Inspect the model name, parameter count and global batch size |
+
+Reuse the saved `recipe.json` with another `--model` and a fresh `--output`. The example loads registry entries from explicitly selected installed packages with `--plugin NAME`. See [register a generator](trainer.md#register-a-generator) for user-defined priors.
 
 ### Resume an interrupted run
 
@@ -181,7 +191,7 @@ print(model.predict_proba([[0.2, 0.3], [3.1, 3.5]]))
 
 The **prior** is the distribution of tables used for pretraining. For a simple example, the Gaussian recipe samples two clusters with a new direction in each table. The class of a point depends on that table's direction. The model must use its labeled support rows to learn which cluster corresponds to which class.
 
-Each generator yields one `tk.TabEpisode` per table. In the Gaussian recipe, each episode has 64 rows and eight columns. The [trainer](trainer.md) batches eight independent tables for each update.
+The example generates a raw `tk.TabTask` and uses a [shared processor](trainer.md#choose-the-processor-loss-and-decoder) to build one `tk.TabEpisode` per table. In the Gaussian recipe, each episode has 64 rows and eight columns. The [trainer](trainer.md) batches eight independent tables for each update.
 
 | Episode field | Shape | Meaning |
 |---|---|---|
@@ -242,7 +252,7 @@ python -m examples.pretrain --model tabicl --prior kumo --task regression --step
 
 For regression, set `task="regression"` and omit `num_classes`. The sampler drops constant columns, can reject unlearnable tasks and returns unpadded tables. `group_size` controls how many consecutive tables share a sampled layout. `TrainingArguments.batch_size` controls the number of tables in a per-device microbatch. The example sets both to eight. The stage 1 recipe sets `keep_trivial_prob=0` and disables relabeling, coarsening, high-cardinality recoding, near-empty and latent-driver missingness, softmax argmax and heavy-tailed regression target warping.
 
-`tk.KumoPrior` preserves the categorical mask and missing values by default. When using the CLI without an explicit recipe, the Kumo head keeps missing values and other heads receive zero-imputed standardized values. The lightweight comparison recipe uses `impute_missing=True` for every architecture. To vary the generator, pass probability overrides such as `prior_options={"mcar_missingness_prob": 0.1}`. Keep the seed, task settings and group size fixed when comparing architectures.
+`tk.KumoPrior` preserves the categorical mask and missing values by default. When a recipe omits `processor`, the CLI follows the prior’s recommended processor and fills missing values with zero after scaling for heads that lack `supports_missing_values`. The Kumo head declares this capability. An explicit processor takes precedence. The lightweight comparison recipe sets `missing="zero"` for every architecture. To vary the generator, pass probability overrides such as `prior_options={"mcar_missingness_prob": 0.1}`. Keep the seed, task settings and group size fixed when comparing architectures.
 
 ## Use the TabICLv2 data engine
 

@@ -121,6 +121,15 @@ class TabModelOutput:
             feature_embeddings=None if self.feature_embeddings is None else self.feature_embeddings[index],
         )
 
+    def _decode_episode(self, decoder, episode):
+        """Give prediction hooks the support vocabulary and keep query labels for scoring."""
+        output = self
+        if episode.classes and output.classes is None:
+            output = replace(output, classes=np.asarray(episode.classes))
+        if episode.y_query is not None:
+            episode = replace(episode, y_query=None)
+        return decoder(output, episode)
+
 
 def fitted_tensor_output(scores, classes):
     """Describe pooled predictions in fitted class order or decoded target units."""

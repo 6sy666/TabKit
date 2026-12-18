@@ -8,6 +8,7 @@ from pathlib import Path
 
 from safetensors import safe_open
 
+from .architecture import TabArchitectureConfig
 from .catalog import canonical_name, model_class, register_catalog_aliases
 from .configuration import TabConfig, TabEstimatorConfig
 from .hub import resolve_pretrained
@@ -411,6 +412,8 @@ class AutoModel:
 
     @classmethod
     def from_config(cls, config):
+        if isinstance(config, TabArchitectureConfig):
+            config = config.to_config()
         if isinstance(config, TabEstimatorConfig):
             return cls.from_name(config.name, task=config.task, **config.options)
         family = _architecture(config.model_type)

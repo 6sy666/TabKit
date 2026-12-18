@@ -1,5 +1,6 @@
 """Resume from an optimizer boundary with a replayable table source."""
 
+import json
 import random
 from dataclasses import asdict
 from pathlib import Path
@@ -30,10 +31,34 @@ def restore_rng(state, device):
         torch.cuda.set_rng_state(state["cuda"], device)
 
 
+def _hook_signature(hook):
+    """Compare portable policies on resume without pickling callables or model weights."""
+    from .decoding import TabOutputDecoder
+    from .losses import TabLoss
+    from .processing import TabProcessor
+
+    if hook is None:
+        return None
+    if isinstance(hook, (TabProcessor, TabOutputDecoder)):
+        return json.loads(json.dumps(asdict(hook), allow_nan=False))
+    if isinstance(hook, TabLoss):
+        grid = hook.grid
+        if callable(grid):
+            grid = _hook_signature(grid)
+        elif grid is not None:
+            grid = torch.as_tensor(grid).tolist()
+        objective = hook.objective
+        return (_hook_signature(objective) if callable(objective) else objective, grid)
+    return getattr(hook, "__qualname__", type(hook).__qualname__)
+
+
 def _signature(trainer):
     args = trainer.args
     return {
         "task": trainer.model.task,
+        "processing_class": _hook_signature(trainer.processing_class),
+        "compute_loss_func": _hook_signature(trainer.compute_loss_func),
+        "output_decoder": _hook_signature(trainer.output_decoder),
         "world_size": trainer.runtime.world_size,
         "batch_size": args.batch_size,
         "gradient_accumulation_steps": args.gradient_accumulation_steps,

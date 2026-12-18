@@ -13,6 +13,7 @@ import torch.distributed as dist
 
 from . import trainer_optimizer
 from .batch import TabBatch, TabEpisode
+from .losses import compute_batch_loss
 from .optimization import get_scheduler
 from .task import TabTask
 from .trainer_callback import (
@@ -53,6 +54,8 @@ class Trainer:
     Provide a finite, repeatable eval_dataset for mean query loss, or an
     eval_fn(model) for a custom metric. A fixed update budget overrides epochs.
     compute_metrics(EvalPrediction) scores all labeled tables in one call.
+    processing_class converts raw tasks into batches. compute_loss_func receives
+    raw scores and the batch. output_decoder only affects predictions and metrics.
     eval_metrics(model, step) adds measurements without changing selection.
     log_fn(metrics, step=step) receives one record per update, including
     validation at step zero when configured. Use optimizer= for a prepared
@@ -69,6 +72,9 @@ class Trainer:
         eval_dataset: Dataset | None = None,
         eval_fn: Callable | None = None,
         compute_metrics: Callable | None = None,
+        processing_class: Callable | None = None,
+        compute_loss_func: Callable | None = None,
+        output_decoder=None,
         greater_is_better: bool | None = None,
         optimizer: torch.optim.Optimizer | None = None,
         optimizers: tuple[torch.optim.Optimizer, torch.optim.lr_scheduler.LRScheduler | None]
@@ -84,6 +90,18 @@ class Trainer:
         self.eval_dataset = eval_dataset
         self.eval_fn = eval_fn
         self.compute_metrics = compute_metrics
+        for name, hook in (
+            ("processing_class", processing_class), ("compute_loss_func", compute_loss_func)
+        ):
+            if hook is not None and not callable(hook):
+                raise TypeError(f"{name} must be callable")
+        if output_decoder is not None and (
+            not callable(output_decoder) or not callable(getattr(output_decoder, "decode_target", None))
+        ):
+            raise TypeError("output_decoder must be callable and implement decode_target")
+        self.processing_class = processing_class
+        self.compute_loss_func = compute_loss_func
+        self.output_decoder = output_decoder
         metric = self.args.metric_for_best_model or ("score" if eval_fn is not None else "loss")
         self.selection_metric = "eval/" + metric.removeprefix("eval/")
         if greater_is_better is None:
@@ -194,23 +212,27 @@ class Trainer:
                     raise ValueError("Episode task differs from model task")
                 yield TabBatch(self.model.task, group)
             elif isinstance(first, TabTask):
-                yield TabBatch.from_tasks(group, task=self.model.task)
+                yield TabBatch.from_tasks(
+                    group, task=self.model.task, processing_class=self.processing_class
+                )
             else:
                 raise TypeError("Expected TabTask, TabEpisode or TabBatch")
 
     def compute_loss(self, batch: TabBatch) -> torch.Tensor:
         """Override for a custom objective. The default is the mean over query rows."""
+        if self.compute_loss_func is not None:
+            return compute_batch_loss(self.model, batch, self.compute_loss_func)[0]
         return self.model.batch_loss(batch)
 
     def prediction_step(self, batch: TabBatch):
         """Return optional loss and raw episode scores. Override for custom objectives."""
         if batch.episodes[0].y_query is None:
             return None, self.model.forward_batch(batch)
-        if (
-            type(self).compute_loss is Trainer.compute_loss
-            and type(self.model).batch_loss is FineTuningMixin.batch_loss
-        ):
-            return self.model.batch_loss(batch, return_outputs=True)
+        if type(self).compute_loss is Trainer.compute_loss:
+            if self.compute_loss_func is not None:
+                return compute_batch_loss(self.model, batch, self.compute_loss_func)
+            if type(self.model).batch_loss is FineTuningMixin.batch_loss:
+                return self.model.batch_loss(batch, return_outputs=True)
         return self.compute_loss(batch), self.model.forward_batch(batch)
 
     @torch.no_grad()
@@ -260,10 +282,12 @@ class Trainer:
         return not dist.is_initialized() or dist.get_rank() == 0
 
     def save_model(self, output_dir=None):
-        """Export only the reloadable head and config on the main process."""
+        """Export the head and any portable input processor on the main process."""
         if self.is_world_process_zero():
             directory = Path(self.args.output_dir if output_dir is None else output_dir)
             self.model.save_pretrained(directory)
+            if hasattr(self.processing_class, "save_pretrained"):
+                self.processing_class.save_pretrained(directory)
             return directory
 
     def push_to_hub(

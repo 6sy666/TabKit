@@ -42,6 +42,7 @@ def _save_config(directory, model_type, config):
 
 @dataclass(frozen=True, kw_only=True)
 class TabConfig:
+    architecture_fields: ClassVar[tuple[str, ...] | None] = None
     model_type: ClassVar[str]
     format_version: int = 1
     task: str = "classification"
@@ -111,8 +112,8 @@ class TabConfig:
                 )
 
     def __post_init__(self):
-        from .nn.attention import FP8_QUERY_SCALING, resolve_kv_policy, validate_attention_backend
         from .nn._backends import FUSION_OPTIONS, operator_backends
+        from .nn.attention import FP8_QUERY_SCALING, resolve_kv_policy, validate_attention_backend
 
         for key, name in FUSION_OPTIONS.items():
             if hasattr(self, key) and getattr(self, key) not in operator_backends(key):
@@ -145,6 +146,12 @@ class TabConfig:
             raise ValueError(f"Unsupported checkpoint format {self.format_version}")
         if self.num_estimators < 1:
             raise ValueError("num_estimators must be positive")
+
+    def to_architecture_config(self):
+        """Extract only the network definition for a fresh model."""
+        from .architecture import TabArchitectureConfig
+
+        return TabArchitectureConfig.from_config(self)
 
     def save_pretrained(self, directory):
         _save_config(directory, self.model_type, self)

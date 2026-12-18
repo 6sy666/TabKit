@@ -1,0 +1,157 @@
+"""Differentiable decoding of single-table task heads and aligned ensembles."""
+
+from dataclasses import dataclass, replace
+
+import numpy as np
+import torch
+
+from .modeling_outputs import OutputMetadata, TabModelOutput
+from .postprocessing import (
+    bar_statistics,
+    mean_members,
+    normalize_member_probabilities,
+    transform_prediction,
+    validate_output_transform,
+)
+from .processing_config import PostprocessingConfig
+
+
+def _point_estimate(output):
+    scores, meta = output.scores, output.metadata
+    if output.kind == "mean":
+        if scores.ndim == 1:
+            return scores
+        if scores.ndim == 2 and scores.size(-1) == 1:
+            return scores[:, 0]
+    if scores.ndim != 2:
+        raise ValueError("Expected scores for one table with a leading query axis")
+    if output.kind == "quantiles":
+        if meta is None or meta.levels is None:
+            return scores.mean(-1)
+        levels = torch.as_tensor(meta.levels, device=scores.device)
+        if levels.shape != (scores.size(-1),):
+            raise ValueError("Expected one level per quantile")
+        # Integrate the linearly interpolated quantile function with constant tails.
+        return (
+            scores[:, 0] * levels[0]
+            + torch.trapezoid(scores, levels, dim=-1)
+            + scores[:, -1] * (1 - levels[-1])
+        )
+    if output.kind == "bucket_logits":
+        if meta is None or meta.borders is None:
+            raise ValueError("Bucket logits require model borders")
+        borders = torch.as_tensor(meta.borders, device=scores.device)
+        if borders.shape != (scores.size(-1) + 1,):
+            raise ValueError("Expected one more border than buckets")
+        return bar_statistics(scores, borders, ())[:, 0]
+    raise ValueError(f"Cannot decode {output.kind!r} as a point estimate")
+
+
+@dataclass(frozen=True, kw_only=True)
+class TabOutputDecoder:
+    """Convert raw episode scores to probabilities or means, optionally in original units."""
+
+    original_units: bool = True
+    temperature: float = 1.0
+    member_reducer: str | None = None
+    trim_fraction: float = 0.0
+    output_steps: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if type(self.original_units) is not bool:
+            raise TypeError("original_units must be a boolean")
+        PostprocessingConfig(
+            temperature=self.temperature,
+            member_reducer=self.member_reducer,
+            trim_fraction=self.trim_fraction,
+        )
+        steps = self.output_steps
+        steps = (steps,) if isinstance(steps, str) else tuple(steps)
+        validate_output_transform(steps)
+        object.__setattr__(self, "output_steps", steps)
+
+    def _restore(self, values, episode):
+        if self.original_units and episode is not None and episode.target_stats is not None:
+            center, scale = episode.target_stats
+            if values.dtype in (torch.float16, torch.bfloat16):
+                values = values.float()
+            return values * scale.to(values) + center.to(values)
+        return values
+
+    def decode_target(self, episode):
+        """Match evaluation labels to predictions. Classification labels remain IDs."""
+        if episode.classes or episode.y_query is None:
+            return episode.y_query
+        return self._restore(episode.y_query, episode)
+
+    def _decode(self, output, episode):
+        if output.kind in ("logits", "probabilities"):
+            scores, classes = output.scores, output.classes
+            if episode is not None:
+                if not episode.classes:
+                    raise ValueError("Expected a classification episode")
+                classes = np.asarray(episode.classes)
+                if output.classes is not None and not np.array_equal(classes, output.classes):
+                    raise ValueError("Output and episode class orders differ")
+            if scores.ndim != 2:
+                raise ValueError("Expected class scores [query rows, classes]")
+            if classes is not None:
+                if scores.size(-1) < len(classes):
+                    raise ValueError("Class count exceeds the native head width")
+                scores = scores[:, : len(classes)]
+            if output.kind == "logits":
+                probabilities = (scores / self.temperature).softmax(-1)
+            else:
+                probabilities = normalize_member_probabilities(scores)
+            return replace(output, scores=probabilities, kind="probabilities", classes=classes)
+
+        if episode is not None and episode.classes:
+            raise ValueError("Expected a regression episode")
+        point = _point_estimate(output)
+        space = "model" if output.metadata is None else output.metadata.target_space
+        if (
+            space == "model"
+            and self.original_units
+            and episode is not None
+            and episode.target_stats is not None
+        ):
+            point = self._restore(point, episode)
+            space = "original"
+        return replace(output, scores=point, kind="mean", metadata=OutputMetadata(space))
+
+    def __call__(self, output: TabModelOutput, episode=None) -> TabModelOutput:
+        return transform_prediction(self._decode(output, episode), self.output_steps)
+
+    def pool(self, outputs, episodes=None) -> TabModelOutput:
+        """Decode each member, align labels to the first member, then transform once."""
+        outputs = tuple(outputs)
+        if not outputs:
+            raise ValueError("Expected at least one member")
+        if episodes is None:
+            episodes = (None,) * len(outputs)
+        members = [self._decode(o, e) for o, e in zip(outputs, episodes, strict=True)]
+        first = members[0]
+        values = []
+        for member in members:
+            if (
+                member.kind != first.kind
+                or member.metadata != first.metadata
+                or member.scores.shape != first.scores.shape
+            ):
+                raise ValueError("Members must share output kind, target space and shape")
+            scores = member.scores
+            if not np.array_equal(member.classes, first.classes):
+                if first.classes is None or member.classes is None:
+                    raise ValueError("Members must share a class vocabulary")
+                index = {label: i for i, label in enumerate(member.classes)}
+                if set(first.classes) != index.keys():
+                    raise ValueError("Members must share a class vocabulary")
+                scores = scores[:, [index[label] for label in first.classes]]
+            values.append(scores)
+        scores = mean_members(
+            torch.stack(values), self.trim_fraction, reducer=self.member_reducer, kind=first.kind
+        )
+        if first.kind == "probabilities":
+            scores = normalize_member_probabilities(scores)
+        output = TabModelOutput(scores, first.kind, metadata=first.metadata, classes=first.classes)
+        return transform_prediction(output, self.output_steps)

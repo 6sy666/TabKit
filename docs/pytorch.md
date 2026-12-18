@@ -77,6 +77,10 @@ loss.backward()
 predictions = tk.Trainer(head).predict([batch])
 ```
 
+For a [shared task processor and decoder](trainer.md#choose-the-processor-loss-and-decoder), use `batch = processor(tasks, task=head.task)` followed by `head.forward_batch(batch, return_dict=True, output_decoder=decoder)`. For a single table, `head.forward_episode(table, processing_class=processor, output_decoder=decoder)` ignores query labels. Omitting the decoder returns raw head scores.
+
+For an ensemble of the same query rows, call `decoder.pool(raw_outputs, episodes)` with one structured output and its encoded episode per member. Decoding restores target units or aligns each vocabulary to the first member before averaging. Use `member_reducer` for a registered reduction or `trim_fraction` for a trimmed mean. Registered tensor `output_steps` run once after pooling. Released estimators retain their own calibration, member and distribution recipes.
+
 For one table, omit the batch axis on features and targets. The optional Boolean `categorical_mask` has shape `[columns]` or `[batch, columns]`. Omit `y_query` for prediction. Both `TabEpisode.to(device)` and `TabBatch.to(device)` move features, masks and targets together and accept `non_blocking=True`.
 
 ## Table tensors and representations

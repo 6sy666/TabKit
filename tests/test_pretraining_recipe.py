@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from tiny_models import small_kumo_head
 
 import tabkit as tk
 from examples import pretrain
@@ -55,12 +56,22 @@ def test_recipe_budget_and_roundtrip(name, tmp_path):
 
 
 def test_explicit_recipe_keeps_the_same_prior_across_models():
-    # Only the implicit Stage 1 recipe adjusts missingness for non-Kumo models.
     path = RECIPES / "kumo-stage1.json"
     expected = tk.PretrainingRecipe.load(path).prior
     for model in ("kumo", "tabpfn", "tabicl"):
         args = pretrain.parse_args(["--recipe", str(path), "--model", model])
         assert pretrain.resolve_recipe(args).prior == expected
+
+
+def test_missingness_changes_processor_only():
+    recipe = tk.PretrainingRecipe.load(RECIPES / "kumo-stage1.json")
+    head = small_kumo_head()
+    native = recipe.for_model(head)
+    head.supports_missing_values = False
+    imputed = recipe.for_model(head)
+    assert native.prior == imputed.prior and imputed.prior.options["raw"]
+    assert native.processor.missing == "preserve" and imputed.processor.missing == "zero"
+    assert native.for_model(head).processor == native.processor
 
 
 def test_default_pretraining_matches_small_stage_one():
@@ -188,7 +199,12 @@ def test_external_recipe_run_and_resume_preserves_forest_history(tmp_path, isola
     scores = pd.read_csv(first / "evaluation.csv")
     assert scores.step.tolist() == [0, 1, 2]
     pd.testing.assert_frame_equal(scores, pd.read_csv(resumed / "evaluation.csv"))
-    assert tk.AutoPrior.from_pretrained(resumed).task == "regression"
+    prior = tk.AutoPrior.from_pretrained(resumed)
+    assert prior.task == "regression" and prior.raw
+    recipe = tk.PretrainingRecipe.load(resumed / "recipe.json")
+    assert recipe.processor == tk.TabProcessor.from_pretrained(resumed)
+    architecture = tk.TabArchitectureConfig.from_pretrained(resumed)
+    assert architecture.parameters["cell_dim"] == 4
 
 
 def test_shared_recipe_cannot_enable_hub_uploads(tmp_path):

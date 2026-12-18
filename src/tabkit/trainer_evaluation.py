@@ -7,6 +7,8 @@ from numbers import Real
 
 import torch
 
+from .modeling_outputs import table_output
+
 
 @dataclass(frozen=True)
 class EvalPrediction:
@@ -58,6 +60,8 @@ def prediction_loop(trainer, dataset, prefix, *, predict):
         raise ValueError("Use a finite dataset for evaluation or prediction")
     collect = predict or trainer.compute_metrics is not None
     scores, targets, classes = [], [], []
+    kind = getattr(trainer.model, f"{trainer.model.task}_output", "scores")
+    decoder = trainer.output_decoder
     labeled = None
     total, rows = 0.0, 0
     for batch in trainer._batches(dataset):
@@ -75,14 +79,21 @@ def prediction_loop(trainer, dataset, prefix, *, predict):
         if collect:
             loss, outputs = trainer.prediction_step(batch)
             for episode, output in zip(batch.episodes, outputs, strict=True):
-                if episode.classes:
+                target = episode.y_query
+                if decoder is not None:
+                    raw = table_output(trainer.model, output, None)
+                    decoded = raw._decode_episode(decoder, episode)
+                    output, kind = decoded.scores, decoded.kind
+                    if labeled:
+                        target = decoder.decode_target(episode)
+                elif episode.classes:
                     if output.size(-1) < len(episode.classes):
                         raise ValueError("Class count exceeds the native head width")
                     output = output[:, :len(episode.classes)]
                 scores.append(output.detach().cpu())
                 classes.append(episode.classes)
                 if labeled:
-                    targets.append(episode.y_query.detach().to("cpu", copy=True))
+                    targets.append(target.detach().to("cpu", copy=True))
         else:
             loss = trainer.compute_loss(batch)
         if labeled:
@@ -90,7 +101,6 @@ def prediction_loop(trainer, dataset, prefix, *, predict):
     if not rows:
         raise ValueError("Empty evaluation dataset")
     metrics = {f"{prefix}/loss": total.item() / rows} if labeled else {}
-    kind = getattr(trainer.model, f"{trainer.model.task}_output", "scores")
     result = EvalPrediction(tuple(scores), tuple(targets) if labeled else None, tuple(classes), kind)
     if labeled and trainer.compute_metrics is not None:
         for name, value in scalar_metrics(trainer.compute_metrics(result)).items():

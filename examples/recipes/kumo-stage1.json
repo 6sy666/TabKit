@@ -9,7 +9,6 @@
       "support_fraction": [0.3, 0.9],
       "group_size": 8,
       "seed": 43,
-      "impute_missing": false,
       "keep_trivial_prob": 0.0,
       "prior_options": {
         "relabel_prob": 0.0,

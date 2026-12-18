@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
-from ..batch import TabEpisode
+from ..task import TabTask
 from ._base import OnlinePrior, bounds
 
 
@@ -17,9 +17,9 @@ class KumoPrior(OnlinePrior):
     optimizer batch size for the single-group Kumo recipe. Sampling runs on
     CPU. Recreating the iterator replays the seed, with separate worker seeds.
 
-    The default preserves categorical masks and missing values. Set
-    impute_missing=True for heads that require finite inputs. prior_options
-    forwards probability overrides to the Kumo SCM recipe.
+    Use raw=True to return generated tasks before support-fitted processing.
+    impute_missing controls only the default processor. prior_options forwards
+    probability overrides to the Kumo SCM recipe.
     """
 
     num_columns: int | tuple[int, int] = (2, 100)
@@ -42,9 +42,17 @@ class KumoPrior(OnlinePrior):
         if not all(0 <= p <= 1 for p in (self.keep_trivial_prob, *self.prior_options.values())):
             raise ValueError("Kumo sampling probabilities must be in [0, 1]")
 
-    def __iter__(self) -> Iterator[TabEpisode]:
+    def default_processor(self):
+        from ..processing import TabProcessor
+
+        return TabProcessor(
+            categorical_encoding="preserve", feature_scaling="nan_standard", clip=100.0,
+            missing="zero" if self.impute_missing else "preserve", target_min_scale=1e-8,
+        )
+
+    def raw_tasks(self) -> Iterator[TabTask]:
         try:
-            from ._kumo_loader import episodes
+            from ._kumo_loader import tasks
         except ImportError as exc:
             raise ImportError("Install 'tfmkit[kumo-prior]' to use KumoPrior") from exc
-        return episodes(self)
+        return tasks(self)

@@ -48,6 +48,7 @@ class KumoNetwork(nn.Module):
 
 class KumoModel(TabModel):
     supports_input_grad = True
+    supports_missing_values = True
     config_class = KumoConfig
     uses_categorical_mask = True
 

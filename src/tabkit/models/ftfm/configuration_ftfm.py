@@ -9,6 +9,9 @@ from ...nn.attention import FP8ICLConfigMixin
 
 @dataclass(frozen=True, kw_only=True)
 class FTFMConfig(FP8ICLConfigMixin, TabProcessingConfig):
+    architecture_fields = (
+        "dim", "num_heads", "num_layers", "feature_group_size", "max_classes",
+    )
     model_type: ClassVar[str] = "ftfm"
     num_estimators: int = 8
     seed: int = 42
