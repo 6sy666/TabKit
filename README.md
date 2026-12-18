@@ -270,3 +270,4 @@ If you use TabKit in your research, please cite the software using the following
 | [TabSwift](https://github.com/LAMDA-Tabular/TabSwift) | Use a single checkpoint for classification and regression with row-wise attention. |
 | [Retro](https://github.com/LAMDA-Tabular/Retro) | Make in-context predictions with a model that reuses representations from earlier layers. |
 | [TabCausal](https://github.com/LAMDA-Tabular/TabCausal) | Infer directed causal graphs from observational data alone or combined with interventional data. |
+| [CausalArena Leaderboard](https://huggingface.co/spaces/LAMDA-Tabular/CausalArena-leaderboard) | Compare causal discovery methods on 1,200 structural causal models and 13 real-world datasets. |
