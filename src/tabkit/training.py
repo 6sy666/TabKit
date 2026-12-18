@@ -8,6 +8,7 @@ import torch
 
 from .batch import TabBatch, tensor_targets
 from .losses import compute_batch_loss
+from .processing_io import USE_SAVED
 from .tab_tensor import TabTensor
 from .task import (
     TabSchema,
@@ -148,17 +149,18 @@ def training_batches(
 
 
 @torch.no_grad()
-def _evaluate(head, X, y, categorical, validation, processing_class):
+def _evaluate(head, X, y, categorical, validation, processing_class, output_decoder):
     """Validate with the explicit training processor or the fitted table recipe."""
     query, labels = validation
     table = TabTask(X, y, query, categorical)
     head.eval()
-    if processing_class is not None:
+    if processing_class is not None or output_decoder is not None:
         from .decoding import TabOutputDecoder
 
-        output = head.forward_episode(
-            table, processing_class=processing_class, output_decoder=TabOutputDecoder()
-        )
+        decoder = output_decoder or TabOutputDecoder()
+        if head.task == "regression" and isinstance(decoder, TabOutputDecoder):
+            decoder = replace(decoder, original_units=True)
+        output = head.forward_episode(table, processing_class=processing_class, output_decoder=decoder)
         scores = output.scores.float().cpu().numpy()
         prediction = output.classes[scores.argmax(-1)] if head.task == "classification" else scores
     else:
@@ -190,7 +192,8 @@ class FineTuningMixin:
         query_fraction=0.2,
         num_estimators=1,
         preprocessing=None,
-        processing_class=None,
+        processing_class=USE_SAVED,
+        output_decoder=USE_SAVED,
         compute_loss_func=None,
         categorical_columns=None,
         validation_data=None,
@@ -210,6 +213,11 @@ class FineTuningMixin:
         from .trainer import Trainer
         from .training_args import TrainingArguments
 
+        if processing_class is USE_SAVED:
+            processing_class = self.processing_class
+        if output_decoder is USE_SAVED:
+            output_decoder = self.output_decoder
+
         def batches(epoch):
             return training_batches(
                 X, y, task=self.task, categorical_columns=categorical_columns,
@@ -223,7 +231,9 @@ class FineTuningMixin:
             metric = "accuracy" if self.task == "classification" else "rmse"
 
         def evaluate(head):
-            return _evaluate(head, X, y, categorical_columns, validation_data, processing_class)
+            return _evaluate(
+                head, X, y, categorical_columns, validation_data, processing_class, output_decoder
+            )
 
         if training_args is not None and (epochs != 1 or lr != 1e-5 or optim != "adamw"):
             raise ValueError("Use training_args or epochs, lr and optim")
@@ -236,11 +246,14 @@ class FineTuningMixin:
             train_dataset=batches,
             processing_class=processing_class,
             compute_loss_func=compute_loss_func,
+            output_decoder=output_decoder,
             eval_fn=evaluate if validation_data is not None else None,
             greater_is_better=metric == "accuracy",
             log_fn=log_fn,
             callbacks=callbacks,
         ).train(resume_from_checkpoint=resume_from_checkpoint)
+        self.processing_class = processing_class
+        self.output_decoder = output_decoder
         return FineTuneResult(
             result.train_loss, result.steps, metric, result.validation, result.best_epoch
         )

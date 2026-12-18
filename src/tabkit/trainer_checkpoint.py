@@ -33,12 +33,15 @@ def restore_rng(state, device):
 
 def _hook_signature(hook):
     """Compare portable policies on resume without pickling callables or model weights."""
+    from .batch import TabDataCollator
     from .decoding import TabOutputDecoder
     from .losses import TabLoss
     from .processing import TabProcessor
 
     if hook is None:
         return None
+    if isinstance(hook, TabDataCollator):
+        return (hook.task, _hook_signature(hook.processing_class))
     if isinstance(hook, (TabProcessor, TabOutputDecoder)):
         return json.loads(json.dumps(asdict(hook), allow_nan=False))
     if isinstance(hook, TabLoss):
@@ -57,6 +60,9 @@ def _signature(trainer):
     return {
         "task": trainer.model.task,
         "processing_class": _hook_signature(trainer.processing_class),
+        "data_collator": _hook_signature(trainer.data_collator),
+        "torch_compile_backend": args.torch_compile_backend if args.torch_compile else None,
+        "gradient_checkpointing": args.gradient_checkpointing or None,
         "compute_loss_func": _hook_signature(trainer.compute_loss_func),
         "output_decoder": _hook_signature(trainer.output_decoder),
         "world_size": trainer.runtime.world_size,

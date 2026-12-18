@@ -294,7 +294,7 @@ model.fit([[0., 0.], [0., 1.], [3., 3.], [3., 4.]], ["A", "A", "B", "B"])
 print(model.predict_proba([[0.2, 0.3], [3.1, 3.5]]))
 ```
 
-For direct PyTorch access, use `tk.AutoModelForTabClassification.from_pretrained(path)`. Each directory contains the config and final parameters. Save separate runs with `--output` to avoid replacing an earlier checkpoint. Use `--save-steps` to write separate [training checkpoints](#resume-an-interrupted-run).
+For direct PyTorch access, use `head = tk.AutoModelForTabClassification.from_pretrained(path)`. Then `head.forward_episode(table)` applies the saved training processor and decoder. See [reusing processing policies](trainer.md#save-and-reuse-the-processor) and [multi-stage pretraining](trainer.md#train-in-stages). Save separate runs with `--output` to avoid replacing an earlier checkpoint. Use `--save-steps` to write separate [training checkpoints](#resume-an-interrupted-run).
 
 ## Check an original model
 

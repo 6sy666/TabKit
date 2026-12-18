@@ -270,9 +270,13 @@ def test_trainer_hub_exports_only_selected_model(tmp_path, monkeypatch, head):
             return []
 
         def upload_folder(self, *, repo_id, folder_path, allow_patterns, revision, commit_message):
-            assert set(allow_patterns) == {"config.json", "model.safetensors"}
+            assert set(allow_patterns) == {
+                "config.json", "model.safetensors", "processor_config.json", "decoder_config.json"
+            }
             assert not (folder_path / "trainer_log.jsonl").exists()
             reloaded = tk.AutoModelForTabClassification.from_pretrained(folder_path)
+            assert reloaded.processing_class == processor
+            assert reloaded.output_decoder == decoder
             torch.testing.assert_close(reloaded.state_dict(), before)
             uploads.append((repo_id, revision, self.token))
             return "commit"
@@ -283,7 +287,12 @@ def test_trainer_hub_exports_only_selected_model(tmp_path, monkeypatch, head):
         push_to_hub=True, hub_model_id="team/test", hub_revision="v1", report_to="jsonl",
     )
     before = {k: v.clone() for k, v in head.state_dict().items()}
-    trainer = tk.Trainer(head, args, train_dataset=tables(), eval_fn=lambda _: 1.0)
+    processor = tk.TabProcessor(feature_scaling="sample")
+    decoder = tk.TabOutputDecoder(temperature=1.5)
+    trainer = tk.Trainer(
+        head, args, train_dataset=tables(), eval_fn=lambda _: 1.0,
+        processing_class=processor, output_decoder=decoder,
+    )
     assert trainer.train().best_step == 0
     assert uploads == [("team/test", "v1", None)]
     saved = trainer.save_model()

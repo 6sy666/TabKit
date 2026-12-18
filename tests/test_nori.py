@@ -67,3 +67,21 @@ def test_save_reload_and_isolated_support_without_sdk(release, monkeypatch, tmp_
         reloaded = context.predict_point(query)
         print(f"{name} save/reload maximum absolute error: {np.max(np.abs(reloaded - expected)):.3g}")
         np.testing.assert_allclose(reloaded, expected, atol=2e-5, rtol=2e-5)
+
+
+def test_dense_evaluation_replays_feature_positions_across_reload(tmp_path):
+    from tiny_models import small_nori_architecture
+
+    import tabkit as tk
+
+    model = AutoModelForTabRegression.from_name(
+        "Nori", interface="native", architecture=small_nori_architecture("Nori"), seed=37
+    ).eval()
+    table = next(iter(tk.GaussianPrior(task="regression", raw=True, num_rows=16)))
+    trainer = tk.Trainer(model, output_decoder=tk.TabOutputDecoder())
+    trainer.save_model(tmp_path)
+    state = torch.get_rng_state()
+    result = trainer.predict([table])
+    assert torch.equal(torch.get_rng_state(), state)
+    loaded = AutoModelForTabRegression.from_pretrained(tmp_path)
+    torch.testing.assert_close(tk.Trainer(loaded).predict([table]).predictions, result.predictions)

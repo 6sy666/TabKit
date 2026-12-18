@@ -172,6 +172,7 @@ class ColumnStage(nn.Module):
         mgr_config=None,
         *,
         col_cache: KVCache | None = None,
+        fixed_class_width: bool = False,
         **metadata,
     ) -> Tensor:
         """Use the same feature and target projection for joint, prefill and query passes."""
@@ -184,7 +185,7 @@ class ColumnStage(nn.Module):
         labels, classes = None, 0
         if self.target_aware and y_train is not None:
             labels = y_train.unsqueeze(1).expand(-1, inputs["features"].size(1), -1)
-            if self.max_classes > 0:
+            if self.max_classes > 0 and not fixed_class_width:
                 classes = int(y_train.max().item()) + 1
                 if classes > self.max_classes and (
                     col_cache is not None or not self.mixed_radix_ensemble

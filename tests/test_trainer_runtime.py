@@ -233,3 +233,36 @@ def test_distributed_uneven_tail_matches_single_process(tmp_path):
         torch.testing.assert_close(
             torch.load(tmp_path / f"rank-{rank}.pt", weights_only=True), expected
         )
+
+
+def test_collator_and_training_forward_are_scoped_to_updates(tmp_path):
+    stream = list(islice(tk.GaussianPrior(num_rows=12, raw=True), 3))
+    args = tk.TrainingArguments(batch_size=2, output_dir=tmp_path)
+    processor = tk.TabProcessor(clip=0.5)
+    reference = tk.Trainer(
+        small_kumo_head(), args, train_dataset=stream, processing_class=processor
+    )
+    reference.train()
+    collate = tk.TabDataCollator(processing_class=processor)
+    sizes = []
+
+    def unpack(records):
+        sizes.append(len(records))
+        return collate(r["task"] for r in records)
+
+    records = [{"task": t} for t in stream]
+    trainer = tk.Trainer(
+        small_kumo_head(),
+        replace(args, gradient_checkpointing=True, torch_compile=True, torch_compile_backend="eager"),
+        train_dataset=records, processing_class=processor, data_collator=unpack,
+    )
+    trainer.train()
+    assert sizes == [2, 1]
+    torch.testing.assert_close(trainer.model.state_dict(), reference.model.state_dict())
+    torch.testing.assert_close(trainer.predict(records).predictions, reference.predict(stream).predictions)
+    assert sizes == [2, 1, 2, 1]
+    trainer.save_model()
+    loaded = tk.AutoModelForTabClassification.from_pretrained(tmp_path)
+    torch.testing.assert_close(loaded.state_dict(), reference.model.state_dict())
+    with pytest.raises(TypeError, match="data_collator"):
+        tk.Trainer(loaded, data_collator=lambda items: items).predict(stream)

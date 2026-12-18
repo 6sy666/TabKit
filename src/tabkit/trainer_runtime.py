@@ -3,6 +3,8 @@
 import inspect
 import os
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from functools import partial
 from itertools import islice
 
 import torch
@@ -29,6 +31,41 @@ def distributed_training(device="cpu"):
             dist.destroy_process_group()
 
 
+# Keep the compiled callable off the model so evaluation, serialization and
+# concurrent trainers retain the ordinary forward and state_dict names.
+_training_forward = ContextVar("training_forward", default=None)
+
+
+def table_forward(model):
+    current = _training_forward.get()
+    if current is not None and current[0] is model:
+        return current[1]
+    return model.forward_tables
+
+
+def _prepare_loss(model, args, compute_loss):
+    if not (args.torch_compile or args.gradient_checkpointing):
+        return compute_loss
+    if not hasattr(model, "forward_tables"):
+        raise TypeError("Training compilation and checkpointing require a TabModel forward_tables")
+    forward = model.forward_tables
+    if args.torch_compile:
+        forward = torch.compile(forward, backend=args.torch_compile_backend)
+    if args.gradient_checkpointing:
+        from torch.utils.checkpoint import checkpoint
+
+        forward = partial(checkpoint, forward, use_reentrant=False)
+
+    def loss(batch):
+        token = _training_forward.set((model, forward))
+        try:
+            return compute_loss(batch)
+        finally:
+            _training_forward.reset(token)
+
+    return loss
+
+
 class _LossModule(torch.nn.Module):
     """Run the task head's batch_loss (or a Trainer override) inside DDP.forward."""
 
@@ -53,7 +90,7 @@ class TrainingRuntime:
         if args.fp16 and self.device.type != "cuda":
             raise ValueError("fp16 training requires CUDA")
         self.scaler = torch.amp.GradScaler("cuda", enabled=args.fp16)
-        self.loss = compute_loss
+        self.loss = _prepare_loss(model, args, compute_loss)
         if self.world_size > 1:
             # PyTorch renamed broadcast_buffers to forward_sync_buffers.
             sync_key = (
@@ -62,7 +99,7 @@ class TrainingRuntime:
                 else "broadcast_buffers"
             )
             self.loss = DistributedDataParallel(
-                _LossModule(model, compute_loss),
+                _LossModule(model, self.loss),
                 device_ids=[self.device.index] if self.device.type == "cuda" else None,
                 find_unused_parameters=True,
                 **{sync_key: False},

@@ -110,6 +110,9 @@ def parse_args(argv=None):
     parser.add_argument("--steps", type=int)
     parser.add_argument("--batch-size", type=int, help="Tables per device and microbatch")
     parser.add_argument("--gradient-accumulation-steps", type=int)
+    parser.add_argument("--gradient-checkpointing", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--torch-compile", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--torch-compile-backend")
     parser.add_argument("--workers", type=int, help="CPU sampling workers per rank (default 0)")
     parser.add_argument(
         "--optim", "--optimizer", help="Registered optimizer, e.g. adamw or muon_adamw"
@@ -281,7 +284,6 @@ def run_pretraining(args, device):
         recipe.save(output / "recipe.json")
         recipe.prior.save_pretrained(output)
         architecture.save_pretrained(output)
-        recipe.processor.save_pretrained(output)
         (output / "run.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     callbacks = [benchmark] if main else []
     if recipe.early_stopping_patience:
@@ -293,6 +295,7 @@ def run_pretraining(args, device):
         head, replace(settings, **reporting),
         train_dataset=stream, eval_dataset=validation, callbacks=callbacks,
         processing_class=recipe.processor, compute_loss_func=tk.TabLoss.for_model(head),
+        output_decoder=tk.TabOutputDecoder(),
     )
     result = trainer.train(resume_from_checkpoint=args.resume_from_checkpoint)
     if main:

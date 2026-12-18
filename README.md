@@ -161,7 +161,7 @@ Use [Trainer](docs/trainer.md) to [pretrain a model from scratch](docs/develop-a
 
 [KumoPrior](docs/develop-a-model.md#use-the-kumo-data-engine) and [TabICLV2Prior](docs/develop-a-model.md#use-the-tabiclv2-data-engine) generate classification and regression tasks online. Use [one pretraining recipe](docs/develop-a-model.md#compare-architectures-with-one-recipe) across different architectures, including [your own model](docs/develop-a-model.md#train-an-original-architecture). The [pretraining example](docs/develop-a-model.md#compare-against-random-forest) logs learning curves against a random forest in Trackio.
 
-Trainer supports [mixed precision, gradient accumulation and distributed training](docs/trainer.md#mixed-precision-and-distributed-training), [callbacks and early stopping](docs/trainer.md#callbacks-and-early-stopping), and [resuming from checkpoints](docs/trainer.md#save-and-restore-optimization-state).
+Trainer supports [custom batching](docs/trainer.md#customize-batching), [multi-stage pretraining](docs/trainer.md#train-in-stages), [mixed precision, gradient accumulation and distributed training](docs/trainer.md#mixed-precision-and-distributed-training), [callbacks and early stopping](docs/trainer.md#callbacks-and-early-stopping), and [resuming from checkpoints](docs/trainer.md#save-and-restore-optimization-state).
 
 <a id="quickstart"></a>
 

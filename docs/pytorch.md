@@ -51,7 +51,7 @@ with torch.no_grad():
 
 Outputs can be class scores, bucket scores or quantiles. Inspect `tk.model_info(name)["native"]` to check the contract.
 
-- `dense_tables` indicates support for this input layout. SAP-RPT-OSS uses column names and text. Use its estimator or native `model(data)` interface.
+- `dense_tables` indicates support for this input layout. SAP-RPT-OSS accepts anonymous numeric episodes with zero text and column embeddings and up to 62 classes. Standardize features and regression labels before a dense forward. The semantic path uses the estimator or native `model(data)` interface for column names, dates and text.
 - `categorical_mask` indicates whether the network consumes a Boolean mask shaped `[batch, columns]`. Omitting it treats columns as numerical. Other networks consume encoded features.
 - `input_gradients` describes differentiation through encoded floats in evaluation mode. For weight updates check `trainable` and see [fine-tuning](finetuning.md).
 
@@ -103,6 +103,17 @@ with torch.no_grad():
     )
 print(out.kind, out.scores.shape, out.row_embeddings.shape)
 print(len(out.row_hidden_states), out.feature_axis, out.feature_embeddings.shape)
+```
+
+Use `from_columns` when features already live in separate tensors. Columns retain their original dtypes and share a device. A boolean missing mask marks null entries. Integer codes with a vocabulary use `-1` for missing values. The processor aligns query codes to the support vocabulary and assigns `-1` to unseen categories.
+
+```python
+table = tk.TabTensor.from_columns(
+    {"count": torch.tensor([5, 0, 9]), "region": torch.tensor([0, 1, -1])},
+    missing_masks={"count": torch.tensor([False, True, False])},
+    vocabularies={"region": ["east", "west"]},
+)
+mask = table.missing_mask()  # Boolean [rows, columns] on the same device
 ```
 
 Both `fit` and `predict` accept `TabTensor`. Check `tk.model_info(name)["native"]["tensor_input"]` for the default input path.

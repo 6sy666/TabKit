@@ -4,6 +4,7 @@ Choose what you want to reuse. The examples use the [Wine training and query row
 
 | Save | API | What you can reuse |
 |---|---|---|
+| Task head | `trainer.save_model` | Weights, model config and any portable processor and decoder. [Reload for prediction](trainer.md#save-and-reuse-the-processor). |
 | Recipe | `model.recipe.save_pretrained` | Model name, task, settings and weight reference. Reload weights and fit again. Unspecified defaults come from the installed version. |
 | Model bundle | `model.save_pretrained` | Weights, configuration and manifest. Fit a new table offline. The training table and cache stay out of the bundle. |
 | Fitted snapshot | `model.save_fitted` | Network, mappings, transforms and table context. Resume prediction in a compatible environment. |
@@ -28,6 +29,8 @@ ready.clear()
 ```
 
 `tk.InferenceRecipe.inspect_bundle("bundle")` reads `inference.json` for versions, settings, the fitted execution plan and SHA-256 hashes. Loading verifies configuration and weights. Batch sizes adapt to the new table, device and available memory.
+
+For a trained head, use `tk.AutoModelForTabClassification.from_pretrained(path)` or `tk.AutoModelForTabRegression.from_pretrained(path)`. The loader checks the saved processing files against hashes in the weights. To change temperature or preprocessing, pass a new policy at prediction or export time. A head saved without processing files uses the default input processor and produces raw scores.
 
 ## Distribute a bundle on the Hub
 

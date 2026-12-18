@@ -344,6 +344,9 @@ class TabICLNetwork(TabICLNetworkBase):
             feature_shuffles=feature_shuffles,
             mgr_config=column_config,
             col_cache=column_cache,
+            # The training readout accepts one-hot IDs within its fixed width.
+            # Standalone column encoders can still use mixed-radix embeddings.
+            fixed_class_width=self.training,
         )
         return self.row_interactor(
             cells, d=d, mgr_config=config.ROW_CONFIG if config is not None else None

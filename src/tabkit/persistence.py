@@ -110,7 +110,10 @@ def save_estimator(model, directory):
     if path.exists() and (not path.is_dir() or any(path.iterdir())):
         raise FileExistsError("Choose a new or empty directory for an estimator bundle")
     with TemporaryDirectory(dir=path.parent) as scratch:
-        model.backend_.head.save_pretrained(Path(scratch) / "head")
+        # Estimator bundles own a separate fitted-table recipe.
+        model.backend_.head.save_pretrained(
+            Path(scratch) / "head", processing_class=None, output_decoder=None
+        )
         config.save_pretrained(scratch)
         _write_manifest(model, Path(scratch))
         os.replace(scratch, path)

@@ -114,11 +114,11 @@ class _Column:
         codes = torch.cat((first.new_full((1,), -1), ranks.masked_fill(first == rows, -1)))
         return codes[self.values + 1]
 
-    def to(self, device):
+    def to(self, device, *, non_blocking=False):
         return replace(
             self,
-            values=self.values.to(device),
-            missing=None if self.missing is None else self.missing.to(device),
+            values=self.values.to(device, non_blocking=non_blocking),
+            missing=None if self.missing is None else self.missing.to(device, non_blocking=non_blocking),
         )
 
     @property
@@ -183,7 +183,14 @@ class _Column:
             values = pd.array(values, dtype=self.dtype)
         result = pd.Series(values, index=index, copy=False)
         if self.missing is not None:
-            result = result.astype(self.dtype).mask(self.missing.cpu().numpy())
+            if self.dtype is not None:
+                result = result.astype(self.dtype)
+            elif not tensor.is_floating_point():
+                # Preserve integer precision, including IDs wider than a float64 mantissa.
+                prefix = "UInt" if values.dtype.kind == "u" else "Int"
+                dtype = "boolean" if tensor.dtype == torch.bool else f"{prefix}{values.itemsize * 8}"
+                result = result.astype(dtype)
+            result = result.mask(self.missing.cpu().numpy())
         if self.dtype is not None and self.kind != "datetime":
             result = result.astype(self.dtype)
         if (
@@ -228,6 +235,51 @@ class TabTensor:
             for name, col in zip(names, values.unbind(1), strict=True)
         )
         return cls(names, data, pd.RangeIndex(len(values)), _encoded=values)
+
+    @classmethod
+    def from_columns(cls, columns, *, categorical_columns=(), missing_masks=None, vocabularies=None):
+        """Wrap named 1D tensors without promoting their dtypes or decoding rows.
+
+        True in a missing mask marks a null. A vocabulary maps integer codes to
+        labels, with -1 reserved for missing values. Other categorical columns
+        store their original numeric values until support rows are selected.
+        """
+        if not columns:
+            raise ValueError("Expected at least one column")
+        masks, vocab = missing_masks or {}, vocabularies or {}
+        categories = set(categorical_columns) | vocab.keys()
+        if (categories | masks.keys()) - columns.keys():
+            raise ValueError("Unknown column in metadata")
+        data = []
+        valid_codes = []
+        for name, values in columns.items():
+            if not isinstance(values, torch.Tensor) or values.ndim != 1 or values.is_complex():
+                raise TypeError("Each column must be a real 1D tensor")
+            if data and (values.device != data[0].values.device or len(values) != len(data[0].values)):
+                raise ValueError("Columns require equal lengths on one device")
+            mask = masks.get(name)
+            if mask is not None and (
+                not isinstance(mask, torch.Tensor) or mask.dtype != torch.bool
+                or mask.device != values.device or mask.shape != values.shape
+            ):
+                raise ValueError("Expected a matching boolean missing mask on the column device")
+            if name in vocab:
+                levels = pd.Index(vocab[name])
+                if not levels.is_unique or levels.hasnans or values.dtype not in (torch.int32, torch.int64):
+                    raise ValueError("Use unique non-null labels and int32 or int64 category codes")
+                codes = values.long()
+                if mask is not None:
+                    codes = codes.masked_fill(mask, -1)
+                valid_codes.append(((codes >= -1) & (codes < len(levels))).all())
+                data.append(_Column("categorical", codes, pd.CategoricalDtype(levels), levels))
+            else:
+                kind = "categorical" if name in categories or values.dtype == torch.bool else "numerical"
+                if mask is not None and values.is_floating_point():
+                    mask = mask | values.isnan()
+                data.append(_Column(kind, values, missing=mask))
+        if valid_codes and not torch.stack(valid_codes).all():
+            raise ValueError("Category code outside its vocabulary")
+        return cls(tuple(columns), tuple(data), pd.RangeIndex(len(data[0].values)))
 
     @classmethod
     def from_pandas(cls, frame, *, types=None, support_rows=None, device="cpu"):
@@ -437,6 +489,12 @@ class TabTensor:
     @property
     def is_numerical(self):
         return all(col.kind == "numerical" for col in self._data)
+
+    def missing_mask(self):
+        """Return [rows, columns] null indicators on the table device."""
+        if self._encoded is not None:
+            return self._encoded.isnan()
+        return torch.stack([col.null_mask() for col in self._data], dim=1)
 
     def all_missing_columns(self):
         """Compute the per-column missing mask without decoding categorical labels."""
@@ -711,8 +769,13 @@ class TabTensor:
     def episode_codes(self, name, query):
         """Encode support then query using first-observed support IDs and -1 for unknowns."""
         left, right = self._by_name[name], query._by_name[name]
-        if left.vocabulary is not None and left.vocabulary is right.vocabulary:
-            codes = torch.cat((left.values, right.values.to(self.device)))
+        if left.vocabulary is not None and right.vocabulary is not None:
+            # Align only the small dictionaries on the host. Derive observed
+            # support ranks and filter query-only codes entirely on the device.
+            codes = right.values
+            if left.vocabulary is not right.vocabulary:
+                codes = query.category_codes(name, left.vocabulary)
+            codes = torch.cat((left.values, codes.to(self.device)))
             return replace(left, values=codes).support_codes(len(self))
         if (
             left.vocabulary is None and right.vocabulary is None
@@ -776,16 +839,17 @@ class TabTensor:
         if counts is not None:
             counts[f"{self.device}->{destination}"] += 1
 
-    def to(self, device):
+    def to(self, device, *, non_blocking=False):
         if self._encoded is not None:
-            encoded = self._encoded.to(device)
+            encoded = self._encoded.to(device, non_blocking=non_blocking)
             data = tuple(
                 replace(col, values=values)
                 for col, values in zip(self._data, encoded.unbind(1), strict=True)
             )
             result = replace(self, _encoded=encoded, _data=data)
         else:
-            result = replace(self, _data=tuple(col.to(device) for col in self._data))
+            data = tuple(col.to(device, non_blocking=non_blocking) for col in self._data)
+            result = replace(self, _data=data)
         if result.device != self.device:
             self._record_conversion(result.device)
         return result

@@ -684,6 +684,17 @@ def test_hub_round_trip_is_weights_only(monkeypatch, tmp_path, tiny_weights):
     loaded = tk.AutoModelForTabClassification.from_pretrained("team/head", **opts)
     torch.testing.assert_close(loaded.state_dict(), head.state_dict())
 
+    processor = tk.TabProcessor(clip=1.5)
+    decoder = tk.TabOutputDecoder(temperature=1.5)
+    trainer = tk.Trainer(head, processing_class=processor, output_decoder=decoder)
+    trainer.push_to_hub("team/head", token="temporary")
+    assert tk.AutoProcessor.from_pretrained("team/head", **opts) == processor
+    loaded = tk.AutoModelForTabClassification.from_pretrained("team/head", **opts)
+    table = tk.TabTask(x, y, q)
+    torch.testing.assert_close(
+        loaded.forward_episode(table).scores, trainer.predict([table]).predictions[0]
+    )
+
     (tmp_path / "team/head/inference.json").write_text("{}")
     with pytest.raises(ValueError, match="separate Hub repositories"):
         tk.AutoModel.from_pretrained("team/head", **opts)

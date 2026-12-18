@@ -17,6 +17,7 @@ from .models import registry
 from .models.registry import BY_MODEL_TYPE, BY_NAME, AttentionSite
 from .nn.attention import validate_attention_backend
 from .persistence import MANIFEST_NAME, verify_bundle
+from .processing_io import load_policies
 
 
 @dataclass(frozen=True)
@@ -549,6 +550,7 @@ class AutoModel:
             model.load_state_dict(
                 {k: snapshot.get_tensor(k) for k in names}, strict=True, assign=True
             )
+            load_policies(model, Path(directory), snapshot.metadata())
         return model.to(resolve_device(device)).eval()
 
 

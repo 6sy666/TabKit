@@ -63,7 +63,6 @@ class _ReleasedTabEstimator(TabEstimator):
 class ReleasedTabBackbone(SupportSetPredictionMixin, TabModel):
     supports_input_grad = True
     manages_autocast = True
-    supports_training = False
     supports_distribution = True
 
     def __init__(self, config):

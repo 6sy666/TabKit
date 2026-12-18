@@ -87,6 +87,26 @@ Tables can have different shapes. The head groups compatible shapes for the forw
 
 For finite data, supply a repeatable iterable or a function `train_dataset(epoch)` that creates a fresh iterator for each zero-based epoch. For an infinite stream, set `max_steps`. This overrides `epochs` and counts successful optimizer updates. A finite source that ends early must be repeatable to fill the budget. A one-shot generator works for a single pass.
 
+### Customize batching
+
+`tk.TabDataCollator(task=head.task, processing_class=processor)` handles the three input types above. It also works as a PyTorch DataLoader's `collate_fn`. To unpack your own records, pass a callable as `Trainer(data_collator=...)`. It receives each group of source records, including a short final group, during training, evaluation and prediction. Return a nonempty `TabBatch` for the head's task.
+
+```python
+processor = tk.TabProcessor(feature_scaling="standard")
+collate = tk.TabDataCollator(task=head.task, processing_class=processor)
+
+def collate_records(records):
+    return collate(record["table"] for record in records)
+
+trainer = tk.Trainer(
+    head, tk.TrainingArguments(batch_size=2),
+    train_dataset=[{"table": task()} for _ in range(5)],
+    data_collator=collate_records, processing_class=processor,
+)
+```
+
+A custom collator owns the conversion. The trainer keeps the explicit processor for export and never applies it to the resulting batch a second time.
+
 ## Use an online prior
 
 A prior generates independent support and query tasks online. `tk.list_priors()` lists the available constructors. `gaussian` only needs the base package. Install `.[kumo-prior]` for [Kumo](develop-a-model.md#use-the-kumo-data-engine) or `.[tabiclv2-prior]` for [TabICLv2](develop-a-model.md#use-the-tabiclv2-data-engine). Optional engines load on first iteration.
@@ -192,7 +212,25 @@ A custom decoder implements two methods. `decoder(output, episode)` receives the
 
 ### Save and reuse the processor
 
-`trainer.save_model(path)` writes a portable processor to `processor_config.json` alongside the model. Reload it with `tk.TabProcessor.from_pretrained(path)`. Recreate custom callables before resuming. Checkpoints validate built-in processor, loss and decoder settings and compare custom hooks by qualified name.
+Use `ProcessingRecipe.for_episode()` to share feature steps, numerical views, class pooling, temperature and final output steps with an estimator. This creates a single-member input processor and an output decoder. Use `decoder.pool(outputs, episodes)` to align and pool several episode outputs. Family-specific member schedules, target transforms and custom quantile tails require an estimator.
+
+```python
+recipe = tk.ProcessingRecipe(
+    features={"transforms": ["identity"]},
+    output={"temperature": 1.5, "average_logits": True},
+)
+processor, decoder = recipe.for_episode(seed=42)
+trainer = tk.Trainer(head, processing_class=processor, output_decoder=decoder)
+path = trainer.save_model("results/linear/head")
+loaded = tk.AutoModelForTabClassification.from_pretrained(path)
+prediction = loaded.forward_episode(table)
+assert tk.Trainer(loaded).predict([table]).kind == "probabilities"
+raw = loaded.forward_episode(table, output_decoder=None)
+```
+
+`Trainer`, `forward_episode` and `finetune` inherit the saved policies. Pass an explicit replacement or `None` to override either one. `forward_tables` and the default `forward_batch` return raw scores. An estimator's `fit` and `predict` still follow its own family recipe, including any calibration, caching and ensemble schedule.
+
+Only built-in `TabProcessor` and `TabOutputDecoder` policies are portable. For arbitrary hooks, export the underlying weights with `head.save_pretrained(path, processing_class=None, output_decoder=None)` and recreate the hooks in code. Training checkpoints validate built-in settings and compare custom hooks by qualified name.
 
 ## Choose an optimizer
 
@@ -272,6 +310,28 @@ The [grouping rules](../src/tabkit/trainer_optimizer.py) also recognize the labe
 - **Results.** `train()` updates the head in place, invalidates old prediction contexts and leaves it in evaluation mode. `TrainResult.train_loss` contains a query-weighted mean for each complete or partial epoch. `validation_steps` aligns with `validation`. `best_step` and `best_epoch` identify the best score, including the initial model at zero.
 - **Device and saving.** Move the head to the desired device before creating the trainer. The head transfers each group at forward time. `head.save_pretrained(path)` saves weights and configuration for [reloading](checkpoints.md). To keep the optimizer moments and scheduler position, see [Save and restore optimization state](#save-and-restore-optimization-state).
 
+### Compile a training forward or trade compute for memory
+
+Set `torch_compile=True` to compile the grouped table forward. The default backend is `"inductor"`. Use `torch_compile_backend="eager"` to check graph capture. Set `gradient_checkpointing=True` to recompute each group's forward during backward with PyTorch's non-reentrant checkpointing. Both options are off by default. They leave evaluation, model parameters and exported weight names unchanged. The pretraining example accepts `--torch-compile`, `--torch-compile-backend` and `--gradient-checkpointing`.
+
+### Train in stages
+
+Use an ordered collection of `PretrainingRecipe` objects to change the data distribution, table size, batch size, optimizer or learning rate between stages. The model keeps the weights selected at the end of each stage. Each new stage starts its own optimizer and schedule.
+
+```python
+stages = [
+    tk.PretrainingRecipe(
+        prior=tk.PriorConfig("gaussian", {"num_rows": rows, "seed": rows}),
+        training=tk.TrainingArguments(max_steps=4, learning_rate=lr, save_steps=2),
+        validation_tables=2,
+    )
+    for rows, lr in [(32, 3e-4), (128, 3e-5)]
+]
+history = tk.train_stages(head, stages, output_dir="results/curriculum")
+```
+
+Each `stage-N` directory contains its resolved recipe, checkpoints and final export. To resume, pass the same recipes, output root and `resume_from_checkpoint="results/curriculum/stage-2/checkpoint-2"`. This restores optimizer and RNG state inside the stage and skips completed stages. The returned tuple contains one `TrainResult` per stage executed by this call.
+
 ## Mixed precision and distributed training
 
 `batch_size` counts tables per device and microbatch. With built-in priors, a full update uses `batch_size × gradient_accumulation_steps × world_size` tables. The loss and gradient weight each microbatch by its actual query count. A short final window is flushed at the end of each epoch. Clipping, scheduling and step counters run once per optimizer update. A preassembled `TabBatch` may itself contain multiple tables.
@@ -320,7 +380,7 @@ Early stopping uses the primary validation score, including the initial baseline
 history = trainer.train(resume_from_checkpoint="results/run/checkpoint-20")
 ```
 
-A checkpoint includes the current weights, optimizer, scheduler, scaler, epoch totals, step counters, best score and any retained best weights, callback state and per-rank random states. Saving precedes final best-weight restoration. Use `head.save_pretrained(path)` for the inference export.
+A checkpoint includes the current weights, optimizer, scheduler, scaler, epoch totals, step counters, best score and any retained best weights, callback state and per-rank random states. Saving precedes final best-weight restoration. Use `trainer.save_model(path)` for the inference export with the trainer's processor and decoder.
 
 Keep the same world size, precision, batch layout, trainable parameters and schedule. Resume replays the consumed batches of the current epoch from its start, then restores the saved random states. Replay time grows with the number of consumed batches. Use repeatable sources with their own seeded generators or a deterministic epoch factory. A live iterator, external service or changing dataset cannot guarantee the same sequence. Bitwise equality also depends on the underlying kernels and hardware.
 
@@ -364,4 +424,4 @@ restored = tk.AutoModelForTabClassification.from_pretrained(path)
 
 Install `.[hub]` and authenticate before publishing. To upload the current weights, call `trainer.push_to_hub("your-org/your-model", private=True)`. To publish once after successful training and best-weight restoration, set `push_to_hub=True` and `hub_model_id="your-org/your-model"` in `TrainingArguments`. New repositories default to private. `hub_revision` selects a target revision. Pass a token directly to the method if needed.
 
-Both paths use the head's [Hub export](checkpoints.md). Only the configuration and weights are uploaded. Local logs, optimizer checkpoints and training tables stay out of the export. Portable pretraining recipes omit Hub publishing settings.
+Both paths use the head's [Hub export](checkpoints.md). Alongside the weights and configuration, the export includes `processor_config.json` and `decoder_config.json` when supplied. Load them separately with `tk.AutoProcessor.from_pretrained(path)` and `tk.TabOutputDecoder.from_pretrained(path)`. Local logs, optimizer checkpoints and training tables stay out of the export. Portable pretraining recipes omit Hub publishing settings.

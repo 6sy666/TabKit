@@ -21,6 +21,9 @@ class TrainingArguments:
     max_steps: int | None = None
     batch_size: int = 1
     gradient_accumulation_steps: int = 1
+    gradient_checkpointing: bool = False
+    torch_compile: bool = False
+    torch_compile_backend: str = "inductor"
     bf16: bool = False
     fp16: bool = False
     output_dir: str | Path = "results/training"
@@ -68,6 +71,11 @@ class TrainingArguments:
             raise TypeError("push_to_hub and hub_private_repo must be booleans")
         if self.push_to_hub and not self.hub_model_id:
             raise ValueError("Set hub_model_id when using push_to_hub")
+        for key in ("gradient_checkpointing", "torch_compile"):
+            if type(getattr(self, key)) is not bool:
+                raise TypeError(f"{key} must be a boolean")
+        if not isinstance(self.torch_compile_backend, str) or not self.torch_compile_backend.strip():
+            raise ValueError("torch_compile_backend must be a non-empty backend name")
         if self.bf16 and self.fp16:
             raise ValueError("Choose only one of bf16 and fp16")
         for key in (

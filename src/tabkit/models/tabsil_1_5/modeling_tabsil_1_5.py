@@ -28,7 +28,6 @@ class TabSil15Backbone(SupportSetPredictionMixin, TabModel):
     attention_readouts = {"last_icl": icl_layer_path + ".-1.attention"}
     explicit_query_layers = True
     config_class = TabSil15Config
-    supports_training = False
     supports_distribution = True
     supports_member_cache = True
 

@@ -221,3 +221,27 @@ def test_shared_recipe_cannot_enable_hub_uploads(tmp_path):
     path.write_text(json.dumps(raw))
     with pytest.raises(ValueError, match="push_to_hub"):
         tk.PretrainingRecipe.load(path)
+
+
+def test_stage_schedule_restores_mid_stage_and_keeps_weights(tmp_path):
+    recipes = [
+        tk.PretrainingRecipe(
+            prior=tk.PriorConfig("gaussian", {"num_rows": rows, "seed": rows}),
+            training=tk.TrainingArguments(max_steps=2, save_steps=1, learning_rate=lr),
+            validation_tables=1,
+        )
+        for rows, lr in [(12, 0.001), (20, 0.0001)]
+    ]
+    head = small_kumo_head()
+    results = tk.train_stages(head, recipes, output_dir=tmp_path)
+    assert [r.steps for r in results] == [2, 2]
+    first = tk.AutoModelForTabClassification.from_pretrained(tmp_path / "stage-1")
+    task = next(iter(tk.GaussianPrior(num_rows=20, seed=21, raw=True)))
+    assert results[1].validation[0] == pytest.approx(tk.Trainer(first).evaluate([task]))
+    again = small_kumo_head()
+    resumed = tk.train_stages(
+        again, recipes, output_dir=tmp_path,
+        resume_from_checkpoint=tmp_path / "stage-2" / "checkpoint-1",
+    )
+    assert resumed == results[1:]
+    torch.testing.assert_close(again.state_dict(), head.state_dict())

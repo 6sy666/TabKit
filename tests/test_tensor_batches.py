@@ -147,3 +147,34 @@ def test_mixed_dataframe_and_tensor_preserve_query_graph_and_column_order(monkey
     assert ep.x[-2:].tolist() == [[4.0, 1.0], [5.0, -1.0]]
     ep.x.sum().backward()
     assert raw.grad.tolist() == [[0.0, 1.0], [0.0, 1.0]]
+
+
+def test_typed_columns_align_dictionaries_and_nullable_values_on_device(monkeypatch):
+    x = torch.tensor([1.0, 3.0, 5.0], device=DEVICE, requires_grad=True)
+    mask = torch.tensor([False, True, False], device=DEVICE)
+    support = tk.TabTensor.from_columns(
+        {"x": x, "count": torch.arange(3, device=DEVICE), "group": torch.tensor([1, 0, 1], device=DEVICE)},
+        missing_masks={"count": mask}, vocabularies={"group": ["a", "b", "unused"]},
+    )
+    query = tk.TabTensor.from_columns(
+        {"group": torch.tensor([0, 1, -1], device=DEVICE), "count": torch.arange(3, device=DEVICE), "x": x},
+        vocabularies={"group": ["unused", "a"]},
+    )
+    assert torch.equal(support.missing_mask()[:, 1], mask)
+    assert str(support.to_pandas()["count"].dtype) == "Int64"
+    assert query.missing_mask()[:, 0].tolist() == [False, False, True]
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Unexpected host conversion")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "cpu", forbidden)
+        patch.setattr(tk.TabTensor, "to_pandas", forbidden)
+        table = tk.TabTask(support, torch.tensor([0, 1, 0], device=DEVICE), query)
+        episode = tk.TabProcessor().encode(table)
+    assert episode.x[:, 1].tolist() == [0, 1, 2, 0, 1, 2]
+    assert episode.x[:, 2].tolist() == [0, 1, 0, -1, 1, -1]
+    episode.x.sum().backward()
+    torch.testing.assert_close(x.grad, torch.full_like(x, 2))
+    with pytest.raises(ValueError, match="vocabulary"):
+        tk.TabTensor.from_columns({"c": torch.tensor([1])}, vocabularies={"c": ["a"]})

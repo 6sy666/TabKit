@@ -2,17 +2,17 @@
 
 import torch
 
-from .._table_views import with_table_views
 from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from .._table_views import with_table_views
 from .configuration_sap_rpt_oss import SAPRPTOSSConfig
+from .constants import QUANTILE_DIMENSION_DEFAULT
 
 
 class SAPRPTOSSBackbone(TabModel):
     """Target-column embeddings for a tokenized support/query table."""
 
     config_class = SAPRPTOSSConfig
-    supports_dense_tables = False
-    supports_training = False
+    supports_input_grad = True
 
     def __init__(self, config):
         super().__init__(config)
@@ -24,6 +24,38 @@ class SAPRPTOSSBackbone(TabModel):
     def forward(self, data):
         hidden = self.network.encode(data, self.config.task == "regression")
         return hidden[data["target"] <= -99]
+
+    def _forward_tables(self, x, y_context, categorical_mask):
+        """Encode anonymous numeric episodes without invoking the semantic tokenizer.
+
+        RPT processes one table per call. The final column is the masked target.
+        Text and date channels carry no information for already encoded numbers.
+        """
+        from .data.tokenizer import Tokenizer
+
+        rows, columns = x.size(1), x.size(2) + 1
+        support = y_context.size(1)
+        if self.config.task == "classification":
+            limit = QUANTILE_DIMENSION_DEFAULT - 2
+            if ((y_context < 0) | (y_context >= limit)).any():
+                raise ValueError(f"Expected SAP-RPT-OSS class IDs in [0, {limit})")
+        elif (y_context <= -99).any():
+            raise ValueError("Standardize regression targets before using the RPT mask sentinel")
+        outputs = []
+        for features, labels in zip(x, y_context, strict=True):
+            numbers = torch.nan_to_num(features, nan=-100, posinf=-100, neginf=-100)
+            data = {
+                "number_normalized": torch.nn.functional.pad(numbers, (0, 1), value=-100),
+                "target": torch.nn.functional.pad(labels, (0, rows - support), value=-100),
+                "column_embeddings": x.new_zeros(columns, Tokenizer.embedding_dim),
+                "text_embeddings": x.new_zeros(rows, columns, Tokenizer.embedding_dim),
+                "date_year_month_day_weekday": x.new_zeros(rows, columns, 4, dtype=torch.long),
+            }
+            hidden = self.network.encode(data, self.config.task == "regression")[support:]
+            if hasattr(self, "task"):
+                hidden = self.network.forward_heads(hidden, self.task == "regression")
+            outputs.append(hidden)
+        return torch.stack(outputs)
 
     @classmethod
     def from_native_checkpoint(cls, path, **options):
@@ -66,8 +98,11 @@ class _SAPRPTTaskHead(SupportSetPredictionMixin, SAPRPTOSSBackbone):
 
 
 class SAPRPTOSSForTabClassification(_SAPRPTTaskHead):
+    class_capacity = QUANTILE_DIMENSION_DEFAULT - 2
+    classification_output = "logits"
     task = "classification"
 
 
 class SAPRPTOSSForTabRegression(_SAPRPTTaskHead):
+    regression_output = "mean"
     task = "regression"

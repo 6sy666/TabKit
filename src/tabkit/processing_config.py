@@ -146,6 +146,25 @@ class ProcessingRecipe:
         """Who selects the numerical views, independently of outer table steps."""
         return "shared" if self.features is not None else "family"
 
+    def for_episode(self, *, seed=0):
+        """Build a processor and decoder for the shared stages of this recipe."""
+        from .decoding import TabOutputDecoder
+        from .processing import TabProcessor
+
+        if self.members or self.target:
+            raise ValueError("Family member schedules and target transforms require an estimator")
+        config = _stage_options("output", self.output, PostprocessingConfig) or PostprocessingConfig()
+        if config.quantile_tails != "clip":
+            raise ValueError("Custom quantile tails require a distribution estimator")
+        return (
+            TabProcessor(feature_steps=self.feature_steps, preprocessing=self.features, seed=seed),
+            TabOutputDecoder(
+                temperature=config.temperature, average_logits=config.average_logits,
+                member_reducer=config.member_reducer, trim_fraction=config.trim_fraction,
+                output_steps=self.output_steps,
+            ),
+        )
+
     def with_transforms(self, *names, source=None):
         """Edit the current numerical views or explicitly switch their source.
 

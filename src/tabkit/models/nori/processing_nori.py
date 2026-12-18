@@ -19,6 +19,17 @@ from .layers.quantile_dist import quantile_dist_mean_numpy, quantile_dist_mean_s
 _INFERENCE_LOCK = RLock()
 
 
+@contextmanager
+def feature_positions(device, seed):
+    """Replay the same random feature positions without advancing the caller's RNG."""
+    devices = [device] if device.type == "cuda" else []
+    with _INFERENCE_LOCK, torch.random.fork_rng(devices=devices):
+        torch.random.default_generator.manual_seed(seed)
+        if devices:
+            torch.cuda.default_generators[device.index].manual_seed(seed)
+        yield
+
+
 def _category_key(value):
     if isinstance(value, np.generic):
         value = value.item()
@@ -194,22 +205,12 @@ class CommonNoriSupport(CachedNumericalSupport):
             settings.get("normalize_x", False) or settings.get("remove_outliers", False)
         )
 
-    @contextmanager
-    def _positions(self):
-        # Preserve Nori's random feature positions across refit, joint forward and queries.
-        devices = [self.device] if self.device.type == "cuda" else []
-        with _INFERENCE_LOCK, torch.random.fork_rng(devices=devices):
-            torch.random.default_generator.manual_seed(self.head.config.seed)
-            if devices:
-                torch.cuda.default_generators[self.device.index].manual_seed(self.head.config.seed)
-            yield
-
     def _member_forward(self, x, y):
-        with self._positions():
+        with feature_positions(self.device, self.head.config.seed):
             return self.head(x, y.float())
 
     def encode_group(self, support, labels):
-        with self._positions():
+        with feature_positions(self.device, self.head.config.seed):
             context = self.head.network.build_context_cache(support, labels.float())
         return vars(context)
 

@@ -423,3 +423,14 @@ def test_checkpoint_and_fitted_support(name, classes, device, tmp_path, block_mo
         assert distribution.quantiles.shape == (len(query), 3)
         assert np.isfinite(distribution.mean).all()
         assert (np.diff(distribution.quantiles, axis=-1) >= 0).all()
+
+
+@pytest.mark.parametrize("name", RELEASES)
+def test_training_statistics_exclude_other_queries(name):
+    model = tk.AutoModelForTabClassification.from_name(name, interface="native").train()
+    x = torch.randn(1, 20, 5)
+    y = torch.arange(16).remainder(3)[None]
+    first = model.forward_tables(x, y)
+    x[:, -1] = 1e6
+    second = model.forward_tables(x, y)
+    torch.testing.assert_close(first[:, :-1], second[:, :-1])

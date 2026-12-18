@@ -224,10 +224,9 @@ class StackedTabDPTNetwork(nn.Module):
         if kv is None:
             labels, encoders = self._targets(y_src, is_cls, x)
             labels = labels.transpose(0, 1)
-        fit_rows = -1 if self.training else support
-        x = clip_outliers(x, fit_rows, n_sigma=self.clip_sigma)
-        x = normalize_data(x, fit_rows)
-        x = clip_outliers(x, fit_rows, n_sigma=self.clip_sigma)
+        x = clip_outliers(x, support, n_sigma=self.clip_sigma)
+        x = normalize_data(x, support)
+        x = clip_outliers(x, support, n_sigma=self.clip_sigma)
         x = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
         rows = self.enc_norm(self.encoder(x))
 

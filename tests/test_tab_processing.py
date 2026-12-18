@@ -308,3 +308,60 @@ def test_finetune_with_explicit_processor_and_objective(task):
     assert len(calls) == result.steps == 1
     assert calls[0].episodes[0].x.abs().max() <= 0.2
     assert len(result.validation) == 2 and np.isfinite(result.validation).all()
+
+
+@pytest.mark.parametrize("task", ["classification", "regression"])
+def test_episode_processing_roundtrip(task, tmp_path):
+    model = small_kumo_head(task).eval()
+    x, y, q = mixed_table(task)
+    table = tk.TabTask(x, y, q)
+    recipe = tk.ProcessingRecipe(
+        features={"transforms": ["identity"]}, output={"temperature": 1.5}
+    )
+    processor, decoder = recipe.for_episode(seed=7)
+    processor = replace(processor, feature_scaling="standard", clip=2.0)
+    trainer = tk.Trainer(model, processing_class=processor, output_decoder=decoder)
+    reference = trainer.predict([table])
+    trainer.save_model(tmp_path)
+    auto = tk.AutoModelForTabClassification if task == "classification" else tk.AutoModelForTabRegression
+    loaded = auto.from_pretrained(tmp_path)
+    assert tk.AutoProcessor.from_pretrained(tmp_path) == loaded.processing_class == processor
+    assert tk.TabOutputDecoder.from_pretrained(tmp_path) == loaded.output_decoder == decoder
+    predicted = tk.Trainer(loaded).predict([table])
+    assert predicted.kind == reference.kind and predicted.classes == reference.classes
+    torch.testing.assert_close(predicted.predictions, reference.predictions)
+    torch.testing.assert_close(loaded.forward_episode(table).scores, reference.predictions[0])
+    raw = tk.Trainer(loaded, output_decoder=None).predict([table])
+    assert raw.kind == getattr(model, task + "_output")
+    scores = loaded.forward_episode(table, output_decoder=None).scores
+    if task == "classification":
+        scores = scores[:, :len(raw.classes[0])]
+    torch.testing.assert_close(scores, raw.predictions[0])
+    loaded.save_pretrained(tmp_path / "copy")
+    assert auto.from_pretrained(tmp_path / "copy").output_decoder == decoder
+    (tmp_path / "decoder_config.json").write_text("{}")
+    with pytest.raises(ValueError, match="decoder_config.json"):
+        auto.from_pretrained(tmp_path)
+    (tmp_path / "processor_config.json").unlink()
+    with pytest.raises(ValueError, match="processor_config.json"):
+        auto.from_pretrained(tmp_path)
+    with pytest.raises(ValueError, match="processor_config.json"):
+        tk.AutoProcessor.from_pretrained(tmp_path)
+    model.save_pretrained(tmp_path)
+    assert auto.from_pretrained(tmp_path).output_decoder is None
+    assert tk.AutoProcessor.from_pretrained(tmp_path) == tk.TabProcessor()
+
+
+def test_shared_recipe_class_pooling_matches_estimator():
+    from tabkit.postprocessing import classification_probabilities
+
+    logits = torch.tensor([[[1.0, -0.5]], [[-2.0, 1.0]]])
+    for average in (True, False):
+        policy = tk.PostprocessingConfig(temperature=1.6, average_logits=average)
+        _, decoder = tk.ProcessingRecipe(output=policy).for_episode()
+        outputs = [tk.TabModelOutput(x, "logits") for x in logits]
+        torch.testing.assert_close(
+            decoder.pool(outputs).scores, classification_probabilities(logits, policy)
+        )
+    with pytest.raises(ValueError, match="estimator"):
+        tk.ProcessingRecipe(members={"feature_shuffle": "random"}).for_episode()

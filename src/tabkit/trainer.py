@@ -12,9 +12,10 @@ import torch
 import torch.distributed as dist
 
 from . import trainer_optimizer
-from .batch import TabBatch, TabEpisode
+from .batch import TabBatch, TabDataCollator, TabEpisode
 from .losses import compute_batch_loss
 from .optimization import get_scheduler
+from .processing_io import USE_SAVED
 from .task import TabTask
 from .trainer_callback import (
     EvaluationCallback,
@@ -54,6 +55,7 @@ class Trainer:
     Provide a finite, repeatable eval_dataset for mean query loss, or an
     eval_fn(model) for a custom metric. A fixed update budget overrides epochs.
     compute_metrics(EvalPrediction) scores all labeled tables in one call.
+    data_collator can replace default batching and receives a tuple of source items.
     processing_class converts raw tasks into batches. compute_loss_func receives
     raw scores and the batch. output_decoder only affects predictions and metrics.
     eval_metrics(model, step) adds measurements without changing selection.
@@ -72,9 +74,10 @@ class Trainer:
         eval_dataset: Dataset | None = None,
         eval_fn: Callable | None = None,
         compute_metrics: Callable | None = None,
-        processing_class: Callable | None = None,
+        processing_class=USE_SAVED,
+        data_collator: Callable | None = None,
         compute_loss_func: Callable | None = None,
-        output_decoder=None,
+        output_decoder=USE_SAVED,
         greater_is_better: bool | None = None,
         optimizer: torch.optim.Optimizer | None = None,
         optimizers: tuple[torch.optim.Optimizer, torch.optim.lr_scheduler.LRScheduler | None]
@@ -90,8 +93,19 @@ class Trainer:
         self.eval_dataset = eval_dataset
         self.eval_fn = eval_fn
         self.compute_metrics = compute_metrics
+        if processing_class is USE_SAVED:
+            processing_class = getattr(model, "processing_class", None)
+        if isinstance(data_collator, TabDataCollator):
+            if data_collator.task != model.task:
+                raise ValueError("Collator task differs from model task")
+            if processing_class is not None and data_collator.processing_class != processing_class:
+                raise ValueError("Use the same processing_class on the trainer and TabDataCollator")
+            processing_class = data_collator.processing_class
+        if output_decoder is USE_SAVED:
+            output_decoder = getattr(model, "output_decoder", None)
         for name, hook in (
-            ("processing_class", processing_class), ("compute_loss_func", compute_loss_func)
+            ("processing_class", processing_class), ("compute_loss_func", compute_loss_func),
+            ("data_collator", data_collator),
         ):
             if hook is not None and not callable(hook):
                 raise TypeError(f"{name} must be callable")
@@ -100,6 +114,7 @@ class Trainer:
         ):
             raise TypeError("output_decoder must be callable and implement decode_target")
         self.processing_class = processing_class
+        self.data_collator = data_collator
         self.compute_loss_func = compute_loss_func
         self.output_decoder = output_decoder
         metric = self.args.metric_for_best_model or ("score" if eval_fn is not None else "loss")
@@ -197,26 +212,22 @@ class Trainer:
         self.create_scheduler(num_training_steps)
 
     def _batches(self, dataset: Dataset) -> Iterator[TabBatch]:
+        collate = self.data_collator
+        if collate is None:
+            collate = TabDataCollator(self.model.task, self.processing_class)
         for group in batched(dataset, self.args.batch_size):
-            if not all(isinstance(item, type(group[0])) for item in group):
-                raise TypeError("Each batch must use one representation for all tables")
-            first = group[0]
-            if isinstance(first, TabBatch):
-                if self.args.batch_size != 1:
-                    raise ValueError("Leave batch_size=1 for preassembled TabBatch inputs")
-                if first.task != self.model.task:
-                    raise ValueError("Batch task differs from model task")
-                yield first
-            elif isinstance(first, TabEpisode):
-                if any(bool(ep.classes) != (self.model.task == "classification") for ep in group):
-                    raise ValueError("Episode task differs from model task")
-                yield TabBatch(self.model.task, group)
-            elif isinstance(first, TabTask):
-                yield TabBatch.from_tasks(
-                    group, task=self.model.task, processing_class=self.processing_class
-                )
-            else:
-                raise TypeError("Expected TabTask, TabEpisode or TabBatch")
+            if (
+                self.data_collator is None
+                and isinstance(group[0], TabBatch)
+                and self.args.batch_size != 1
+            ):
+                raise ValueError("Leave batch_size=1 for preassembled TabBatch inputs")
+            batch = collate(group)
+            if not isinstance(batch, TabBatch) or not batch.episodes:
+                raise TypeError("data_collator must return a nonempty TabBatch")
+            if batch.task != self.model.task:
+                raise ValueError("Batch task differs from model task")
+            yield batch
 
     def compute_loss(self, batch: TabBatch) -> torch.Tensor:
         """Override for a custom objective. The default is the mean over query rows."""
@@ -282,12 +293,12 @@ class Trainer:
         return not dist.is_initialized() or dist.get_rank() == 0
 
     def save_model(self, output_dir=None):
-        """Export the head and any portable input processor on the main process."""
+        """Export the head and its portable input and output policies on the main process."""
         if self.is_world_process_zero():
             directory = Path(self.args.output_dir if output_dir is None else output_dir)
-            self.model.save_pretrained(directory)
-            if hasattr(self.processing_class, "save_pretrained"):
-                self.processing_class.save_pretrained(directory)
+            self.model.save_pretrained(
+                directory, processing_class=self.processing_class, output_decoder=self.output_decoder
+            )
             return directory
 
     def push_to_hub(
@@ -299,8 +310,10 @@ class Trainer:
         repo_id = repo_id or self.args.hub_model_id
         if not repo_id:
             raise ValueError("Supply repo_id or set hub_model_id")
-        return self.model.push_to_hub(
-            repo_id,
+        from .hub import publish
+
+        return publish(
+            self.save_model, repo_id,
             private=self.args.hub_private_repo if private is None else private,
             revision=self.args.hub_revision if revision is None else revision,
             token=token,

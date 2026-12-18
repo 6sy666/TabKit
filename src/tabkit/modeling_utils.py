@@ -14,6 +14,7 @@ from safetensors.torch import save_file
 
 from .hub import HubMixin
 from .modeling_outputs import TabModelOutput, capture_layers, table_output
+from .processing_io import USE_SAVED, export_policies, policy_digests, save_policies
 from .tab_tensor import TabTensor
 from .training import FineTuningMixin
 
@@ -81,6 +82,8 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
     """Base for native backbones and task heads with batched episodes and checkpoints."""
 
     config_class = None
+    processing_class = None
+    output_decoder = None
     supports_dense_tables = True
     supports_input_grad = False
     supports_missing_values = False
@@ -229,7 +232,7 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
         return self(x, y_context)
 
     def forward_episode(
-        self, task, *, processing_class=None, output_decoder=None, return_dict=True, **options
+        self, task, *, processing_class=USE_SAVED, output_decoder=USE_SAVED, return_dict=True, **options
     ):
         """Run a fresh episode, preserving support and query feature gradients.
 
@@ -239,6 +242,10 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
         from .batch import TabBatch
         from .task import TabTask
 
+        if processing_class is USE_SAVED:
+            processing_class = self.processing_class
+        if output_decoder is USE_SAVED:
+            output_decoder = self.output_decoder
         episode = TabTask(
             task.x_context, task.y_context, task.x_query, task.categorical_columns
         )
@@ -259,6 +266,9 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
         structured = (
             return_dict or output_row_embeddings or output_hidden_states or output_feature_embeddings
         )
+        from .trainer_runtime import table_forward
+
+        forward = table_forward(self)
         param = next(self.parameters())
         outputs = [None] * len(batch.episodes)
         for indices in batch.groups():
@@ -268,7 +278,7 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
             if batch.task == "regression":
                 y = y.to(param.dtype)
             cat = torch.stack([e.categorical for e in episodes]).to(param.device)
-            out = self.forward_tables(
+            out = forward(
                 x, y, cat, return_dict=structured or output_decoder is not None,
                 output_row_embeddings=output_row_embeddings,
                 output_hidden_states=output_hidden_states,
@@ -285,13 +295,19 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
                 outputs[i] = result if structured else result.scores
         return tuple(outputs)
 
-    def save_pretrained(self, directory):
+    def save_pretrained(self, directory, *, processing_class=USE_SAVED, output_decoder=USE_SAVED):
+        """Export a head and its optional unfitted policies. Pass None to omit a policy."""
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(
             {"model_type": self.config.model_type, **asdict(self.config)},
             allow_nan=False,
         )
+        policies = export_policies(
+            self.processing_class if processing_class is USE_SAVED else processing_class,
+            self.output_decoder if output_decoder is USE_SAVED else output_decoder,
+        )
+        metadata = {"config": payload, **policy_digests(policies)}
         tensors = {
             k: v.detach().cpu().contiguous().clone()
             for k, v in self.state_dict().items()
@@ -299,8 +315,9 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
         with NamedTemporaryFile(dir=path, delete=False) as stream:
             tmp = Path(stream.name)
         try:
-            save_file(tensors, tmp, metadata={"config": payload})
+            save_file(tensors, tmp, metadata=metadata)
             with FileLock(path / ".save.lock"):
+                save_policies(path, policies)
                 self.config.save_pretrained(path)
                 os.replace(tmp, path / "model.safetensors")
         finally:

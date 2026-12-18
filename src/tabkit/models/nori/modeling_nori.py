@@ -33,6 +33,14 @@ class NoriBackbone(TabModel):
         hidden = self.network(x, y_context, eval_pos=end, task_type="reg", return_embeddings=True)
         return hidden[:, end:]
 
+    def _forward_tables(self, x, y_context, categorical_mask):
+        if self.training:
+            return self(x, y_context)
+        from .processing_nori import feature_positions
+
+        with feature_positions(x.device, self.config.seed):
+            return self(x, y_context)
+
     @classmethod
     def from_native_checkpoint(cls, path, *, size=None, **options):
         from .utils.loading import get_stored_inference_config

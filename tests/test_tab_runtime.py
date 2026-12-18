@@ -5,15 +5,9 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from tiny_models import small_config
 
 import tabkit as tk
-from tiny_models import (
-    small_icl_architecture,
-    small_inpriora_architecture,
-    small_kumo_architecture,
-    small_seldon_architecture,
-    small_tabpfn3_architecture,
-)
 
 # The same set drives tensor tests and opt-in released checkpoint checks.
 CHECKPOINTS = {
@@ -41,37 +35,14 @@ def episode(task, n=36, q=5, h=3):
     )
 
 
-def small_config(name, task="classification"):
-    if name == "TabPFN-3.5-Fast":
-        return {"architecture": small_tabpfn3_architecture()}
-    if name == "Seldon-Mini":
-        return {"architecture": small_seldon_architecture(task)}
-    if name == "Lattice-tiny":
-        return {"architecture": small_icl_architecture()}
-    if name == "Causilo-1.5":
-        classes = 10 if task == "classification" else 0
-        return {"network": dict(width=16, column_depth=1, prediction_depth=1, max_classes=classes)}
-    if name == "LightPFN-2":
-        return {"network": dict(
-            col_dim=16, col_blocks=1, row_blocks=1, row_refine_rounds=1, icl_blocks=2,
-            icl_hybrid_layers=(0,), icl_drop_blocks=0, icl_n_latents=4, n_inducing=4, n_thinking=2,
-        )}
-    if name in ("RealTabPFN-2.5", "TabPFN-2.6"):
-        return {"nlayers": 1, "emsize": 48, "nhead": 3, "num_buckets": 64, "num_thinking_rows": 2}
-    if name == "TabPFNv2":
-        return {"nlayers": 1, "emsize": 32, "nhead": 4, "num_buckets": 64}
-    if name == "Inpriora":
-        return {"architecture": small_inpriora_architecture()}
-    if name.startswith("Kumo-Tabular"):
-        return small_kumo_architecture()
-    return {"architecture": small_icl_architecture(icl_num_blocks=1, col_num_inds=8)}
-
-
-@pytest.mark.parametrize("name", [
-    *CHECKPOINTS, "TabPFN-3.5-Fast", "Seldon-Mini", "Lattice-tiny", "Causilo-1.5", "LightPFN-2",
-])
-@pytest.mark.parametrize("task", ["classification", "regression"])
+@pytest.mark.parametrize(
+    "name,task",
+    [(name, task) for task in ("classification", "regression") for name in tk.list_models(task)],
+)
 def test_training_batch(name, task):
+    if name == "SAP-RPT-OSS":
+        pytest.importorskip("transformers")
+        pytest.importorskip("pyarrow")
     factory = (
         tk.AutoModelForTabClassification
         if task == "classification"
@@ -85,16 +56,21 @@ def test_training_batch(name, task):
         [episode(task), episode(task, 18, 3, 2), episode(task)], task=task
     )
     assert batch.episodes[0].x[36, -1] == -1
-    results = model.forward_batch(batch)
+    loss, results = model.batch_loss(batch, return_outputs=True)
     assert [r.shape[0] for r in results] == [5, 3, 5]
-    loss = model.batch_loss(batch)
     assert torch.isfinite(loss)
     if task == "regression" and name in ("TabPFNv2", "RealTabPFN-2.5", "TabPFN-2.6"):
         assert not model.criterion.losses_per_bucket.count_nonzero()
     loss.backward()
-    assert any(
-        p.grad is not None and p.grad.abs().sum() > 0 for p in model.parameters()
-    )
+    gradients = [p.grad for p in model.parameters() if p.grad is not None]
+    assert torch.stack([g.isfinite().all() for g in gradients]).all()
+    assert torch.stack([g.abs().max() for g in gradients]).max() > 0
+    if name == "SAP-RPT-OSS":
+        x = batch.episodes[0].x.to(next(model.parameters())).requires_grad_()
+        y = batch.episodes[0].y_context.to(x.device)
+        scores = model.eval().forward_tables(x[None], y[None])
+        (grad,) = torch.autograd.grad(scores.square().mean(), x)
+        assert grad.isfinite().all() and grad.abs().sum() > 0
 
 
 def test_batch_context_only_processing():
@@ -194,8 +170,7 @@ def test_dense_table_input_contract():
         head.forward_tables(x[:, :4], y)
     with pytest.raises(ValueError, match="categorical_mask"):
         head.forward_tables(x, y, torch.ones(2, 3))
-    assert not tk.model_info("SAP-RPT-OSS")["native"]["dense_tables"]
-    assert not tk.model_info("SAP-RPT-OSS")["native"]["input_gradients"]
+    assert tk.model_info("SAP-RPT-OSS")["native"]["dense_tables"]
 
 
 def test_fitted_handles_are_independent(test_estimator_name):

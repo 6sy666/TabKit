@@ -5,8 +5,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .persistence import ESTIMATOR_FILES, HEAD_FILES
+from .processing_io import DECODER_FILE, PROCESSOR_FILE
 
-_FILES = sorted(set(HEAD_FILES) | set(ESTIMATOR_FILES))
+_POLICIES = (PROCESSOR_FILE, DECODER_FILE)
+_FILES = sorted(set(HEAD_FILES + ESTIMATOR_FILES + _POLICIES))
 
 
 def _check_settings(value):
@@ -43,6 +45,8 @@ def _validated_files(path):
     """Accept one complete export and ignore unrelated files such as a README."""
     names = {name for name in _FILES if (path / name).is_file()}
     expected = HEAD_FILES if "model.safetensors" in names else ESTIMATOR_FILES
+    if expected == HEAD_FILES:
+        expected += tuple(name for name in _POLICIES if name in names)
     if names - set(expected):
         raise ValueError(
             "Use separate Hub repositories for heads and estimator bundles"
@@ -91,23 +95,30 @@ class HubMixin:
         self, repo_id, *, private=True, revision=None, token=None, commit_message=None
     ):
         """Upload a fresh export. Private applies to newly created repositories."""
-        from huggingface_hub import HfApi
+        return publish(
+            self.save_pretrained, repo_id, private=private, revision=revision, token=token,
+            commit_message=commit_message,
+        )
 
-        with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "export"
-            self.save_pretrained(path)
-            names = _validated_files(path)
-            api = HfApi(token=token)
-            api.create_repo(repo_id=repo_id, private=private, exist_ok=True)
-            existing = api.list_repo_files(repo_id=repo_id, revision=revision)
-            if set(existing).intersection(_FILES) - set(names):
-                raise ValueError(
-                    "Use separate Hub repositories for heads and estimator bundles"
-                )
-            return api.upload_folder(
-                repo_id=repo_id,
-                folder_path=path,
-                allow_patterns=names,
-                revision=revision,
-                commit_message=commit_message or "Upload TabKit model",
+
+def publish(export, repo_id, *, private, revision, token, commit_message):
+    from huggingface_hub import HfApi
+
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "export"
+        export(path)
+        names = _validated_files(path)
+        api = HfApi(token=token)
+        api.create_repo(repo_id=repo_id, private=private, exist_ok=True)
+        existing = api.list_repo_files(repo_id=repo_id, revision=revision)
+        if set(existing).intersection(_FILES) - set(names):
+            raise ValueError(
+                "Use separate Hub repositories for heads and estimator bundles"
             )
+        return api.upload_folder(
+            repo_id=repo_id,
+            folder_path=path,
+            allow_patterns=names,
+            revision=revision,
+            commit_message=commit_message or "Upload TabKit model",
+        )

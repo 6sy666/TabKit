@@ -1,9 +1,7 @@
 """Support-fitted input processing shared by synthetic and real table tasks."""
 
-import json
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from math import isfinite
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -13,6 +11,7 @@ from .batch import TabBatch, TabEpisode, tensor_targets
 from .preprocessing.features import feature_steps
 from .preprocessing.numerical import finite_stats, std_from_variance
 from .processing_config import PreprocessingConfig
+from .processing_io import PROCESSOR_FILE, ProcessingPolicy
 from .tab_tensor import TabTensor
 from .task import (
     TabSchema,
@@ -24,7 +23,7 @@ from .task import (
 
 
 @dataclass(frozen=True, kw_only=True)
-class TabProcessor:
+class TabProcessor(ProcessingPolicy):
     """An unfitted, reusable policy. Each call fits independent support statistics.
 
     feature_steps uses the estimator's registered support transforms. For synthetic
@@ -32,6 +31,7 @@ class TabProcessor:
     categorical values and mask. missing="zero" fills after scaling.
     """
 
+    config_filename = PROCESSOR_FILE
     feature_steps: tuple = ()
     categorical_encoding: str = "ordinal"
     feature_scaling: str = "none"
@@ -64,16 +64,6 @@ class TabProcessor:
             raise ValueError("clip must be finite and positive")
         if not isfinite(self.target_min_scale) or self.target_min_scale < 0:
             raise ValueError("target_min_scale must be finite and nonnegative")
-
-    def save_pretrained(self, directory):
-        path = Path(directory) / "processor_config.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(asdict(self), indent=2, allow_nan=False) + "\n", encoding="utf8")
-
-    @classmethod
-    def from_pretrained(cls, directory):
-        path = Path(directory) / "processor_config.json"
-        return cls(**json.loads(path.read_text(encoding="utf8")))
 
     def _numeric(self, values, split):
         if self.missing == "median":

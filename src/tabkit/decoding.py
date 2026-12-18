@@ -8,12 +8,14 @@ import torch
 from .modeling_outputs import OutputMetadata, TabModelOutput
 from .postprocessing import (
     bar_statistics,
+    classification_probabilities,
     mean_members,
     normalize_member_probabilities,
     transform_prediction,
     validate_output_transform,
 )
 from .processing_config import PostprocessingConfig
+from .processing_io import DECODER_FILE, ProcessingPolicy
 
 
 def _point_estimate(output):
@@ -48,11 +50,13 @@ def _point_estimate(output):
 
 
 @dataclass(frozen=True, kw_only=True)
-class TabOutputDecoder:
+class TabOutputDecoder(ProcessingPolicy):
     """Convert raw episode scores to probabilities or means, optionally in original units."""
 
+    config_filename = DECODER_FILE
     original_units: bool = True
     temperature: float = 1.0
+    average_logits: bool = False
     member_reducer: str | None = None
     trim_fraction: float = 0.0
     output_steps: tuple[str, ...] = ()
@@ -60,15 +64,19 @@ class TabOutputDecoder:
     def __post_init__(self):
         if type(self.original_units) is not bool:
             raise TypeError("original_units must be a boolean")
-        PostprocessingConfig(
-            temperature=self.temperature,
-            member_reducer=self.member_reducer,
-            trim_fraction=self.trim_fraction,
-        )
+        self._policy()
         steps = self.output_steps
         steps = (steps,) if isinstance(steps, str) else tuple(steps)
         validate_output_transform(steps)
         object.__setattr__(self, "output_steps", steps)
+
+    def _policy(self):
+        return PostprocessingConfig(
+            average_logits=self.average_logits,
+            temperature=self.temperature,
+            member_reducer=self.member_reducer,
+            trim_fraction=self.trim_fraction,
+        )
 
     def _restore(self, values, episode):
         if self.original_units and episode is not None and episode.target_stats is not None:
@@ -84,7 +92,7 @@ class TabOutputDecoder:
             return episode.y_query
         return self._restore(episode.y_query, episode)
 
-    def _decode(self, output, episode):
+    def _decode(self, output, episode, *, keep_logits=False):
         if output.kind in ("logits", "probabilities"):
             scores, classes = output.scores, output.classes
             if episode is not None:
@@ -100,6 +108,8 @@ class TabOutputDecoder:
                     raise ValueError("Class count exceeds the native head width")
                 scores = scores[:, : len(classes)]
             if output.kind == "logits":
+                if keep_logits:
+                    return replace(output, scores=scores, classes=classes)
                 probabilities = (scores / self.temperature).softmax(-1)
             else:
                 probabilities = normalize_member_probabilities(scores)
@@ -129,7 +139,11 @@ class TabOutputDecoder:
             raise ValueError("Expected at least one member")
         if episodes is None:
             episodes = (None,) * len(outputs)
-        members = [self._decode(o, e) for o, e in zip(outputs, episodes, strict=True)]
+        keep_logits = all(o.kind == "logits" for o in outputs) and not self.trim_fraction
+        members = [
+            self._decode(o, e, keep_logits=keep_logits)
+            for o, e in zip(outputs, episodes, strict=True)
+        ]
         first = members[0]
         values = []
         for member in members:
@@ -148,10 +162,15 @@ class TabOutputDecoder:
                     raise ValueError("Members must share a class vocabulary")
                 scores = scores[:, [index[label] for label in first.classes]]
             values.append(scores)
-        scores = mean_members(
-            torch.stack(values), self.trim_fraction, reducer=self.member_reducer, kind=first.kind
-        )
-        if first.kind == "probabilities":
-            scores = normalize_member_probabilities(scores)
-        output = TabModelOutput(scores, first.kind, metadata=first.metadata, classes=first.classes)
+        kind = first.kind
+        if kind == "logits":
+            scores = classification_probabilities(torch.stack(values), self._policy())
+            kind = "probabilities"
+        else:
+            scores = mean_members(
+                torch.stack(values), self.trim_fraction, reducer=self.member_reducer, kind=kind
+            )
+            if kind == "probabilities":
+                scores = normalize_member_probabilities(scores)
+        output = TabModelOutput(scores, kind, metadata=first.metadata, classes=first.classes)
         return transform_prediction(output, self.output_steps)

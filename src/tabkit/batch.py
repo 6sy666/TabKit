@@ -1,6 +1,7 @@
 """Encoded support and query rows, grouped by compatible table shapes."""
 
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import torch
@@ -125,6 +126,37 @@ class TabBatch:
         for i, e in enumerate(self.episodes):
             groups[(e.x.device, e.x.shape, len(e.y_context), len(e.classes))].append(i)
         return groups.values()
+
+
+@dataclass(frozen=True)
+class TabDataCollator:
+    """Collate source records for Trainer or torch.utils.data.DataLoader."""
+
+    task: str = "classification"
+    processing_class: Callable | None = None
+
+    def __call__(self, records) -> TabBatch:
+        from .task import TabTask
+
+        group = tuple(records)
+        if not group:
+            raise ValueError("Expected at least one table")
+        first = group[0]
+        if not all(isinstance(item, type(first)) for item in group):
+            raise TypeError("Each batch must use one representation for all tables")
+        if isinstance(first, TabBatch):
+            if len(group) != 1:
+                raise ValueError("Leave batch_size=1 for preassembled TabBatch inputs")
+            if first.task != self.task:
+                raise ValueError("Batch task differs from model task")
+            return first
+        if isinstance(first, TabEpisode):
+            if any(bool(ep.classes) != (self.task == "classification") for ep in group):
+                raise ValueError("Episode task differs from model task")
+            return TabBatch(self.task, group)
+        if isinstance(first, TabTask):
+            return TabBatch.from_tasks(group, task=self.task, processing_class=self.processing_class)
+        raise TypeError("Expected TabTask, TabEpisode or TabBatch")
 
 
 def tensor_targets(values, rows, kind):

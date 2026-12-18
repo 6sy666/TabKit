@@ -99,3 +99,68 @@ class PretrainingRecipe:
             data["processor"] = TabProcessor(**data["processor"])
         data["training"] = TrainingArguments(**data["training"])
         return cls(**data)
+
+
+def train_stages(
+    model, recipes, *, output_dir, resume_from_checkpoint=None,
+    compute_metrics=None, compute_loss_func=None, output_decoder=None,
+):
+    """Train one head through ordered recipes with a fresh optimizer per stage.
+
+    Only weights cross stage boundaries. Each stage owns its update budget,
+    validation stream, checkpoints and portable export. Resume takes a
+    stage-N/checkpoint-K directory from this run.
+    """
+    import random
+
+    import numpy as np
+    import torch
+    import torch.distributed as dist
+
+    from .decoding import TabOutputDecoder
+    from .trainer import Trainer
+    from .trainer_callback import EarlyStoppingCallback
+
+    world = dist.get_world_size() if dist.is_initialized() else 1
+    stages = [recipe.for_world_size(world).for_model(model) for recipe in recipes]
+    if not stages:
+        raise ValueError("Provide at least one pretraining recipe")
+    root = Path(output_dir)
+    directories = [root / f"stage-{i + 1}" for i in range(len(stages))]
+    start = 0
+    if resume_from_checkpoint is not None:
+        parent = Path(resume_from_checkpoint).resolve().parent
+        try:
+            start = [path.resolve() for path in directories].index(parent)
+        except ValueError as exc:
+            raise ValueError("Resume from a stage-N/checkpoint-K under output_dir") from exc
+        previous = PretrainingRecipe.load(parent / "recipe.json")
+        stage = stages[start]
+        if replace(previous, training=stage.training) != stage:
+            raise ValueError("Resume requires the same stage recipe and prior")
+    if output_decoder is None:
+        output_decoder = TabOutputDecoder()
+    results = []
+    for i in range(start, len(stages)):
+        stage, path = stages[i], directories[i]
+        random.seed(stage.seed)
+        np.random.seed(stage.seed % (2**32))
+        torch.manual_seed(stage.seed)
+        source, validation = stage.datasets()
+        callbacks = []
+        if stage.early_stopping_patience is not None:
+            callbacks.append(EarlyStoppingCallback(stage.early_stopping_patience))
+        trainer = Trainer(
+            model, replace(stage.training, output_dir=path),
+            train_dataset=source, eval_dataset=validation, processing_class=stage.processor,
+            compute_metrics=compute_metrics, compute_loss_func=compute_loss_func,
+            output_decoder=output_decoder, callbacks=callbacks,
+        )
+        if trainer.is_world_process_zero() and resume_from_checkpoint is None:
+            stage.save(path / "recipe.json")
+        results.append(trainer.train(resume_from_checkpoint=resume_from_checkpoint))
+        trainer.save_model()
+        model.processing_class = stage.processor
+        model.output_decoder = output_decoder
+        resume_from_checkpoint = None
+    return tuple(results)
