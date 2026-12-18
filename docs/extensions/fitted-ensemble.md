@@ -4,7 +4,7 @@ Combine models that already predict the same target. Fit each model once, then c
 
 ## Run the examples
 
-Use the [Quickstart](../../README.md#quickstart) installation, `python -m pip install -e '.[kumo,lattice]'`. Both examples run on CPU. To try another family, install its [extra](../models.md) and change the model name.
+Install the [Quickstart](../quickstart.md#install-tabkit) extras with `python -m pip install 'tfmkit[kumo,lattice]'`. Both examples run on CPU. To try another family, install its [extra](../models.md) and change the model name.
 
 ### Classification
 

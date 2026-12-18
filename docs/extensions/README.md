@@ -26,6 +26,6 @@ Combine [fitted classifiers or regressors](fitted-ensemble.md) for the same task
 
 ## Run the examples
 
-From the repository root, install the [model extras](../models.md) named in each guide. For the Kumo CPU examples, run `python -m pip install -e '.[kumo]'`. Weights download on first use unless you supply [local files](../inference.md#weights-and-inputs). The [ensemble examples](fitted-ensemble.md#run-the-examples) use the Quickstart installation.
+Install the [model extras](../models.md) named in each guide. For the Kumo CPU examples, run `python -m pip install 'tfmkit[kumo]'`. Weights download on first use unless you supply [local files](../inference.md#weights-and-inputs). The [ensemble examples](fitted-ensemble.md#run-the-examples) use the Quickstart installation.
 
 To build a new extension, start with [query embeddings](../predictions.md#query-embeddings), [member scores](../predictions.md#inspect-ensemble-members) or [predictive distributions](../predictions.md#regression-distributions).

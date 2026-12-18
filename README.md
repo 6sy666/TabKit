@@ -7,6 +7,7 @@
 <p align="center">One interface. Modular architectures. From pretraining to inference.</p>
 
 <p align="center">
+  <a href="https://pypi.org/project/tfmkit/"><img src="https://img.shields.io/pypi/v/tfmkit?label=PyPI&amp;labelColor=374151&amp;color=0073b7" alt="PyPI version"></a>
   <a href="docs/models.md"><img src="https://img.shields.io/badge/30_models-36_variants-6f42c1?labelColor=374151" alt="30 models, 36 variants"></a>
   <a href="https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/quickstart.ipynb"><img src="https://img.shields.io/badge/Try_in_Colab-374151?logo=googlecolab&amp;logoColor=F9AB00" alt="Try in Colab"></a>
 </p>
@@ -159,7 +160,20 @@ Support varies by model and layer. FP8 attention requires compatible CUDA hardwa
 
 ## 🚀 Quickstart
 
-Use **Python 3.12+** and **PyTorch 2.9+**. Install TabKit from source with the [extras](docs/models.md) for Kumo-Small and Lattice-tiny.
+TabKit requires **Python 3.12+** and **PyTorch 2.9+**. Install `tfmkit` from [PyPI](https://pypi.org/project/tfmkit/) and import it as `tabkit`.
+
+For the example below, include the [extras](docs/models.md) for Kumo-Small and Lattice-tiny.
+
+```bash
+python -m pip install 'tfmkit[kumo,lattice]'
+```
+
+To run just the [CPU training example](#pretrain-and-fine-tune-models), install the base package with `python -m pip install tfmkit`.
+
+<details>
+<summary><strong>For developers · Install from source</strong></summary>
+
+Use an editable install to try changes to the Python code without reinstalling TabKit.
 
 ```bash
 git clone https://github.com/LAMDA-Tabular/TabKit.git
@@ -167,7 +181,7 @@ cd TabKit
 python -m pip install -e '.[kumo,lattice]'
 ```
 
-The package name is `tfmkit`. In Python, import it as `tabkit`.
+</details>
 
 ### Compare two classifiers
 

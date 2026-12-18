@@ -2,7 +2,7 @@
 
 TabKit supports **36 variants across 30 model families**. Choose a model for your task, install its extra and pass the name to `tk.AutoModel.from_name`. Check [weight requirements](#checkpoint-notes) before your first fit.
 
-For Kumo-Small, run `python -m pip install -e '.[kumo]'` from the [repository root](../README.md#quickstart). For a published release, the equivalent is `python -m pip install 'tfmkit[kumo]'`.
+For Kumo-Small, run `python -m pip install 'tfmkit[kumo]'`. If you [installed from source](quickstart.md#install-tabkit), run `python -m pip install -e '.[kumo]'` from the repository root.
 
 [Find a model](#find-a-model) · [Cell-level ICL](#cell-level-icl) · [Row-level ICL (single-stage)](#row-level-icl-single-stage) · [Row-level ICL (two-stage)](#row-level-icl-two-stage)
 
@@ -112,19 +112,19 @@ See [weights and inputs](inference.md#weights-and-inputs) for local files and Hu
 ### Causilo, Kumo, Lattice and Seldon
 
 - **Causilo** uses the `classifier/` or `regressor/` directory of a release snapshot.
-- **Kumo** uses the base package with local files. Install `.[kumo]` for automatic downloads. The short names `Kumo-Small`, `Kumo-Medium` and `Kumo-Large` select `Kumo-Tabular-Small`, `Kumo-Tabular-Medium` and `Kumo-Tabular`, respectively. `Kumo-Tabular-Large` also selects the large model.
+- **Kumo** uses the base package with local files. Install `tfmkit[kumo]` for automatic downloads. The short names `Kumo-Small`, `Kumo-Medium` and `Kumo-Large` select `Kumo-Tabular-Small`, `Kumo-Tabular-Medium` and `Kumo-Tabular`, respectively. `Kumo-Tabular-Large` also selects the large model.
 - **Lattice** and **Lattice-tiny** share Fourier cell encoding, interleaved column and row attention, and the AttnRes ICL stack.
 - **Seldon** and **Seldon-Mini** share category codes, count features and error-correcting output codes (ECOC) with Kumo. The Seldon recipe sets the permutation order and pooling. Customize via `recipe={...}` or `SeldonRecipe.numerical_view`.
 
 ### TabPFN
 
-- **v2, 2.5 and 2.6** use `.[tabpfn-v2-native]`. Set `TABPFN_MODEL_CACHE_DIR` or pass `model_path` to `from_name` with a file or directory. `from_native_checkpoint` accepts one file.
+- **v2, 2.5 and 2.6** use `tfmkit[tabpfn-v2-native]`. Set `TABPFN_MODEL_CACHE_DIR` or pass `model_path` to `from_name` with a file or directory. `from_native_checkpoint` accepts one file.
 - **3** loads separate classification and regression checkpoints.
-- **3.5 and 3.5-Fast** each use a multitask checkpoint with its own inference recipe. Install `.[tabpfn-3-5]` for either model. Add `.[tabpfn]` for the optional authenticated downloader.
+- **3.5 and 3.5-Fast** each use a multitask checkpoint with its own inference recipe. Install `tfmkit[tabpfn-3-5]` for either model. Add `tfmkit[tabpfn]` for the optional authenticated downloader.
 
 ### TabFM, TabICL and TabSil
 
-- **TabFM** reads `classification/model.safetensors` and `regression/model.safetensors`. Pass `weights` locally. For downloads install `.[tabfm]` and pass `accept_license=True` after accepting the [publisher's terms](https://huggingface.co/google/tabfm-1.0.0-pytorch/blob/main/LICENSE). The default is Google's 32-member recipe. Use `forward_numerics="sdm", num_estimators=1` for a single-member forward with SDM numerics.
+- **TabFM** reads `classification/model.safetensors` and `regression/model.safetensors`. Pass `weights` locally. For downloads install `tfmkit[tabfm]` and pass `accept_license=True` after accepting the [publisher's terms](https://huggingface.co/google/tabfm-1.0.0-pytorch/blob/main/LICENSE). The default is Google's 32-member recipe. Use `forward_numerics="sdm", num_estimators=1` for a single-member forward with SDM numerics.
 - **TabICL** and **TabICLv2** share column encoding, row aggregation and ICL code. The v1.1 weights support classification only. The two 2026-02-12 v2 checkpoints support classification and quantile regression.
 - **TabSil-1.5** uses one multitask checkpoint. Point `weights_dir` at the directory containing `config.json` and `model.safetensors`. Its [eight members](../src/tabkit/models/tabsil_1_5/inference.py) rotate four numerical views with counts for high-cardinality categories.
 
@@ -140,7 +140,7 @@ See [weights and inputs](inference.md#weights-and-inputs) for local files and Hu
 
 ## Check a local installation
 
-After installing a model's extra, run the [smoke test](../scripts/check_model.py) on a small table. Use `regression` for the other task and supply paths in `--options` for local weights.
+After installing a model's extra, run the [smoke test](../scripts/check_model.py) from the [repository root](quickstart.md#install-tabkit). Use `regression` for the other task and supply paths in `--options` for local weights.
 
 ```bash
 python scripts/check_model.py TabICLv2 classification --options '{"n_estimators":1,"device":"cpu"}'

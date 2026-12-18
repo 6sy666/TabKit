@@ -1,6 +1,6 @@
 # Predict on a table
 
-Use `tk.AutoModel.from_name` to select a [model and task](models.md). Run `python -m pip install -e '.[kumo]'` from the repository root for this example. The first fit downloads the weights if needed.
+Use `tk.AutoModel.from_name` to select a [model and task](models.md). For this example, install the Kumo extra with `python -m pip install 'tfmkit[kumo]'`. The first fit downloads the weights if needed.
 
 ```python
 from sklearn.datasets import load_wine

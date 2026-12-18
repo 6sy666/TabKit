@@ -109,7 +109,7 @@ A custom collator owns the conversion. The trainer keeps the explicit processor 
 
 ## Use an online prior
 
-A prior generates independent support and query tasks online. `tk.list_priors()` lists the available constructors. `gaussian` only needs the base package. Install `.[kumo-prior]` for [Kumo](develop-a-model.md#use-the-kumo-data-engine) or `.[tabiclv2-prior]` for [TabICLv2](develop-a-model.md#use-the-tabiclv2-data-engine). Optional engines load on first iteration.
+A prior generates independent support and query tasks online. `tk.list_priors()` lists the available constructors. `gaussian` only needs the base package. Install `tfmkit[kumo-prior]` for [Kumo](develop-a-model.md#use-the-kumo-data-engine) or `tfmkit[tabiclv2-prior]` for [TabICLv2](develop-a-model.md#use-the-tabiclv2-data-engine). Optional engines load on first iteration.
 
 ```python
 from itertools import islice
@@ -388,7 +388,7 @@ Keep the same world size, precision, batch layout, trainable parameters and sche
 
 The main process stores scalar records in `trainer.state.log_history` and restores them when resuming. Each record includes `step` and `epoch`. Call `trainer.log({"custom/value": 1.5})` to add a record. External reporters are disabled by default.
 
-Install `.[trackio]` for local experiment tracking. The trainer opens and closes the run around `train()`, including on exceptions. To save a local file without installing Trackio, use only `report_to="jsonl"`.
+Install `tfmkit[trackio]` for local experiment tracking. The trainer opens and closes the run around `train()`, including on exceptions. To save a local file without installing Trackio, use only `report_to="jsonl"`.
 
 ```python
 args = tk.TrainingArguments(
@@ -422,6 +422,6 @@ path = trainer.save_model("results/linear/head")
 restored = tk.AutoModelForTabClassification.from_pretrained(path)
 ```
 
-Install `.[hub]` and authenticate before publishing. To upload the current weights, call `trainer.push_to_hub("your-org/your-model", private=True)`. To publish once after successful training and best-weight restoration, set `push_to_hub=True` and `hub_model_id="your-org/your-model"` in `TrainingArguments`. New repositories default to private. `hub_revision` selects a target revision. Pass a token directly to the method if needed.
+Install `tfmkit[hub]` and authenticate before publishing. To upload the current weights, call `trainer.push_to_hub("your-org/your-model", private=True)`. To publish once after successful training and best-weight restoration, set `push_to_hub=True` and `hub_model_id="your-org/your-model"` in `TrainingArguments`. New repositories default to private. `hub_revision` selects a target revision. Pass a token directly to the method if needed.
 
 Both paths use the head's [Hub export](checkpoints.md). Alongside the weights and configuration, the export includes `processor_config.json` and `decoder_config.json` when supplied. Load them separately with `tk.AutoProcessor.from_pretrained(path)` and `tk.TabOutputDecoder.from_pretrained(path)`. Local logs, optimizer checkpoints and training tables stay out of the export. Portable pretraining recipes omit Hub publishing settings.

@@ -34,7 +34,7 @@ For a trained head, use `tk.AutoModelForTabClassification.from_pretrained(path)`
 
 ## Distribute a bundle on the Hub
 
-Install `.[hub]` and the model extra. Check the publisher's redistribution terms and review the configuration before calling `model.push_to_hub("org/my-model")`. It exports to a temporary directory and uploads the selected JSON and safetensors files. New repositories default to private. Existing repositories keep their visibility. Publish standalone task heads in a separate repository.
+Install `tfmkit[hub]` and the model extra. Check the publisher's redistribution terms and review the configuration before calling `model.push_to_hub("org/my-model")`. It exports to a temporary directory and uploads the selected JSON and safetensors files. New repositories default to private. Existing repositories keep their visibility. Publish standalone task heads in a separate repository.
 
 ```python
 bundle = tk.AutoModel.from_pretrained("org/my-model", revision=commit_sha, device="cpu")

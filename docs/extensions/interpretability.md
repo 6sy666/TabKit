@@ -2,7 +2,7 @@
 
 Use [`tabkit.explain`](../../src/tabkit/explain/) for feature selection, partial dependence, Shapley values and [grouped permutation importance](grouped-permutation-importance.md). Use [attention readouts](#attention-to-support-rows) to inspect the relationship between queries and support rows.
 
-For plotting, shapiq and SHAP, run `python -m pip install -e '.[interpretability]'`. Feature selection and decoder weight extraction work with the base package and the model's dependencies.
+For plotting, shapiq and SHAP, run `python -m pip install 'tfmkit[interpretability]'`. Feature selection and decoder weight extraction work with the base package and the model's dependencies.
 
 ## Feature selection, partial dependence and Shapley values
 

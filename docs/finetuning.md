@@ -2,9 +2,10 @@
 
 `fit` prepares a table with fixed weights. Use `finetune` on a [PyTorch task head](pytorch.md) to update weights. Find compatible classifiers with `tk.list_models("classification", requires="trainable")`.
 
-For a complete run on a small dataset, install the [model extra](models.md) and run [the training example](../examples/finetune.py).
+To run the [fine-tuning examples](../examples/finetune.py), [clone TabKit](quickstart.md#install-tabkit) and install the [model extras](models.md) from the repository root.
 
 ```bash
+python -m pip install -e '.[kumo,tabiclv2]'
 python -m examples.finetune --model Kumo-Small --task classification
 python -m examples.finetune --model TabICLv2 --task regression --output results/tuned-regressor
 ```
