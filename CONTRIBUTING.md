@@ -52,8 +52,10 @@ The [Documentation workflow](.github/workflows/docs.yml) builds documentation ch
 TabKit ships on PyPI as `tfmkit` and imports as `tabkit`. Keep Git dependencies in `[dependency-groups]` so Python package indexes can accept the release metadata.
 
 1. Before the first release, create the GitHub environment `pypi` and [add a pending publisher on PyPI](https://pypi.org/manage/account/publishing/). Use project `tfmkit`, owner `LAMDA-Tabular`, repository `TabKit`, workflow `publish.yml` and environment `pypi`.
-2. Run [Publish to PyPI](.github/workflows/publish.yml) manually to build and test the distributions without uploading to PyPI. To check locally, install `build` and `twine`, run `python -m build` in a clean checkout and run `python -m twine check --strict dist/*`.
+2. Run [Publish to PyPI](.github/workflows/publish.yml) manually with `publish_tag` empty to build and test without uploading. To check locally, install `build` and `twine`, run `python -m build` in a clean checkout and run `python -m twine check --strict dist/*`.
 3. Publish a GitHub Release at the tested commit with a tag such as `v0.1.0`. `setuptools-scm` derives the package version from the tag. The workflow checks the version, tests the installed wheel and uploads the tested wheel and source distribution through PyPI Trusted Publishing. Drafts, pre-releases and tag pushes alone do not publish packages.
+
+If a stable GitHub Release already exists and its version is missing from PyPI, run **Publish to PyPI** from `main` with `publish_tag` set to the exact tag, such as `v0.1.0`. This uploads to PyPI. The workflow checks out the tag and verifies the SHA-256 digests of the attached wheel and source distribution. If neither is attached, it builds both from the tag.
 
 ## Licensing and attribution
 
