@@ -34,7 +34,7 @@ const cards = [
   <section class="hero">
     <div class="intro">
       <p class="eyebrow">TabKit documentation</p>
-      <h1>Tabular foundation<br>models in <span>PyTorch</span></h1>
+      <h1>Tabular Foundation<br>Models in <span>PyTorch</span></h1>
       <p class="summary">
         Use one interface to run pretrained models, fine-tune on your own tables,
         or design and train a new architecture.

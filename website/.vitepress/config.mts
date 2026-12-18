@@ -18,12 +18,6 @@ export default defineConfig({
   },
   themeConfig: {
     logo: '/tabkit-icon.svg',
-    nav: [
-      { text: 'Guides', link: '/guides.html' },
-      { text: 'Models', link: '/models.html' },
-      { text: 'Training', link: '/trainer.html', activeMatch: '^/(trainer|finetuning|develop-a-model)' },
-      { text: 'Benchmarks', link: '/benchmarks.html', activeMatch: '^/(benchmarks|tabarena|talent)' },
-    ],
     sidebar,
     outline: { level: [2, 3] },
     search: {
