@@ -74,3 +74,14 @@ Original contributions to TabKit use the [Apache License 2.0](LICENSE). When ada
 | [BeyondArena Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart) | 40 splits, task-specific validation and refit. Report Improvability (%), Elo and the baseline pool. | [Quickstart table](.github/PULL_REQUEST_TEMPLATE/beyondarena-quickstart.md) |
 
 Run TabKit (`native`) for both suites. Where an upstream adapter (`official`) exists, [pair the runs](docs/native-model-adaptation.md#evaluate-a-model) on matching hardware, checkpoints and splits. If no adapter exists, report native results and mark upstream N/A. Label partial runs, list failed or excluded splits and share split errors and timings. Keep each suite's scores separate.
+
+## Add a benchmark
+
+Use [TALENT](benchmarks/talent/README.md) as an example for fixed splits or [TabArena and BeyondArena](benchmarks/tabarena/README.md) for protocols with validation and refitting.
+
+1. **Describe the protocol.** In a [proposal](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=project-proposal.yml), link the upstream release and describe the datasets, access terms, tasks, splits, metrics and aggregation rules.
+2. **Connect the estimator.** If the suite needs an adapter, wrap TabKit's [public estimator](docs/inference.md) in `src/tabkit/integrations/`, as in the [TALENT adapter](src/tabkit/integrations/talent.py). Put suite dependencies under `[dependency-groups]` in [pyproject.toml](pyproject.toml).
+3. **Implement the runner.** Keep dataset selection, validation, refitting and scoring under `benchmarks/<suite>/`. Follow the [TALENT runner](benchmarks/talent/main.py) to reuse [shared inference options](benchmarks/_inference.py) and support a small run with `--datasets`. Keep test labels out of fitting and model selection.
+4. **Record results.** Use the [shared helpers](benchmarks/_common.py) to write the protocol, environment and model settings to `run.json` and one row per split to `scores.csv`. Include the task metric and [timing fields](benchmarks/README.md#read-the-results) `fit_s_1k` and `infer_s_1k`. Document what each timer includes and which row counts you use.
+5. **Verify the protocol.** Check split IDs against the upstream suite and score the same predictions with both evaluators. Add [CPU tests](tests/test_talent.py) with local data for split selection, metric direction and timing.
+6. **Document and submit.** Add setup instructions and a runnable example to `benchmarks/<suite>/README.md`. Link it from the [benchmark index](benchmarks/README.md) and [documentation sidebar](website/.vitepress/pages.mts). In the PR, include the command, checkpoint, results, completed and expected split counts, and any failures or exclusions.
