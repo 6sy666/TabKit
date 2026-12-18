@@ -60,12 +60,18 @@ class PretrainingRecipe:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         data = asdict(self)
-        data["training"].pop("output_dir")
+        for key in (
+            "output_dir", "trackio_config", "push_to_hub",
+            "hub_model_id", "hub_private_repo", "hub_revision",
+        ):
+            data["training"].pop(key)
         path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
     @classmethod
     def load(cls, path):
         data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if data["training"].get("push_to_hub"):
+            raise ValueError("Enable push_to_hub in the training script, outside a shared recipe")
         data["prior"] = PriorConfig(**data["prior"])
         data["training"] = TrainingArguments(**data["training"])
         return cls(**data)

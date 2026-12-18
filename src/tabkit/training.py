@@ -6,7 +6,8 @@ from math import ceil
 import numpy as np
 import torch
 
-from .batch import TabBatch
+from .batch import TabBatch, tensor_targets
+from .tab_tensor import TabTensor
 from .task import (
     TabSchema,
     TabTask,
@@ -35,7 +36,19 @@ def _splits(labels, task, max_rows, query_fraction, rng):
     """
     order = rng.permutation(len(labels))
     if task == "classification":
-        _, first = np.unique(labels[order], return_index=True)
+        if isinstance(labels, torch.Tensor):
+            shuffled = labels[torch.as_tensor(order, device=labels.device)]
+            levels, codes = torch.unique(shuffled, sorted=True, return_inverse=True)
+            if len(levels) < 2:
+                raise ValueError("Classification requires at least two context classes")
+            first = codes.new_full((len(levels),), len(labels))
+            first.scatter_reduce_(
+                0, codes, torch.arange(len(labels), device=codes.device), reduce="amin"
+            )
+            # The seeded split generator only needs one anchor position per class.
+            first = first.tolist()
+        else:
+            _, first = np.unique(labels[order], return_index=True)
         anchors = order[first]
         order = np.delete(order, first)
     else:
@@ -114,8 +127,16 @@ def training_batches(
         preprocessing = PreprocessingConfig(**preprocessing)
     elif not isinstance(preprocessing, PreprocessingConfig):
         raise TypeError("preprocessing must be a PreprocessingConfig or dict")
+    if isinstance(X, torch.Tensor):
+        X = TabTensor.from_tensor(
+            X, categorical_columns=range(X.size(1)) if X.ndim == 2 and X.dtype == torch.bool else ()
+        )
     schema, frame = TabSchema.fit(X, categorical_columns, preserve_tensor=True)
-    labels = (context_labels if task == "classification" else regression_targets)(y, len(frame))
+    if isinstance(y, torch.Tensor):
+        labels = tensor_targets(y, len(frame), task)
+    else:
+        validate = context_labels if task == "classification" else regression_targets
+        labels = validate(y, len(frame))
     rows = getattr(frame, "iloc", frame)
     rng = np.random.default_rng(seed)
     for support, query in _splits(labels, task, max_rows, query_fraction, rng):
@@ -208,14 +229,15 @@ class FineTuningMixin:
             result.train_loss, result.steps, metric, result.validation, result.best_epoch
         )
 
-    def batch_loss(self, batch):
-        """Mean per query row; query targets are never passed to the network."""
+    def batch_loss(self, batch, *, return_outputs=False):
+        """Mean per query row, optionally returning the same forward's episode scores."""
         if getattr(self, "task", None) != batch.task:
             raise ValueError("batch_loss requires a matching task head")
         if any(e.y_query is None for e in batch.episodes):
             raise ValueError("Training requires y_query for every episode")
         losses = []
-        for episode, result in zip(batch.episodes, self.forward_batch(batch), strict=True):
+        outputs = self.forward_batch(batch)
+        for episode, result in zip(batch.episodes, outputs, strict=True):
             # Accumulate losses in at least FP32, including under autocast.
             if result.dtype in (torch.float16, torch.bfloat16):
                 result = result.float()
@@ -230,7 +252,8 @@ class FineTuningMixin:
             else:
                 loss = self._regression_loss(result, target.to(result))
             losses.append(loss)
-        return torch.cat(losses).mean()
+        mean = torch.cat(losses).mean()
+        return (mean, outputs) if return_outputs else mean
 
     def _regression_loss(self, scores, target):
         """One loss per row using the same grid exposed by forward_tables."""

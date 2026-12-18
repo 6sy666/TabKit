@@ -9,7 +9,7 @@ python -m examples.finetune --model Kumo-Small --task classification
 python -m examples.finetune --model TabICLv2 --task regression --output results/tuned-regressor
 ```
 
-To record each update and validation score locally, install `.[trackio]` and pass `--trackio` to the example. Run `trackio show --project tabkit` to view the results. In Python, `head.finetune(..., log_fn=run.log)` accepts the same [logging hook](trainer.md#log-training-with-trackio) as `Trainer`.
+To record each update and validation score locally, pass `--log-jsonl` to the example. For a dashboard, install `.[trackio]`, pass `--trackio` and run `trackio show --project tabkit`. In Python, `head.finetune(..., training_args=args)` accepts the same [reporting options](trainer.md#log-training-with-trackio) as `Trainer`. Use `log_fn=run.log` for a run you manage yourself.
 
 ## Select a checkpoint
 

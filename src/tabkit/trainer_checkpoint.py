@@ -46,6 +46,7 @@ def _signature(trainer):
         "warmup_steps": args.get_warmup_steps(args.max_steps or 0),
         "lr_end_factor": args.lr_end_factor,
         "greater_is_better": trainer.greater_is_better,
+        "selection_metric": trainer.selection_metric,
         "load_best_model_at_end": args.load_best_model_at_end,
     }
 
@@ -93,7 +94,12 @@ def save_checkpoint(trainer):
 def load_checkpoint(trainer, directory):
     data = torch.load(Path(directory) / "trainer.pt", map_location="cpu", weights_only=True)
     for key, value in _signature(trainer).items():
-        if data["signature"][key] != value:
+        if (
+            key == "selection_metric" and key not in data["signature"]
+            and trainer.args.metric_for_best_model is None
+        ):
+            continue
+        if data["signature"].get(key) != value:
             raise ValueError(f"Checkpoint requires the original {key}")
     trainer.state = TrainerState(**data["progress"])
     if trainer.args.max_steps is not None and trainer.state.global_step > trainer.args.max_steps:

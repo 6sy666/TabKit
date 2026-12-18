@@ -4,7 +4,6 @@ import argparse
 import json
 import logging
 import random
-from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from itertools import chain
 from pathlib import Path
@@ -15,7 +14,7 @@ import torch.distributed as dist
 
 import tabkit as tk
 from benchmarks.pretrain import ForestBenchmark, transfer_split
-from examples._tracking import tracking_arguments, tracking_run
+from examples._tracking import tracking_arguments, tracking_options
 
 
 def model_config(model, task="classification"):
@@ -195,7 +194,7 @@ def resolve_recipe(args, world_size=1):
         key = {"steps": "max_steps", "lr": "learning_rate", "grad_clip": "max_grad_norm"}.get(
             key, key
         )
-        if key in settings and value is not None and key not in ("bf16", "fp16"):
+        if key in settings and value is not None and key not in ("bf16", "fp16", "run_name"):
             settings[key] = value
     if not recipe_path:
         options["group_size"] = settings["batch_size"]
@@ -270,7 +269,6 @@ def run_pretraining(args, device):
         "eval_seed": recipe.eval_seed,
     }
     benchmark = None
-    tracking = nullcontext()
     if main:
         print(
             f"{type(head).__name__} | {count:,} parameters | {recipe.prior.name} prior | "
@@ -279,37 +277,24 @@ def run_pretraining(args, device):
             flush=True,
         )
         benchmark = ForestBenchmark(task, recipe.eval_suite, output, seed=recipe.eval_seed)
-        tracking = tracking_run(
-            args,
-            stage="pretrain",
-            folds=5,
-            rf_trees=100,
-            **metadata,
-            **{**asdict(settings), "output_dir": str(output)},
-        )
+        recipe.save(output / "recipe.json")
+        recipe.prior.save_pretrained(output)
+        (output / "run.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     callbacks = [benchmark] if main else []
     if recipe.early_stopping_patience:
         callbacks.append(tk.EarlyStoppingCallback(recipe.early_stopping_patience))
-    with tracking as run:
-        trainer = tk.Trainer(
-            head,
-            settings,
-            train_dataset=stream,
-            eval_dataset=validation,
-            callbacks=callbacks,
-            log_fn=run.log if run is not None else None,
-        )
-        if main:
-            recipe.save(output / "recipe.json")
-            recipe.prior.save_pretrained(output)
-            (output / "run.json").write_text(
-                json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
-            )
-        result = trainer.train(resume_from_checkpoint=args.resume_from_checkpoint)
-        if main:
-            head.save_pretrained(output)
-            print(f"Saved {output}")
-            evaluate(name, task, output, device)
+    reporting = tracking_options(
+        args, report_to=settings.report_to, stage="pretrain", folds=5, rf_trees=100, **metadata,
+    )
+    trainer = tk.Trainer(
+        head, replace(settings, **reporting),
+        train_dataset=stream, eval_dataset=validation, callbacks=callbacks,
+    )
+    result = trainer.train(resume_from_checkpoint=args.resume_from_checkpoint)
+    if main:
+        trainer.save_model()
+        print(f"Saved {output}")
+        evaluate(name, task, output, device)
     return result
 
 

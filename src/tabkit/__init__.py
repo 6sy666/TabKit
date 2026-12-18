@@ -34,6 +34,7 @@ _MODULES = {
     "weights": ("Checkpoint", "HubWeights"),
     "batch": ("TabBatch", "TabEpisode"),
     "trainer": ("Trainer", "TrainResult"),
+    "trainer_evaluation": ("EvalPrediction", "PredictionOutput"),
     "trainer_callback": ("TrainerCallback", "TrainerControl", "TrainerState", "EarlyStoppingCallback"),
     "trainer_runtime": ("distributed_training",),
     "pretraining": ("PretrainingRecipe",),

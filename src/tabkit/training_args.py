@@ -26,6 +26,14 @@ class TrainingArguments:
     output_dir: str | Path = "results/training"
     save_steps: int | None = None
     logging_steps: int = 1
+    report_to: str | tuple[str, ...] = "none"
+    run_name: str | None = None
+    trackio_project: str = "tabkit"
+    trackio_config: dict = field(default_factory=dict, repr=False)
+    push_to_hub: bool = False
+    hub_model_id: str | None = None
+    hub_private_repo: bool = True
+    hub_revision: str | None = None
     optim: str = "adamw"
     optim_args: dict = field(default_factory=dict)
     learning_rate: float = 1e-5
@@ -39,9 +47,27 @@ class TrainingArguments:
     lr_end_factor: float = 0.0
     max_grad_norm: float = 1.0
     eval_steps: int | None = None
+    metric_for_best_model: str | None = None
+    greater_is_better: bool | None = None
     load_best_model_at_end: bool = False
 
     def __post_init__(self):
+        reports = (self.report_to,) if isinstance(self.report_to, str) else tuple(self.report_to)
+        if reports == ("none",):
+            reports = ()
+        if set(reports) - {"jsonl", "trackio"}:
+            raise ValueError("report_to must be 'none', 'jsonl', 'trackio' or a list of reporters")
+        object.__setattr__(self, "report_to", reports)
+        if not isinstance(self.trackio_config, dict):
+            raise TypeError("trackio_config must be a dictionary")
+        if self.metric_for_best_model is not None and not self.metric_for_best_model.strip():
+            raise ValueError("metric_for_best_model must be a non-empty metric name")
+        if self.greater_is_better is not None and type(self.greater_is_better) is not bool:
+            raise TypeError("greater_is_better must be a boolean")
+        if type(self.push_to_hub) is not bool or type(self.hub_private_repo) is not bool:
+            raise TypeError("push_to_hub and hub_private_repo must be booleans")
+        if self.push_to_hub and not self.hub_model_id:
+            raise ValueError("Set hub_model_id when using push_to_hub")
         if self.bf16 and self.fp16:
             raise ValueError("Choose only one of bf16 and fp16")
         for key in (

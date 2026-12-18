@@ -189,3 +189,19 @@ def test_external_recipe_run_and_resume_preserves_forest_history(tmp_path, isola
     assert scores.step.tolist() == [0, 1, 2]
     pd.testing.assert_frame_equal(scores, pd.read_csv(resumed / "evaluation.csv"))
     assert tk.AutoPrior.from_pretrained(resumed).task == "regression"
+
+
+def test_shared_recipe_cannot_enable_hub_uploads(tmp_path):
+    import json
+    from dataclasses import replace
+
+    recipe = tk.PretrainingRecipe.load(RECIPES / "gaussian.json")
+    training = replace(recipe.training, push_to_hub=True, hub_model_id="team/test")
+    path = tmp_path / "recipe.json"
+    replace(recipe, training=training).save(path)
+    assert tk.PretrainingRecipe.load(path) == recipe
+    raw = json.loads(path.read_text())
+    raw["training"].update(push_to_hub=True, hub_model_id="team/test")
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="push_to_hub"):
+        tk.PretrainingRecipe.load(path)

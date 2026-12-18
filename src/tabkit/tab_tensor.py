@@ -383,9 +383,17 @@ class TabTensor:
 
     def __getitem__(self, rows):
         """Select rows by position while retaining the fitted category vocabulary."""
-        if not isinstance(rows, (slice, list, np.ndarray)):
+        if isinstance(rows, torch.Tensor):
+            if rows.ndim != 1 or rows.dtype not in (torch.int32, torch.int64, torch.bool):
+                raise TypeError("Expected a 1D integer index or boolean row mask")
+            # Only row positions cross to the host for the pandas index and object nulls.
+            host_rows = rows.detach().cpu().numpy()
+            rows = rows.to(self.device)
+        elif isinstance(rows, (slice, list, np.ndarray)):
+            host_rows = rows
+        else:
             raise TypeError("Use a row slice or an array of row positions")
-        index = self.index[rows]
+        index = self.index[host_rows]
         support = self.support_rows
         if isinstance(rows, slice) and rows.step is not None and rows.step < 0:
             rows = np.arange(len(self))[rows]
@@ -393,7 +401,7 @@ class TabTensor:
             start, stop, stride = rows.indices(len(self))
             support = len(range(start, min(stop, support), stride))
         elif support is not None:
-            positions = np.arange(len(self))[rows]
+            positions = np.arange(len(self))[host_rows]
             support = int(np.count_nonzero(positions < support))
             if np.any(positions[:support] >= self.support_rows):
                 raise ValueError("Support rows must precede query rows")
@@ -416,7 +424,7 @@ class TabTensor:
                 col,
                 values=col.values[rows],
                 missing=None if col.missing is None else col.missing[rows],
-                object_nulls=None if col.object_nulls is None else col.object_nulls[rows],
+                object_nulls=None if col.object_nulls is None else col.object_nulls[host_rows],
             )
             for col in self._data
         )
@@ -695,6 +703,42 @@ class TabTensor:
         # Only the (typically small) dictionary is mapped on the host.
         mapping = np.append(vocabulary.get_indexer(labels), -1)
         return torch.as_tensor(mapping, device=self.device)[col.values]
+
+    def episode_codes(self, name, query):
+        """Encode support then query using first-observed support IDs and -1 for unknowns."""
+        left, right = self._by_name[name], query._by_name[name]
+        if left.vocabulary is not None and left.vocabulary is right.vocabulary:
+            codes = torch.cat((left.values, right.values.to(self.device)))
+            return replace(left, values=codes).support_codes(len(self))
+        if (
+            left.vocabulary is None and right.vocabulary is None
+            and left.values.dtype == right.values.dtype
+            and left.values.dtype not in (torch.uint16, torch.uint32, torch.uint64)
+            and left.kind != "datetime" and right.kind != "datetime"
+        ):
+            train, test = left.values.detach(), right.values.detach().to(self.device)
+            if train.dtype == torch.bool:
+                train, test = train.long(), test.long()
+            valid = ~left.null_mask()
+            levels, inverse = torch.unique(train[valid], sorted=True, return_inverse=True)
+            codes = train.new_full((len(self) + len(query),), -1, dtype=torch.long)
+            if not len(levels):
+                return codes
+            first = inverse.new_full((len(levels),), len(self))
+            first.scatter_reduce_(
+                0, inverse, torch.arange(len(inverse), device=self.device), reduce="amin"
+            )
+            ranks = torch.empty_like(first)
+            ranks[first.argsort()] = torch.arange(len(levels), device=self.device)
+            codes[: len(self)][valid] = ranks[inverse]
+            idx = torch.searchsorted(levels, test.contiguous()).clamp_max_(len(levels) - 1)
+            known = (levels[idx] == test) & ~right.null_mask().to(self.device)
+            codes[len(self) :] = torch.where(known, ranks[idx], -1)
+            return codes
+        vocab = self.category_levels(name, observed=True)
+        return torch.cat((
+            self.category_codes(name, vocab), query.category_codes(name, vocab).to(self.device)
+        ))
 
     def series(self, name):
         """Decode one column for a vocabulary or a pandas-only processor."""

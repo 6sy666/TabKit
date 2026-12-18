@@ -41,6 +41,38 @@ head.save_pretrained("results/pretrain/linear-tasks")
 
 Each epoch has four updates. The trainer scores the initial model and each epoch, then restores the lowest validation loss. Ties favor earlier weights. Use `trainer.evaluate()` to score the current weights.
 
+## Predict and compute metrics
+
+Use a finite set of tables. `Trainer.predict()` runs a single member per table with the same support-only encoding as training. It accepts unlabeled queries. A trainer for prediction or evaluation needs no training dataset.
+
+```python
+def accuracy(result: tk.EvalPrediction):
+    logits, labels = result
+    correct = [s.argmax(-1) == y for s, y in zip(logits, labels, strict=True)]
+    return {"accuracy": torch.cat(correct).float().mean()}
+
+held_out = [task() for _ in range(4)]
+scorer = tk.Trainer(head, compute_metrics=accuracy)
+print(scorer.evaluate(held_out))  # eval/loss and eval/accuracy
+output = scorer.predict(held_out)
+print(output.metrics)             # test/loss and test/accuracy
+print(output.classes[0], output.predictions[0].shape)
+
+first = held_out[0]
+query = tk.TabTask(first.x_context, first.y_context, first.x_query)
+unlabeled = scorer.predict([query])
+print(unlabeled.predictions[0].argmax(-1))
+```
+
+`PredictionOutput.predictions` contains one detached CPU tensor per table in input order. Query counts and class counts may vary. For classification, each column corresponds to one entry in that table's `classes` tuple. The example compares encoded IDs and weights each query row equally. To weight each table equally, average each table's accuracy first.
+
+For regression, `kind` identifies the raw head output, such as `mean`, `quantiles` or `bucket_logits`. Both the scores and `label_ids` use the episode's target coordinates. For raw tasks, targets are standardized with support statistics. Use the [estimator](inference.md) for predictions in original units.
+
+- Supply `y_query` for every table or omit it for the entire prediction set. Without labels, `label_ids` is `None`, `metrics` is empty and `compute_metrics` is skipped.
+- For labeled data, `compute_metrics` runs once on the complete set and returns a dictionary of finite scalars. The built-in loss and predictions share one forward. Override `Trainer.prediction_step(batch)` to return a custom loss and episode scores together.
+- `evaluate()` returns the metric dictionary when using `compute_metrics`. With just a loss or `eval_fn`, it returns the scalar score and streams evaluation without storing predictions. Use `return_metrics=True` for a dictionary in both cases. Both methods accept `metric_key_prefix`, for example `"holdout"`.
+- To select weights by accuracy, pass `compute_metrics=accuracy` to `Trainer` and set `metric_for_best_model="accuracy"`, `greater_is_better=True` and `load_best_model_at_end=True` in `TrainingArguments`. Early stopping, `TrainResult.validation` and plateau schedulers use that same score. By default the trainer minimizes loss or the custom `eval_fn` score and maximizes other named metrics. Set `greater_is_better=False` for an error such as RMSE.
+
 ## Choose a data source
 
 Use one representation per batch. The trainer only consumes the source. Sampling, seeding and support/query splits belong to the source.
@@ -49,7 +81,7 @@ Use one representation per batch. The trainer only consumes the source. Sampling
 |---|---|---|
 | `tk.TabTask` | Raw tables, including mixed columns and string labels | `TabBatch.from_tasks` fits the encodings on support rows |
 | `tk.TabEpisode` | Already encoded and normalized tensors, including [KumoPrior](develop-a-model.md#use-the-kumo-data-engine) and [TabICLV2Prior](develop-a-model.md#use-the-tabiclv2-data-engine) | Episodes keep their categorical masks and class order |
-| `tk.TabBatch` | Custom groups or `tk.training_batches` | One microbatch per item. Leave `batch_size=1` |
+| `tk.TabBatch` | [Encoded tensor batches](pytorch.md#batch-independent-tables) or `tk.training_batches` | One microbatch per item. Leave `batch_size=1` |
 
 Tables can have different shapes. The head groups compatible shapes for the forward pass. The default `head.batch_loss` averages over query rows and passes only support labels to the network. Classification uses class IDs in the range of the episode's vocabulary. Regression uses the head's mean, quantile or bucket objective.
 
@@ -231,24 +263,42 @@ Keep the same world size, precision, batch layout, trainable parameters and sche
 
 ## Log training with Trackio
 
-Install `.[trackio]` for local experiment tracking. The examples use [Trackio](../examples/_tracking.py) around the training call so that each run closes even if training fails. To log your own experiment, pass a logging function to the trainer.
+The main process stores scalar records in `trainer.state.log_history` and restores them when resuming. Each record includes `step` and `epoch`. Call `trainer.log({"custom/value": 1.5})` to add a record. External reporters are disabled by default.
+
+Install `.[trackio]` for local experiment tracking. The trainer opens and closes the run around `train()`, including on exceptions. To save a local file without installing Trackio, use only `report_to="jsonl"`.
 
 ```python
-import trackio
-
-run = trackio.init(project="tabkit", config={"epochs": 3})
-try:
-    trainer = tk.Trainer(
-        head, tk.TrainingArguments(epochs=3, batch_size=4),
-        train_dataset=[task() for _ in range(16)],
-        eval_dataset=[task() for _ in range(4)],
-        log_fn=run.log,
-    )
-    trainer.train()
-finally:
-    run.finish()
+args = tk.TrainingArguments(
+    epochs=3, batch_size=4, output_dir="results/linear",
+    logging_steps=2, report_to=("trackio", "jsonl"),
+    trackio_project="tabkit", run_name="linear",
+    metric_for_best_model="accuracy", greater_is_better=True, load_best_model_at_end=True,
+)
+trainer = tk.Trainer(
+    head, args, train_dataset=[task() for _ in range(16)],
+    eval_dataset=held_out, compute_metrics=accuracy,
+)
+trainer.train()
+print(trainer.state.log_history[-1])
 ```
 
-Run `trackio show --project tabkit` to inspect the curves. The library accepts any `log_fn(metrics, step=step)` and imports no tracking client itself. With validation enabled, step zero contains the initial score. By default each optimizer update gets one record. Use `logging_steps` to reduce the frequency between validation checks. `eval/loss` denotes query loss and `eval/score` denotes a custom `eval_fn` score.
+Run `trackio show --project tabkit` to inspect the curves. Use `trackio_config` for additional run metadata. If you manage your own run, pass `log_fn=run.log` and leave Trackio out of `report_to`.
+
+The JSONL reporter writes `output_dir/trainer_log.jsonl` during training. A fresh run replaces the file. A resumed run rebuilds it from checkpoint history before appending new records. The pretraining and fine-tuning examples support `--log-jsonl` independently of `--trackio`.
+
+Step zero contains the initial validation score. By default each optimizer update gets one record. Use `logging_steps` to reduce the frequency between validation checks. `eval/loss` denotes query loss and `eval/score` denotes a custom `eval_fn` score.
 
 To monitor additional metrics, pass `eval_metrics(model, step)` alongside `eval_dataset` or `eval_fn`. This callable runs in evaluation mode without gradients and returns a dictionary of scalars. The trainer merges those values into the corresponding record and selects weights using the original validation metric. See the [five-fold Random Forest comparison](develop-a-model.md#compare-against-random-forest).
+
+## Export and publish a trained head
+
+`trainer.save_model()` writes `config.json` and `model.safetensors` to `output_dir` on the main process. Supply a different directory to keep the export separate from local training records.
+
+```python
+path = trainer.save_model("results/linear/head")
+restored = tk.AutoModelForTabClassification.from_pretrained(path)
+```
+
+Install `.[hub]` and authenticate before publishing. To upload the current weights, call `trainer.push_to_hub("your-org/your-model", private=True)`. To publish once after successful training and best-weight restoration, set `push_to_hub=True` and `hub_model_id="your-org/your-model"` in `TrainingArguments`. New repositories default to private. `hub_revision` selects a target revision. Pass a token directly to the method if needed.
+
+Both paths use the head's [Hub export](checkpoints.md). Only the configuration and weights are uploaded. Local logs, optimizer checkpoints and training tables stay out of the export. Portable pretraining recipes omit Hub publishing settings.

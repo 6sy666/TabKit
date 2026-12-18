@@ -123,3 +123,183 @@ def test_training_log_merges_periodic_and_last_validation(head):
     assert records[5]["train/seconds"] >= records[1]["train/seconds"] > 0
     assert records[1]["train/learning_rate"] == 1e-5
     assert records[1]["train/grad_norm"] >= 0
+
+
+def test_predict_reuses_forward_for_ragged_tables_and_preserves_mode(head, monkeypatch):
+    from dataclasses import replace
+
+    tasks = tables()
+    tasks[1] = replace(
+        tasks[1], y_context=["c", "a", "b", "a"] * 2, y_query=["b", "a", "c"]
+    )
+    head.train()
+    calls = []
+    original = head.forward_batch
+
+    def forward(batch):
+        assert not head.training and not torch.is_grad_enabled()
+        calls.append(len(batch.episodes))
+        return original(batch)
+
+    monkeypatch.setattr(head, "forward_batch", forward)
+
+    def accuracy(result):
+        assert isinstance(result, tk.EvalPrediction)
+        assert not head.training and not torch.is_grad_enabled()
+        logits, expected = result
+        hits = [x.argmax(-1) == y for x, y in zip(logits, expected, strict=True)]
+        return {"accuracy": torch.cat(hits).float().mean()}
+
+    trainer = tk.Trainer(head, tk.TrainingArguments(batch_size=2), compute_metrics=accuracy)
+    result = trainer.predict(iter(tasks))
+    assert isinstance(result, tk.PredictionOutput) and result.kind == "logits"
+    assert head.training and calls == [2, 1]
+    assert [x.shape for x in result.predictions] == [(1, 2), (3, 3), (4, 2)]
+    assert all(not x.requires_grad and x.device.type == "cpu" for x in result.predictions)
+    assert result.classes[1] == ("a", "b", "c") and result.label_ids[1].tolist() == [1, 0, 2]
+    metrics = trainer.evaluate(tasks)
+    assert metrics == {
+        "eval/accuracy": result.metrics["test/accuracy"],
+        "eval/loss": result.metrics["test/loss"],
+    }
+    assert trainer.state.log_history == [{"step": 0, "epoch": 0, **metrics}]
+    unlabeled = trainer.predict([replace(t, y_query=None) for t in tasks])
+    assert unlabeled.label_ids is None and unlabeled.metrics == {}
+    torch.testing.assert_close(result.predictions, unlabeled.predictions)
+    with pytest.raises(ValueError, match="train_dataset"):
+        trainer.train()
+
+
+def test_predict_regression_and_metric_validation():
+    from dataclasses import replace
+
+    head = small_kumo_head("regression").eval()
+    tasks = [replace(t, y_context=np.arange(8), y_query=np.arange(len(t.x_query))) for t in tables()]
+    batch = tk.TabBatch.from_tasks(tasks, task="regression")
+    output = tk.Trainer(head).predict([batch], metric_key_prefix="holdout")
+    assert output.kind == "quantiles" and not head.training
+    torch.testing.assert_close(output.predictions, head.forward_batch(batch))
+    torch.testing.assert_close(output.label_ids, tuple(e.y_query for e in batch.episodes))
+    assert output.metrics["holdout/loss"] == pytest.approx(head.batch_loss(batch).item())
+    with pytest.raises(ValueError, match="y_query"):
+        tk.Trainer(head).predict([tasks[0], replace(tasks[1], y_query=None)])
+    with pytest.raises(ValueError, match="finite"):
+        tk.Trainer(head).predict(tk.GaussianPrior(task="regression"))
+    with pytest.raises(ValueError, match="Empty"):
+        tk.Trainer(head).predict([])
+    with pytest.raises(TypeError, match="scalar"):
+        tk.Trainer(head, compute_metrics=lambda _: {"bad": torch.ones(2)}).evaluate(tasks)
+    with pytest.raises(ValueError, match="Duplicate"):
+        tk.Trainer(head, compute_metrics=lambda _: {"loss": 0.0}).evaluate(tasks)
+    with pytest.raises(FloatingPointError, match="Non-finite"):
+        tk.Trainer(head, compute_metrics=lambda _: {"bad": np.nan}).evaluate(tasks)
+    assert not head.training
+
+
+def test_named_metric_drives_selection_and_resumed_history(head, tmp_path):
+    import json
+
+    args = tk.TrainingArguments(
+        max_steps=4, eval_steps=1, output_dir=tmp_path, report_to="jsonl", save_steps=1,
+        load_best_model_at_end=True, metric_for_best_model="accuracy",
+    )
+    scores = iter([0.7, 0.9, 0.8, 0.8])
+
+    def make_trainer():
+        return tk.Trainer(
+            head, args, train_dataset=tables(), eval_dataset=tables()[:1],
+            compute_metrics=lambda _: {"accuracy": next(scores)},
+            callbacks=[tk.EarlyStoppingCallback(patience=1)],
+        )
+
+    trainer = make_trainer()
+    result = trainer.train()
+    assert result.validation == (0.7, 0.9, 0.8) and result.best_step == 1
+    assert result.steps == 2
+    original = {k: v.clone() for k, v in head.state_dict().items()}
+    resumed = make_trainer()
+    assert resumed.train(tmp_path / "checkpoint-1") == result
+    torch.testing.assert_close(original, head.state_dict())
+    history = resumed.state.log_history
+    assert history[:2] == trainer.state.log_history[:2]
+    assert [row["step"] for row in history] == [0, 1, 2]
+    assert [row["eval/accuracy"] for row in history] == list(result.validation)
+    assert all("eval/loss" in row for row in history)
+    lines = (tmp_path / "trainer_log.jsonl").read_text().splitlines()
+    assert [json.loads(line) for line in lines] == history
+
+
+def test_managed_trackio_closes_on_error(head, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    calls = []
+    run = SimpleNamespace(
+        log=lambda data, step: calls.append((step, data)), finish=lambda: calls.append("end")
+    )
+
+    def init(**config):
+        assert config["project"] == "exp" and config["name"] == "trial"
+        return run
+
+    monkeypatch.setitem(sys.modules, "trackio", SimpleNamespace(init=init))
+    args = tk.TrainingArguments(report_to="trackio", run_name="trial", trackio_project="exp")
+    trainer = tk.Trainer(head, args, train_dataset=[tables()[0], None])
+    with pytest.raises(TypeError, match="TabTask"):
+        trainer.train()
+    assert len(calls) == 2 and calls[0][0] == 1 and calls[1] == "end"
+    trainer.log({"manual": torch.tensor(1)})
+    assert trainer.state.log_history[-1]["manual"] == 1
+    assert len(calls) == 2
+
+
+def test_trainer_hub_exports_only_selected_model(tmp_path, monkeypatch, head):
+    import sys
+    from types import SimpleNamespace
+
+    uploads = []
+
+    class Hub:
+        def __init__(self, token):
+            self.token = token
+
+        def create_repo(self, repo_id, private, exist_ok):
+            assert private and exist_ok
+
+        def list_repo_files(self, **kwargs):
+            return []
+
+        def upload_folder(self, *, repo_id, folder_path, allow_patterns, revision, commit_message):
+            assert set(allow_patterns) == {"config.json", "model.safetensors"}
+            assert not (folder_path / "trainer_log.jsonl").exists()
+            reloaded = tk.AutoModelForTabClassification.from_pretrained(folder_path)
+            torch.testing.assert_close(reloaded.state_dict(), before)
+            uploads.append((repo_id, revision, self.token))
+            return "commit"
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(HfApi=Hub))
+    args = tk.TrainingArguments(
+        max_steps=1, output_dir=tmp_path, load_best_model_at_end=True, save_steps=1,
+        push_to_hub=True, hub_model_id="team/test", hub_revision="v1", report_to="jsonl",
+    )
+    before = {k: v.clone() for k, v in head.state_dict().items()}
+    trainer = tk.Trainer(head, args, train_dataset=tables(), eval_fn=lambda _: 1.0)
+    assert trainer.train().best_step == 0
+    assert uploads == [("team/test", "v1", None)]
+    saved = trainer.save_model()
+    assert saved == tmp_path
+    loaded = tk.AutoModelForTabClassification.from_pretrained(saved)
+    torch.testing.assert_close(loaded.state_dict(), before)
+    assert trainer.push_to_hub("team/other", revision="v2", token="temporary") == "commit"
+    assert uploads[-1] == ("team/other", "v2", "temporary")
+    monkeypatch.setattr(trainer, "is_world_process_zero", lambda: False)
+    assert trainer.save_model(tmp_path / "other") is None and trainer.push_to_hub() is None
+    assert len(uploads) == 2 and not (tmp_path / "other").exists()
+    with pytest.raises(ValueError, match="hub_model_id"):
+        tk.TrainingArguments(push_to_hub=True)
+
+
+def test_last_update_is_logged_without_validation(head):
+    trainer = tk.Trainer(head, tk.TrainingArguments(logging_steps=2), train_dataset=tables())
+    trainer.train()
+    assert [row["step"] for row in trainer.state.log_history] == [2, 3]

@@ -75,6 +75,22 @@ class TrainingRuntime:
         dist.broadcast_object_list(objects, src=0, device=self.device)
         return objects[0]
 
+    def evaluate_on_main(self, evaluate, dataset):
+        """Share scalar metrics or propagate validation failure before the next update."""
+        if self.world_size == 1:
+            return evaluate(dataset, "eval")
+        result = None
+        if self.rank == 0:
+            try:
+                result = evaluate(dataset, "eval")
+            except Exception as exc:
+                self.broadcast(f"{type(exc).__name__}: {exc}")
+                raise
+        result = self.broadcast(result)
+        if isinstance(result, str):
+            raise RuntimeError(f"Validation failed on rank zero: {result}")
+        return result
+
     def stream(self, dataset, make_batches):
         # Online generators do expensive sampling locally. Other inputs are a
         # replicated, deterministic stream partitioned by global microbatch index.

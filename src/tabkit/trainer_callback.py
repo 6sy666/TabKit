@@ -19,6 +19,7 @@ class TrainerState:
     train_loss: list[float] = field(default_factory=list)
     validation: list[float] = field(default_factory=list)
     validation_steps: list[int] = field(default_factory=list)
+    log_history: list[dict] = field(default_factory=list)
     best_score: float | None = None
     best_step: int | None = None
     best_epoch: int | None = None

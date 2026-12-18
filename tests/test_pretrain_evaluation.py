@@ -1,6 +1,5 @@
 """Checks for paired, out-of-fold pretraining evaluation without OpenML downloads."""
 
-from argparse import Namespace
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,7 +8,8 @@ import pytest
 from sklearn.datasets import load_iris
 
 from benchmarks import pretrain
-from examples._tracking import tracking_run
+from examples._tracking import tracking_options
+from examples.pretrain import parse_args
 
 
 def test_support_preprocessing_ignores_query_levels_and_constants():
@@ -76,15 +76,9 @@ def test_rf_and_model_share_folds_and_rf_is_reused(monkeypatch, tmp_path, task):
         assert first["model/nrmse"] == pytest.approx(1)
 
 
-def test_tracking_run_finishes_on_error(monkeypatch):
-    import sys
-
-    events = []
-    run = SimpleNamespace(finish=lambda: events.append("finish"))
-    monkeypatch.setitem(sys.modules, "trackio", SimpleNamespace(init=lambda **kw: run))
-    args = Namespace(trackio=True, project="test", run_name="test")
-    with pytest.raises(RuntimeError, match="interrupted"):
-        with tracking_run(args) as active:
-            assert active is run
-            raise RuntimeError("interrupted")
-    assert events == ["finish"]
+def test_tracking_options_respect_cli_and_enable_each_reporter_once():
+    args = parse_args(["--no-trackio", "--log-jsonl"])
+    assert tracking_options(args, report_to=("trackio",))["report_to"] == ("jsonl",)
+    options = tracking_options(parse_args(["--run-name", "test"]), report_to=("trackio", "jsonl"))
+    assert options["report_to"] == ("trackio", "jsonl")
+    assert options["run_name"] == "test"

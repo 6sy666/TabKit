@@ -9,7 +9,7 @@ from sklearn.datasets import load_diabetes, load_wine
 from sklearn.model_selection import train_test_split
 
 import tabkit as tk
-from examples._tracking import tracking_arguments, tracking_run
+from examples._tracking import tracking_arguments, tracking_options
 
 
 def main():
@@ -44,11 +44,14 @@ def main():
     x, val_x, y, val_y = split(x, y, 0.25)
     torch.manual_seed(42)
     head = factory.from_native_checkpoint(args.model, device=args.device)
-    with tracking_run(args, stage="finetune", metric="accuracy" if classification else "rmse") as run:
-        result = head.finetune(
-            x, y, epochs=args.epochs, max_rows=args.max_rows, validation_data=(val_x, val_y),
-            seed=42, optim=args.optim, lr=args.lr, log_fn=run.log if run else None,
-        )
+    training = tk.TrainingArguments(
+        epochs=args.epochs, optim=args.optim, learning_rate=args.lr, load_best_model_at_end=True,
+        output_dir=args.output or "results/finetune",
+        **tracking_options(args, stage="finetune", metric="accuracy" if classification else "rmse"),
+    )
+    result = head.finetune(
+        x, y, max_rows=args.max_rows, validation_data=(val_x, val_y), seed=42, training_args=training,
+    )
     print(result)
     with torch.no_grad():
         prediction = head.predict(tk.TabTask(x, y, test_x))

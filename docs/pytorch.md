@@ -61,9 +61,27 @@ For tables with the same shape and device, use `head.forward_tables([table_a, ta
 
 For different shapes, create one `tk.TabTask(X_train, y_train, X_query)` per table. Call `tk.TabBatch.from_tasks(tasks, task="classification")` or select `"regression"`. `head.forward_batch(batch, return_dict=True)` groups tasks by shape, then restores input order for scores and labels. Floating tensors retain their computation graph. See the [batched forward example](../examples/batched_forward.py).
 
+For raw tensor tasks, the encoder fits medians, category IDs and target statistics on support rows. Numeric tensors and masks stay on the feature device. Only class vocabulary metadata and split indices need host access. Regression targets retain gradients through standardization.
+
+If a data source already supplies encoded tensors, wrap them directly with `TabBatch.from_tensors`. This skips fitting and normalization. Supply contiguous class IDs starting at zero, or regression targets already in model coordinates.
+
+```python
+x = torch.randn(2, 19, 5)
+y = torch.arange(19).repeat(2, 1) % 3
+batch = tk.TabBatch.from_tensors(x, y[:, :16], y_query=y[:, 16:])
+head = tk.AutoModelForTabClassification.from_config(
+    tk.KumoConfig(cell_channels=32, icl_channels=64, num_embedding_layers=1, num_icl_layers=1)
+)
+loss = head.batch_loss(batch.to(next(head.parameters()).device))
+loss.backward()
+predictions = tk.Trainer(head).predict([batch])
+```
+
+For one table, omit the batch axis on features and targets. The optional Boolean `categorical_mask` has shape `[columns]` or `[batch, columns]`. Omit `y_query` for prediction. Both `TabEpisode.to(device)` and `TabBatch.to(device)` move features, masks and targets together and accept `non_blocking=True`.
+
 ## Table tensors and representations
 
-Build `TabTensor` from a two-dimensional tensor or DataFrame. Here only the first four rows define the vocabulary. Missing and unseen categories map to −1. Use `table[:4]` to slice rows and `table.select_columns(names)` to select or reorder columns.
+Build `TabTensor` from a two-dimensional tensor or DataFrame. Here only the first four rows define the vocabulary. Missing and unseen categories map to −1. Use `table[:4]`, a one-dimensional integer tensor or a Boolean mask to select rows. Keep support rows before queries. Use `table.select_columns(names)` to select or reorder columns.
 
 ```python
 import pandas as pd

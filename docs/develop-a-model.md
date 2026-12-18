@@ -114,7 +114,7 @@ Predictions are pooled across folds before scoring each table. Normalized RMSE d
 
 ### Inspect a run
 
-Trackio records locally by default. Change `--project` or `--run-name` to organize runs. Pass `--no-trackio` to keep the console and CSV output alone. The example evaluates the current weights and saves the final checkpoint. Model selection stays independent of these comparison scores.
+Trackio records locally by default. Change `--project` or `--run-name` to organize runs. Use `--no-trackio` to disable it. Add `--log-jsonl` to write scalar metrics to `trainer_log.jsonl` alongside the benchmark CSV. The example evaluates the current weights and saves the final checkpoint. Model selection stays independent of these comparison scores.
 
 | Trackio keys | Meaning |
 |---|---|
