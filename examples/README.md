@@ -2,9 +2,19 @@
 
 [Pretraining](#pretrain-a-model-from-scratch) · [Preprocessing](#compare-preprocessing-and-pooling) · [Research](#research-examples) · [Model internals](#predictions-and-network-internals) · [Fine-tuning and new models](#fine-tune-or-add-a-model)
 
+## Try TabKit in Colab
+
+Open the [quickstart notebook](quickstart.ipynb) in [Google Colab](https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/quickstart.ipynb) and select **Runtime → Run all**. All three examples run on CPU.
+
+| Dataset | What to try |
+|---|---|
+| Iris | Select a flower and compare the class probabilities from Kumo-Small and Lattice-tiny. |
+| Wine | Hide a measurement, [estimate it from the other columns](../docs/extensions/conditional-prediction.md), and check how often the prediction intervals contain the measured values. |
+| Digits | Pick a handwritten digit and compare its five closest matches using raw pixels and [Kumo-Small embeddings](../docs/predictions.md#query-embeddings). |
+
 ## Compare two classifiers
 
-Run these commands from the [TabKit checkout](../README.md#quickstart). The first run downloads the Kumo-Small and Lattice-tiny weights. The `tabiclv2` extra covers the regression and fine-tuning examples below.
+To run locally, use these commands from the [TabKit checkout](../README.md#quickstart). The first run downloads the Kumo-Small and Lattice-tiny weights. The `tabiclv2` extra covers the regression and fine-tuning examples below.
 
 ```bash
 python -m pip install -e '.[kumo,lattice,tabiclv2]'

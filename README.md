@@ -7,6 +7,11 @@
 <p align="center">One interface. Modular architectures. From pretraining to inference.</p>
 
 <p align="center">
+  <a href="docs/models.md"><img src="https://img.shields.io/badge/30_models-36_variants-6f42c1?labelColor=374151" alt="30 models, 36 variants"></a>
+  <a href="https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/quickstart.ipynb"><img src="https://img.shields.io/badge/Try_in_Colab-374151?logo=googlecolab&amp;logoColor=F9AB00" alt="Try in Colab"></a>
+</p>
+
+<p align="center">
   <a href="#supported-models">Models</a> ·
   <a href="#pretrain-and-fine-tune-models">Training</a> ·
   <a href="#quickstart">Quickstart</a> ·
