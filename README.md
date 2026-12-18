@@ -285,16 +285,18 @@ TabKit's original code is licensed under [Apache 2.0](LICENSE). [Third-party cod
 
 ## Acknowledgements
 
-We thank the maintainers and contributors of the following projects for helping shape TabKit.
+TabKit builds on the collective work of the tabular foundation model community. We thank the authors and developers of the [models supported by TabKit](#supported-models) for sharing their research, implementations, and pretrained checkpoints.
 
-- [Hugging Face Transformers](https://github.com/huggingface/transformers) inspired our unified model interface and the way we organize model families.
-- [NVIDIA Structured Data Models](https://github.com/NVIDIA/structured-data-models) provided the basis for parts of our attention and KV caching code.
-- [TabICL](https://github.com/soda-inria/tabicl) provided the original code for both model generations and the synthetic data generator.
-- [modded-nanoTabPFN](https://github.com/borawhocodess/modded-nanotabpfn) inspired the choice of evaluation tasks and the baseline during pretraining.
-- [TabPFN Extensions](https://github.com/PriorLabs/tabpfn-extensions) provided interpretability and unsupervised learning tools that we adapted for multiple model families.
-- [Lattice](https://github.com/hachure-ai/Lattice) contributed methods we adapted for ensemble weighting, permutation importance and decision thresholds.
-- [TabArena](https://github.com/autogluon/tabarena) provides the evaluation protocols and leaderboard tools we use for TabArena-Lite and BeyondArena.
-- [TALENT](https://github.com/LAMDA-Tabular/TALENT.git) provides the data loaders, timing and scoring routines for our fixed-split benchmarks.
+We are especially grateful to the teams whose work shaped TabKit's shared components, training tools, and benchmarks.
+
+- [Hugging Face Transformers](https://github.com/huggingface/transformers) inspired TabKit's unified model interface and the way we organize model families.
+- [NVIDIA Structured Data Models](https://github.com/NVIDIA/structured-data-models) provided the foundation for parts of our attention, KV caching, and optimized inference code. We adapted its Kumo Tabular recipe and data loader for pretraining across model architectures.
+- [TabICL](https://github.com/soda-inria/tabicl) provided the original implementations of both model generations and the synthetic data generator for TabICLv2 pretraining.
+- [TabPFN Extensions](https://github.com/PriorLabs/tabpfn-extensions) provided tools for interpretability and unsupervised learning that we adapted across model families.
+- [modded-nanoTabPFN](https://github.com/borawhocodess/modded-nanotabpfn) inspired our choice of evaluation tasks and the Random Forest baseline for monitoring pretraining.
+- [Lattice](https://github.com/hachure-ai/Lattice) provided methods we adapted for ensemble weighting, permutation importance, and decision threshold selection.
+- [TabArena](https://github.com/autogluon/tabarena) provides the evaluation protocols and leaderboard tools for TabArena-Lite and BeyondArena.
+- [TALENT](https://github.com/LAMDA-Tabular/TALENT) provides the data loaders, timers, and scoring routines for our fixed-split benchmarks.
 
 ## Related Projects
 
