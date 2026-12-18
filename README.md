@@ -267,3 +267,4 @@ If you use TabKit in your research, please cite the software using the following
 | [TALENT Leaderboard](https://huggingface.co/spaces/LAMDA-Tabular/TALENT-leaderboard) | Compare rankings and per-dataset scores on TALENT-300 and TALENT-Tiny. |
 | [Tabular-Survey](https://github.com/LAMDA-Tabular/Tabular-Survey) | Explore papers and code on representation learning for tabular data. |
 | [Lattice](https://github.com/hachure-ai/Lattice) | Try Lattice or Lattice-tiny for in-context classification and regression. |
+| [TabCausal](https://github.com/LAMDA-Tabular/TabCausal) | Infer directed causal graphs from observational data alone or combined with interventional data. |
