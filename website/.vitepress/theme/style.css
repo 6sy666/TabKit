@@ -39,6 +39,8 @@
 }
 
 @media (min-width: 960px) {
+  .VPSidebar { scroll-padding-top: var(--vp-nav-height); }
+  .VPSidebar .curtain { top: calc(-1 * var(--vp-nav-height)); }
   .VPNavBar:not(.has-sidebar) .container { max-width: 1160px; }
   .VPNavBar .DocSearch-Button {
     min-width: 205px;

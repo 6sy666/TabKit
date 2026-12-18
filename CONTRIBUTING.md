@@ -82,6 +82,7 @@ TabKit (`native`) results are required for both suites. Where an upstream adapte
 
 ## Add a benchmark
 
+<!-- #region add-a-benchmark -->
 Use [TALENT](benchmarks/talent/README.md) as an example for fixed splits or [TabArena and BeyondArena](benchmarks/tabarena/README.md) for protocols with validation and refitting.
 
 1. **Describe the protocol.** In a [benchmark proposal](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=benchmark-integration.yml) or directly in your PR, link the upstream release and describe the datasets, access terms, tasks, splits, metrics and aggregation rules.
@@ -90,6 +91,7 @@ Use [TALENT](benchmarks/talent/README.md) as an example for fixed splits or [Tab
 4. **Record results.** Use the [shared helpers](benchmarks/_common.py) to write the protocol, environment and model settings to `run.json` and one row per split to `scores.csv`. Include the task metric and [timing fields](benchmarks/README.md#read-the-results) `fit_s_1k` and `infer_s_1k`. Document what each timer includes and which row counts you use.
 5. **Verify the protocol.** Check split IDs against the upstream suite and score the same predictions with both evaluators. Add [CPU tests](tests/test_talent.py) with local data for split selection, metric direction and timing.
 6. **Document and submit.** Add setup instructions and a runnable example to `benchmarks/<suite>/README.md`. Link it from the [benchmark index](benchmarks/README.md) and [documentation sidebar](website/.vitepress/pages.mts). In the PR, include the command, checkpoint, results, completed and expected split counts, and any failures or exclusions.
+<!-- #endregion add-a-benchmark -->
 
 ## Publish a release
 

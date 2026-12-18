@@ -5,11 +5,11 @@ import { fileURLToPath } from 'node:url'
 export const repository = 'https://github.com/LAMDA-Tabular/TabKit'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const pages = join(root, 'website/.pages')
-const sources = new Map<string, string>()
+const sources = new Map<string, { text: string; source: string }>()
 const routes = new Map<string, string>()
 
 function page(text: string, route: string, source = `docs/${route}.md`) {
-  sources.set(`${route}.md`, source)
+  sources.set(`${route}.md`, { text, source })
   routes.set(source, `/${route}.html`)
   return { text, link: `/${route}.html` }
 }
@@ -25,6 +25,15 @@ export const sidebar = [
     ],
   },
   {
+    text: 'Training',
+    items: [
+      page('PyTorch interface', 'pytorch'),
+      page('Trainer', 'trainer'),
+      page('Pretraining from scratch', 'develop-a-model'),
+      page('Fine-tuning', 'finetuning'),
+    ],
+  },
+  {
     text: 'Inference',
     items: [
       page('Predict on a table', 'inference'),
@@ -35,31 +44,22 @@ export const sidebar = [
     ],
   },
   {
-    text: 'Training',
-    items: [
-      page('PyTorch interface', 'pytorch'),
-      page('Trainer', 'trainer'),
-      page('Fine-tuning', 'finetuning'),
-      page('Develop a model', 'develop-a-model'),
-    ],
-  },
-  {
     text: 'Extensions',
     collapsed: true,
     items: [
       page('Overview', 'extensions/index', 'docs/extensions/README.md'),
+      page('Conformal prediction', 'extensions/conformal-prediction'),
+      page('Binary decisions', 'extensions/binary-decision-threshold'),
+      page('Many-class classification', 'extensions/many-class'),
+      page('Conditional prediction', 'extensions/conditional-prediction'),
       page('Interpretability', 'extensions/interpretability'),
       page('Permutation importance', 'extensions/grouped-permutation-importance'),
-      page('Conditional prediction', 'extensions/conditional-prediction'),
-      page('Conformal prediction', 'extensions/conformal-prediction'),
-      page('Many-class classification', 'extensions/many-class'),
-      page('Binary decisions', 'extensions/binary-decision-threshold'),
       page('Unsupervised learning', 'extensions/unsupervised'),
       page('TabEBM', 'extensions/tabebm'),
       page('Fitted ensembles', 'extensions/fitted-ensemble'),
-      page('Adaptive ensembles', 'extensions/adaptive-ensemble'),
       page('Ensemble weights', 'extensions/ensemble-weights'),
       page('Ensemble disagreement', 'extensions/ensemble-disagreement'),
+      page('Adaptive ensembles', 'extensions/adaptive-ensemble'),
     ],
   },
   {
@@ -73,9 +73,11 @@ export const sidebar = [
   {
     text: 'Contributing',
     items: [
+      page('Contribution guide', 'contributing', 'CONTRIBUTING.md'),
       page('Architecture', 'architecture'),
       page('Add a model', 'native-model-adaptation'),
-      page('Contribution guide', 'contributing', 'CONTRIBUTING.md'),
+      page('Add a benchmark', 'add-a-benchmark', 'CONTRIBUTING.md#add-a-benchmark'),
+      { text: 'Model card template', link: `${repository}/blob/main/docs/model-cards/TEMPLATE.md` },
     ],
   },
 ]
@@ -90,28 +92,34 @@ export function preparePages() {
     recursive: true,
     filter: path => statSync(path).isDirectory() || path.endsWith('.svg'),
   })
-  for (const [file, source] of sources) {
+  for (const [file, { text, source }] of sources) {
     const dest = join(pages, file)
-    const original = join(root, source)
+    const [path, region] = source.split('#')
+    const original = join(root, path)
     if (!statSync(original).isFile()) throw new Error(`Expected a Markdown file at ${source}`)
     mkdirSync(dirname(dest), { recursive: true })
     const include = relative(dirname(dest), original).replaceAll('\\', '/')
-    writeFileSync(dest, `<!--@include: ${include}-->\n`)
+    // A named region shares the guide's content but needs its own page heading.
+    const heading = region ? `# ${text}\n\n` : ''
+    const section = region ? `#${region}` : ''
+    writeFileSync(dest, `${heading}<!--@include: ${include}${section}-->\n`)
   }
 }
 
 export function sourceLink(file: string) {
-  return `${repository}/blob/main/${sources.get(file) ?? 'website/.vitepress/index.md'}`
+  return `${repository}/blob/main/${sources.get(file)?.source ?? 'website/.vitepress/index.md'}`
 }
 
 // Resolve links relative to the GitHub source, before VitePress adds the Pages base.
 export function resolveLink(file: string, href: string) {
-  const source = sources.get(file)
+  const source = sources.get(file)?.source
   if (!source || /^(?:[a-z]+:|[/#])/i.test(href)) return href
 
   const [path, fragment] = href.split('#')
   const target = posix.join(posix.dirname(source), path)
   const hash = fragment ? `#${fragment}` : ''
+  const section = fragment && routes.get(target + hash)
+  if (section) return section
   if (target === 'README.md' && fragment === 'quickstart') return '/quickstart.html'
   if (target === 'README.md' && fragment === 'pretrain-and-fine-tune-models') {
     return '/quickstart.html#train-from-scratch'
