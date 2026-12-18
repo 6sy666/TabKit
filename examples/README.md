@@ -1,13 +1,20 @@
 # Runnable examples
 
-Run these commands from the repository root. The examples use synthetic data or scikit-learn datasets. Most download model weights on first use. For an offline start, install the base package and run [`python -m examples.add_model`](add_model.py).
+[Pretraining](#pretrain-a-model-from-scratch) · [Preprocessing](#compare-preprocessing-and-pooling) · [Research](#research-examples) · [Model internals](#predictions-and-network-internals) · [Fine-tuning and new models](#fine-tune-or-add-a-model)
+
+## Compare two classifiers
+
+Run these commands from the [TabKit checkout](../README.md#quickstart). The first run downloads the Kumo-Small and Lattice-tiny weights. The `tabiclv2` extra covers the regression and fine-tuning examples below.
 
 ```bash
 python -m pip install -e '.[kumo,lattice,tabiclv2]'
 python -m examples.quickstart
 ```
 
-[quickstart.py](quickstart.py) compares Kumo-Small and Lattice-tiny on the same Iris split. It prints each model's accuracy and least confident prediction. To change models, install the [matching extras](../docs/models.md) and pass `--models` for comparisons or `--model` for a single estimator.
+[quickstart.py](quickstart.py) prints each model's accuracy on Iris and the class probabilities for its least confident prediction. To try another model, install its [extra](../docs/models.md) and pass its name to `--models`.
+
+> [!TIP]
+> To run offline, install the base package with `python -m pip install -e .` and run [`python -m examples.add_model`](add_model.py). It registers a small network and tests classification, regression and input gradients on CPU.
 
 ## Pretrain a model from scratch
 

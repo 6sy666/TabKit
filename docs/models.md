@@ -1,6 +1,8 @@
 # Model catalog
 
-TabKit supports **36 variants of 30 models**. Pass a name from **Model** to `tk.AutoModel.from_name` and install the listed extra. For example, use `python -m pip install 'tfmkit[kumo]'` for a published release or `python -m pip install -e '.[kumo]'` from the repository root. Check [weight requirements](#checkpoint-notes) before your first fit.
+TabKit supports **36 variants across 30 model families**. Choose a model for your task, install its extra and pass the name to `tk.AutoModel.from_name`. Check [weight requirements](#checkpoint-notes) before your first fit.
+
+For Kumo-Small, run `python -m pip install -e '.[kumo]'` from the [repository root](../README.md#quickstart). For a published release, the equivalent is `python -m pip install 'tfmkit[kumo]'`.
 
 [Find a model](#find-a-model) · [Cell-level ICL](#cell-level-icl) · [Row-level ICL (single-stage)](#row-level-icl-single-stage) · [Row-level ICL (two-stage)](#row-level-icl-two-stage)
 

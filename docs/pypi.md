@@ -1,6 +1,6 @@
 # TabKit
 
-[TabKit](https://github.com/LAMDA-Tabular/TabKit) provides native PyTorch implementations of tabular foundation models. Use the same interface to fit a classifier or regressor, compare models, fine-tune a checkpoint or pretrain a new architecture.
+[TabKit](https://github.com/LAMDA-Tabular/TabKit) is a unified framework for defining, training, and running tabular foundation models in PyTorch. Compare TabPFN, TabICL, Kumo and Lattice with `fit` and `predict`, or work directly with the underlying PyTorch modules to train a new model.
 
 ## Installation
 
@@ -32,4 +32,10 @@ model.fit(X_train, y_train)
 print((model.predict(X_test) == y_test).mean())
 ```
 
-See the [model catalog](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/models.md) for model extras and checkpoint requirements. The [documentation](https://github.com/LAMDA-Tabular/TabKit/tree/main/docs) covers inference, training and evaluation. The [examples](https://github.com/LAMDA-Tabular/TabKit/tree/main/examples) run from a source checkout.
+Here `fit` supplies labeled examples for in-context learning and keeps the weights fixed. To try another classifier, choose a name and install its extra from the [model catalog](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/models.md).
+
+## Train a model
+
+[Fine-tune a checkpoint](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/finetuning.md) on your table or [pretrain a model from scratch](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/develop-a-model.md) on synthetic tasks. Both use the same [Trainer](https://github.com/LAMDA-Tabular/TabKit/blob/main/docs/trainer.md).
+
+[Documentation](https://github.com/LAMDA-Tabular/TabKit/tree/main/docs) · [Examples](https://github.com/LAMDA-Tabular/TabKit/tree/main/examples) · [Benchmarks](https://github.com/LAMDA-Tabular/TabKit/tree/main/benchmarks)

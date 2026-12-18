@@ -1,12 +1,12 @@
 # TabKit documentation
 
-TabKit provides two ways to use the same tabular foundation models. Start with a [scikit-learn-style estimator](inference.md) for classification or regression. Use the [PyTorch interface](pytorch.md) to inspect the network, differentiate predictions or train a model.
+Start by [comparing Kumo-Small and Lattice-tiny](../README.md#quickstart) on Iris or [training a small Kumo classifier](../README.md#pretrain-and-fine-tune-models) on CPU. Both examples use the same PyTorch implementation of Kumo.
 
-[Quickstart](../README.md#quickstart) · [Model catalog](models.md) · [Runnable examples](../examples/README.md)
+[Model catalog](models.md) · [Runnable examples](../examples/README.md) · [Architecture](architecture.md) · [Benchmarks](../benchmarks/README.md)
 
 ## Predict on a table
 
-For in-context learning, `fit(X, y)` prepares the labeled rows (the **support set**) with the pretrained weights frozen. Call `predict(X_query)` on new rows. You can reuse the fitted context for later queries on the same task.
+With a [scikit-learn-style estimator](inference.md), `fit(X, y)` prepares the labeled rows (the **support set**) and keeps the pretrained weights fixed. Call `predict(X_query)` on each new batch of rows to reuse that context.
 
 | Goal | Guide |
 |---|---|
@@ -16,15 +16,25 @@ For in-context learning, `fit(X, y)` prepares the labeled rows (the **support se
 | Change preprocessing, ensembling or output aggregation | [Processing recipes](processing.md) |
 | Reuse settings, weights or a fitted table | [Saving and loading](checkpoints.md) |
 
+## Train a model
+
+Use the [PyTorch interface](pytorch.md) to work directly with a network. [`Trainer`](trainer.md) accepts your own tables or a stream of synthetic tasks.
+
+| Goal | Guide |
+|---|---|
+| Adapt pretrained weights to one table | [Fine-tuning](finetuning.md) |
+| Pretrain a new architecture | [Define a network](develop-a-model.md#design-a-network) · [Train an original model](develop-a-model.md#train-an-original-architecture) |
+| Compare architectures on the same training tasks | [Choose a data source](trainer.md#choose-a-data-source) · [Share a pretraining recipe](develop-a-model.md#compare-architectures-with-one-recipe) |
+| Monitor validation metrics and resume training | [Callbacks and early stopping](trainer.md#callbacks-and-early-stopping) · [Checkpoints](trainer.md#save-and-restore-optimization-state) · [Trackio](trainer.md#log-training-with-trackio) |
+| Scale up a training run | [Multi-stage training](trainer.md#train-in-stages) · [Mixed precision and distributed training](trainer.md#mixed-precision-and-distributed-training) |
+| Reuse a trained model for prediction | [Save the processor and decoder](trainer.md#save-and-reuse-the-processor) · [Export to the Hub](trainer.md#export-and-publish-a-trained-head) |
+
 ## Research and applications
 
 | Goal | Guide |
 |---|---|
 | Inspect row embeddings, member scores or predictive distributions | [Analyze predictions](predictions.md) |
 | Run a forward pass or compute input gradients | [PyTorch](pytorch.md) · [Input gradients](pytorch.md#input-gradients) |
-| Train on a collection or stream of tables | [Trainer and TrainingArguments](trainer.md) |
-| Design a network and pretrain it on synthetic tasks | [Develop a model from scratch](develop-a-model.md) · [Runnable example](../examples/pretrain.py) |
-| Update pretrained weights | [Fine-tuning](finetuning.md) |
 | Study distribution shift, semi-supervised learning or streaming data | [Research examples](../examples/README.md#research-examples) |
 | Impute values, quantify uncertainty or explain predictions | [Extensions](extensions/README.md) |
 
