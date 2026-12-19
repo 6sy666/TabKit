@@ -1,6 +1,14 @@
 # Architecture
 
-A [model family](../src/tabkit/models/) defines its PyTorch network, weight mapping and prediction defaults. The [shared runtime](../src/tabkit/inference/) loads weights, prepares a table, schedules queries and assembles predictions. Estimators and [benchmark adapters](../src/tabkit/integrations/) use the same implementation.
+Training, inference and [benchmarks](../src/tabkit/integrations/) share the same PyTorch model. Each [model family](../src/tabkit/models/) defines its network, weight mapping and prediction defaults. The [inference runtime](../src/tabkit/inference/) loads weights, prepares a table, schedules queries and assembles predictions.
+
+![TabKit layers for model selection, training, inference and benchmarks. A Kumo prior, standardization, TabICLv2 and softmax form one classification example.](assets/tabkit-architecture.svg)
+
+The highlighted example pairs a **Kumo prior** with a **TabICLv2 classifier**. You can [swap either component](trainer.md#choose-the-processor-loss-and-decoder) while keeping the same processor and decoder.
+
+1. With `raw=True`, the [prior](trainer.md#use-an-online-prior) yields a `TabTask`. A `TabProcessor` standardizes features using statistics from the support rows.
+2. The [data collator](trainer.md#customize-batching) groups encoded `TabEpisode` objects into a `TabBatch` for the model.
+3. A `TabOutputDecoder` applies softmax to the logits in each `TabModelOutput`. For regression, the same decoder can compute point estimates from bucket logits or quantiles.
 
 [Source map](#where-to-make-a-change) · [Context implementations](#choose-a-reusable-context) · [Add a model](native-model-adaptation.md)
 

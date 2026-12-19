@@ -1,0 +1,267 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" preserveAspectRatio="xMinYMin meet"
+     role="img" aria-labelledby="title description">
+  <title id="title">TabKit architecture</title>
+  <desc id="description">The public API exposes training, inference and benchmark workflows.
+    A Kumo prior, standardization, a TabICLv2 classifier and softmax form one example.
+    TabTask, TabBatch and TabModelOutput connect the interchangeable components.
+    The shared runtime supplies PyTorch, attention kernels, batching and caching.</desc>
+  <style>
+    svg {
+      --ink: #16233f; --muted: #455775; --line: #61799c; --border: #b8c9e6;
+      --paper: #fff; --wash: #f4f7fe; --light: #d9e5ff;
+      --blue: #2458dc; --red: #fc5940; --gold: #ffca26;
+      text-anchor: middle; fill: var(--muted);
+      font: 19px Arial, Helvetica, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --ink: #edf3ff; --muted: #b8c7e1; --line: #91a7ca; --border: #455b80;
+        --paper: #151f30; --wash: #1a273e; --light: #334d79;
+        --blue: #83a6ff; --red: #ff806b; --gold: #ffd35e;
+      }
+    }
+    .heading { font-size: 22px; font-weight: bold; fill: var(--ink) }
+    .api { font-weight: bold; fill: var(--blue) }
+    .type { font-size: 17px }
+    .panel, .card { stroke: var(--border); stroke-width: 1.5 }
+    .panel { fill: var(--wash) }
+    .card { fill: var(--paper) }
+    .rule { stroke: var(--border); stroke-width: 1.5 }
+    .link { fill: none; stroke: var(--line); stroke-width: 1.8 }
+    .arrow { marker-end: url(#head) }
+    .glyph { fill: none; stroke: var(--ink); stroke-width: 3.5; stroke-linejoin: round; stroke-linecap: round }
+    .blue { fill: var(--blue) }
+    .red { fill: var(--red) }
+    .gold { fill: var(--gold) }
+    .selected { fill: var(--light); stroke: var(--blue); stroke-width: 1.4 }
+    .choice { font-weight: bold; fill: var(--ink) }
+    .narrow { display: none }
+    /* The docs give the image a portrait viewport for narrow content columns. */
+    @media (max-aspect-ratio: 1/2) {
+      .wide { display: none }
+      .narrow { display: inline }
+    }
+  </style>
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0 10 5 0 10Z" fill="var(--line)"/>
+    </marker>
+    <g id="tasks">
+      <g class="glyph">
+        <rect x="-53" y="-38" width="106" height="76" rx="5" fill="var(--paper)"/>
+        <path d="M-52-19H52V-33Q52-37 48-37H-48Q-52-37-52-33Z" fill="var(--blue)" stroke="none"/>
+        <path d="M27-19H52V19H27Z" fill="var(--light)" stroke="none"/>
+        <path d="M27 19H52V33Q52 37 48 37H27Z" class="gold" stroke="none"/>
+        <path d="M-53-19H53M-53 0H53M-53 19H53M-27-19V38M0-19V38M27-19V38" stroke-width="2.5"/>
+        <path d="M-44-29h13m11 0h13m14 0h13m12 0h12" stroke="var(--paper)" stroke-width="3.5"/>
+        <circle cx="40" cy="-9.5" r="4.6" class="red" stroke="none"/>
+        <circle cx="40" cy="9.5" r="4.6" class="blue" stroke="none"/>
+        <path d="M37 26a3 3 0 1 1 4 2.7q-1 .4-1 1.6m0 3h.01" stroke="#16233f" stroke-width="2"/>
+      </g>
+    </g>
+    <g id="processing">
+      <g class="glyph">
+        <path d="M-54-26H54M-54 0H54M-54 26H54"/>
+        <g stroke-width="3.2">
+          <rect x="-37" y="-37" width="22" height="22" rx="4" class="blue"/>
+          <circle cx="26" cy="0" r="11.5" class="gold"/>
+          <path d="M-7 13 6 26-7 39-20 26Z" class="red"/>
+        </g>
+      </g>
+    </g>
+    <g id="model">
+      <path d="M-54-32 0-21 54 0 0 21-54 32 0-21 54-32 0 21 54 32 0-21-54 0 0 21-54-32"
+            stroke="var(--line)" stroke-width="2.5" fill="none"/>
+      <g class="glyph">
+        <g fill="var(--paper)">
+          <circle cx="-54" cy="-32" r="8"/>
+          <circle cx="-54" cy="0" r="8"/>
+          <circle cx="-54" cy="32" r="8"/>
+        </g>
+        <g class="blue">
+          <rect x="-11" y="-32" width="22" height="22" rx="4"/>
+          <rect x="-11" y="10" width="22" height="22" rx="4"/>
+        </g>
+        <circle cx="54" cy="-32" r="8" class="red"/>
+        <circle cx="54" cy="0" r="8" class="blue"/>
+        <circle cx="54" cy="32" r="8" class="gold"/>
+      </g>
+    </g>
+    <g id="outputs">
+      <g class="glyph">
+        <rect x="-45" y="-3" width="21" height="38" rx="2" class="red"/>
+        <rect x="-10" y="-36" width="21" height="71" rx="2" class="blue"/>
+        <rect x="25" y="13" width="21" height="22" rx="2" class="gold"/>
+        <path d="M-56-40V36H57"/>
+      </g>
+    </g>
+
+    <g id="example">
+      <rect class="selected" width="23" height="16" rx="4" y="-14"/>
+      <text x="35" style="text-anchor:start">Classification example</text>
+    </g>
+    <g id="highlight">
+      <rect class="selected" x="-97" y="-18" width="194" height="36" rx="7"/>
+    </g>
+    <g id="sources">
+      <use href="#highlight"/>
+      <text class="choice" y="7">Kumo prior</text>
+      <text y="47">TabICLv2 prior</text>
+      <text y="78">Real tables</text>
+    </g>
+    <g id="transforms">
+      <use href="#highlight"/>
+      <text class="choice" y="7">Standardization</text>
+      <text y="47">Robust scaling</text>
+      <text y="78">Rank Gaussian</text>
+    </g>
+    <g id="networks">
+      <use href="#highlight"/>
+      <text class="choice" y="7">TabICLv2</text>
+      <text y="47">TabPFNv2</text>
+      <text y="78">Kumo</text>
+    </g>
+    <g id="decoders">
+      <use href="#highlight"/>
+      <text class="choice" y="7">Softmax</text>
+      <text y="47">Bucket decoding</text>
+      <text y="78">Quantile decoding</text>
+    </g>
+  </defs>
+
+  <g class="wide">
+    <rect class="panel" x="1" y="1" width="958" height="60" rx="12"/>
+    <text class="heading" x="90" y="39">Public API</text>
+    <path class="rule" d="M180 15V47"/>
+    <g class="api" transform="translate(0 38)">
+      <text x="276">AutoPrior</text>
+      <text x="470">AutoProcessor</text>
+      <text x="666">AutoConfig</text>
+      <text x="861">AutoModel</text>
+    </g>
+
+    <path class="link" d="M155 61V80M480 61V80M805 61V80"/>
+    <g transform="translate(0 80)">
+      <rect class="card" x="1" width="308" height="88" rx="11"/>
+      <rect class="card" x="326" width="308" height="88" rx="11"/>
+      <rect class="card" x="651" width="308" height="88" rx="11"/>
+      <text class="heading" x="155" y="36">Trainer</text>
+      <text x="155" y="64">Pretraining · Fine-tuning</text>
+      <text class="heading" x="480" y="36">TabEstimator</text>
+      <text x="480" y="64">Fit · Predict · Ensemble</text>
+      <text class="heading" x="805" y="36">Benchmarks</text>
+      <text x="805" y="64">TabArena · BeyondArena</text>
+    </g>
+    <path class="link" d="M155 168V178Q155 184 161 184H799Q805 184 805 178V168M480 168V200"/>
+    <circle cx="480" cy="184" r="4" fill="var(--line)"/>
+
+    <g transform="translate(0 200)">
+      <rect class="panel" x="1" width="958" height="278" rx="12"/>
+      <text class="heading" x="22" y="33" style="text-anchor:start">Composable modules</text>
+      <use href="#example" x="716" y="32"/>
+      <path class="rule" d="M22 49H938"/>
+
+      <!-- The arrows show the types passed between modules in the classification example. -->
+      <use href="#tasks" transform="translate(126 91) scale(.47)"/>
+      <use href="#processing" transform="translate(362 91) scale(.47)"/>
+      <use href="#model" transform="translate(598 91) scale(.47)"/>
+      <use href="#outputs" transform="translate(834 91) scale(.47)"/>
+      <g class="type" transform="translate(0 85)">
+        <text x="244">TabTask</text>
+        <text x="480">TabBatch</text>
+        <text x="716">TabModelOutput</text>
+      </g>
+      <g class="link arrow">
+        <path d="M164 97H324"/>
+        <path d="M400 97H560"/>
+        <path d="M636 97H796"/>
+      </g>
+      <g class="heading" transform="translate(0 141)">
+        <text x="126">Data source</text>
+        <text x="362">Preprocessing</text>
+        <text x="598">TabModel</text>
+        <text x="834">Output decoder</text>
+      </g>
+      <path class="rule" d="M244 122V258M480 122V258M716 122V258"/>
+      <use href="#sources" x="126" y="176"/>
+      <use href="#transforms" x="362" y="176"/>
+      <use href="#networks" x="598" y="176"/>
+      <use href="#decoders" x="834" y="176"/>
+    </g>
+
+    <path class="link" d="M480 478V497"/>
+    <rect class="panel" x="1" y="497" width="958" height="62" rx="12"/>
+    <text class="heading" x="112" y="536">Shared runtime</text>
+    <path class="rule" d="M224 512V544"/>
+    <g transform="translate(0 535)">
+      <text x="333">PyTorch · DDP</text>
+      <text x="536">SDPA · Triton</text>
+      <text x="717">Batching</text>
+      <text x="873">KV cache</text>
+    </g>
+  </g>
+
+  <g class="narrow" transform="scale(2)">
+    <rect class="panel" x="1" y="1" width="478" height="90" rx="12"/>
+    <text class="heading" x="76" y="54">Public API</text>
+    <path class="rule" d="M151 17V75"/>
+    <g class="api">
+      <text x="222" y="36">AutoPrior</text>
+      <text x="387" y="36">AutoProcessor</text>
+      <text x="222" y="69">AutoConfig</text>
+      <text x="387" y="69">AutoModel</text>
+    </g>
+
+    <path class="link" d="M240 91V107M240 257V273"/>
+    <rect class="card" x="1" y="107" width="478" height="150" rx="12"/>
+    <path class="rule" d="M17 157H463M17 207H463"/>
+    <g class="heading" transform="translate(97 0)">
+      <text y="140">Trainer</text>
+      <text y="190">TabEstimator</text>
+      <text y="240">Benchmarks</text>
+    </g>
+    <g transform="translate(326 0)">
+      <text y="139">Pretraining · Fine-tuning</text>
+      <text y="189">Fit · Predict · Ensemble</text>
+      <text y="239">TabArena · BeyondArena</text>
+    </g>
+
+    <g transform="translate(0 273)">
+      <rect class="panel" x="1" width="478" height="592" rx="12"/>
+      <text class="heading" x="17" y="34" style="text-anchor:start;font-size:20px">Composable modules</text>
+      <use href="#example" x="256" y="33" font-size="18"/>
+      <path class="rule" d="M17 52H463M17 183H98M138 183H463M17 316H98M138 316H463M17 449H98M138 449H463"/>
+      <use href="#tasks" transform="translate(118 93) scale(.47)"/>
+      <use href="#processing" transform="translate(118 226) scale(.47)"/>
+      <use href="#model" transform="translate(118 359) scale(.47)"/>
+      <use href="#outputs" transform="translate(118 492) scale(.47)"/>
+      <g class="heading" transform="translate(118 0)">
+        <text y="146">Data source</text>
+        <text y="279">Preprocessing</text>
+        <text y="412">TabModel</text>
+        <text y="545">Output decoder</text>
+      </g>
+      <use href="#sources" x="350" y="91"/>
+      <use href="#transforms" x="350" y="224"/>
+      <use href="#networks" x="350" y="357"/>
+      <use href="#decoders" x="350" y="490"/>
+      <g class="link arrow">
+        <path d="M118 156V196"/>
+        <path d="M118 289V329"/>
+        <path d="M118 422V462"/>
+      </g>
+      <g class="type" style="text-anchor:start" transform="translate(129 0)">
+        <text y="177">TabTask</text>
+        <text y="310">TabBatch</text>
+        <text y="443">TabModelOutput</text>
+      </g>
+    </g>
+
+    <path class="link" d="M240 865V881"/>
+    <rect class="panel" x="1" y="881" width="478" height="88" rx="12"/>
+    <text class="heading" x="97" y="933">Shared runtime</text>
+    <path class="rule" d="M192 896V954"/>
+    <text x="335" y="916">PyTorch · DDP · Batching</text>
+    <text x="335" y="950">SDPA · Triton · KV cache</text>
+  </g>
+</svg>

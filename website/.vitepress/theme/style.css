@@ -189,11 +189,16 @@
 .cards a:hover { border-color: var(--vp-c-brand-1); box-shadow: 0 7px 20px #1235770d; }
 .cards a:hover :is(h2, .arrow) { color: var(--vp-c-brand-1); }
 
-.examples { margin-top: 64px; }
-.example-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
-.example-heading h2 { font-size: 30px; font-weight: 680; line-height: 1.2; letter-spacing: -.025em; }
-.example-heading a { color: var(--vp-c-brand-1); font-size: 15px; font-weight: 550; }
-.example-heading a:hover { text-decoration: underline; }
+.framework, .examples { margin-top: 64px; }
+.framework, .vp-doc p:has(img[src$="/tabkit-architecture.svg"]) { container-type: inline-size; }
+img[src$="/tabkit-architecture.svg"] { width: 100%; aspect-ratio: 960 / 560; }
+@container (max-width: 580px) {
+  img[src$="/tabkit-architecture.svg"] { aspect-ratio: 480 / 970; max-width: 480px; margin-inline: auto; }
+}
+.section-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+.section-heading h2 { font-size: 30px; font-weight: 680; line-height: 1.2; letter-spacing: -.025em; }
+.section-heading a { color: var(--vp-c-brand-1); font-size: 15px; font-weight: 550; }
+.section-heading a:hover { text-decoration: underline; }
 .examples .vp-code-group { border: 1px solid var(--vp-c-divider); border-radius: 12px; overflow: hidden; }
 .examples .vp-code-group :is(.tabs, div[class*="language-"]) { margin: 0; border-radius: 0; }
 .examples .vp-code-group .tabs { background: var(--vp-c-bg); }
@@ -226,10 +231,10 @@
   .cards a { padding: 16px; }
   .cards .arrow { top: 20px; right: 15px; }
   .cards svg:first-child { width: 28px; height: 28px; }
-  .examples { margin-top: 40px; }
-  .example-heading { margin-bottom: 16px; }
-  .example-heading h2 { font-size: 22px; }
-  .example-heading a, .examples .tabs label { font-size: 13px; }
+  .framework, .examples { margin-top: 40px; }
+  .section-heading { margin-bottom: 16px; }
+  .section-heading h2 { font-size: 22px; }
+  .section-heading a, .examples .tabs label { font-size: 13px; }
   .examples .vp-code-group .tabs { padding: 0 4px; }
   .examples .tabs label { padding: 0 8px; }
   .vp-doc div[class*="language-"] code { font-size: 13px; padding-inline: 16px; }
@@ -237,6 +242,7 @@
 }
 @media (max-width: 370px) {
   .landing { width: calc(100% - 32px); }
+  .framework .section-heading { flex-wrap: wrap; gap: 8px; }
   .cards { grid-template-columns: 1fr; }
   .vp-doc #tabarena-lite-results + p + table td { white-space: normal; }
   .actions a { gap: 5px; padding: 0 9px; }

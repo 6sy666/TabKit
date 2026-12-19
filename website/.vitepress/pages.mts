@@ -7,6 +7,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url))
 const pages = join(root, 'website/.pages')
 const sources = new Map<string, { text: string; source: string }>()
 const routes = new Map<string, string>()
+const illustrations = ['tabkit-icon.svg', 'tabkit-architecture.svg']
 
 function page(text: string, route: string, source = `docs/${route}.md`) {
   sources.set(`${route}.md`, { text, source })
@@ -87,7 +88,9 @@ export function preparePages() {
   rmSync(pages, { recursive: true, force: true })
   mkdirSync(join(pages, 'public'), { recursive: true })
   copyFileSync(join(root, 'website/.vitepress/index.md'), join(pages, 'index.md'))
-  copyFileSync(join(root, 'docs/assets/tabkit-icon.svg'), join(pages, 'public/tabkit-icon.svg'))
+  for (const name of illustrations) {
+    copyFileSync(join(root, 'docs/assets', name), join(pages, 'public', name))
+  }
   cpSync(join(root, 'benchmarks/tabarena/results'), join(pages, 'public/plots'), {
     recursive: true,
     filter: path => statSync(path).isDirectory() || path.endsWith('.svg'),
@@ -126,6 +129,9 @@ export function resolveLink(file: string, href: string) {
   }
   const route = routes.get(target)
   if (route) return route + hash
+  if (posix.dirname(target) === 'docs/assets' && illustrations.includes(posix.basename(target))) {
+    return '/' + posix.basename(target) + hash
+  }
   const directory = statSync(join(root, target)).isDirectory()
   if (target.startsWith('benchmarks/tabarena/results/') && target.endsWith('.svg')) {
     return target.replace('benchmarks/tabarena/results/', '/plots/') + hash
