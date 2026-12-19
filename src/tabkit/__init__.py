@@ -28,6 +28,8 @@ _MODULES = {
     "callbacks": ("inference_callback", "InferenceEvent", "MemberOutput"),
     "diagnostics": ("record_inference",),
     "distributions": ("PredictiveDistribution",),
+    "distillation": ("distill",),
+    "uncertainty": ("UncertaintyReport", "label_quality", "uncertainty_report"),
     "ensemble": (
         "CalibratedClassifier", "OOFClassifierEnsemble", "OOFRegressorEnsemble",
         "OOFResult", "ProbabilityCalibrator", "mix_distributions", "oof_predict",

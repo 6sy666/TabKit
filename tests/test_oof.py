@@ -516,3 +516,129 @@ def test_grouped_pipeline_agrees_with_cross_val_predict(seed):
     result = tk.oof_predict(model, X, y, cv=5, groups=groups)
     np.testing.assert_allclose(result.predictions, expected)
     np.testing.assert_array_equal(result.classes, np.unique(y))
+
+
+@pytest.mark.parametrize("frame", [False, True])
+def test_full_refits_do_not_center_inputs_or_change_later_members(frame):
+    X = np.arange(24.0)[:, None]
+    y = 2 * X[:, 0] + 3
+    if frame:
+        X = pd.DataFrame(X)
+    original = X.copy()
+    first = LinearRegression(copy_X=False)
+    result = tk.oof_predict(first, X, y, cv=3, refit=True)
+    np.testing.assert_array_equal(X, original)
+    np.testing.assert_allclose(result.estimator.predict(X), y)
+    blend = tk.OOFRegressorEnsemble([first, LinearRegression()], cv=3).fit(X, y)
+    np.testing.assert_array_equal(X, original)
+    for member in blend.estimators_:
+        np.testing.assert_allclose(member.predict(X), y)
+
+
+@pytest.mark.parametrize("wrapper", ["predict", "ensemble", "calibration"])
+@pytest.mark.parametrize("split", ["group", "mask"])
+def test_array_features_still_check_indexed_fold_inputs(wrapper, split):
+    X = np.arange(24)[:, None]
+    y = pd.Series(np.arange(24) % 2, index=np.arange(50, 74))
+    groups = pd.Series(np.repeat(np.arange(6), 4), index=y.index)
+    cv = 3
+    if split == "group":
+        groups = groups.sort_index(ascending=False)
+    else:
+        mask = (groups < 3).iloc[::-1]
+        cv = [(mask, ~mask), (~mask, mask)]
+    base = DummyClassifier()
+    with pytest.raises(ValueError, match="index"):
+        if wrapper == "predict":
+            tk.oof_predict(base, X, y, groups=groups, cv=cv)
+        elif wrapper == "ensemble":
+            tk.OOFClassifierEnsemble([base], cv=cv).fit(X, y, groups=groups)
+        else:
+            tk.CalibratedClassifier(base, cv=cv).fit(X, y, groups=groups)
+
+
+def test_nested_calibration_keeps_groups_in_inner_training_and_refit():
+    class GroupProbe(DummyClassifier):
+        def fit(self, X, y, *, groups=None):
+            np.testing.assert_array_equal(groups, X["site"])
+            self.sites_ = set(groups)
+            return super().fit(X, y)
+
+        def predict_proba(self, X):
+            assert self.sites_.isdisjoint(X["site"])
+            return super().predict_proba(X)
+
+    X = pd.DataFrame({"site": np.repeat(np.arange(9), 4)}, index=range(36, 72))
+    y = np.arange(len(X)) % 2
+    inner = tk.CalibratedClassifier(GroupProbe(), cv=2)
+    outer = tk.OOFClassifierEnsemble([inner], cv=3).fit(X, y, groups=X.site)
+    for folds in [outer.fold_ids_, outer.estimators_[0].fold_ids_]:
+        assert all(len(set(folds[X.site == i])) == 1 for i in X.site.unique())
+    np.testing.assert_allclose(outer.oof_predictions_, 0.5)
+
+
+@pytest.mark.parametrize("operation", ["fit", "transform", "oof"])
+def test_interval_membership_cannot_replace_exact_probability_columns(operation):
+    columns = pd.IntervalIndex.from_breaks([-1, 0.5, 2])
+    p = pd.DataFrame([[0.9, 0.1], [0.1, 0.9]], columns=columns)
+
+    class BadColumns(DummyClassifier):
+        def predict_proba(self, X):
+            return pd.DataFrame(super().predict_proba(X), columns=columns)
+
+    with pytest.raises(ValueError, match="column"):
+        if operation == "fit":
+            tk.ProbabilityCalibrator().fit(p, [0, 1], classes=[0, 1])
+        elif operation == "transform":
+            tk.ProbabilityCalibrator().fit(np.eye(2), [0, 1]).transform(p)
+        else:
+            tk.oof_predict(BadColumns(), np.arange(8)[:, None], [0, 1] * 4, cv=2)
+
+
+@pytest.mark.parametrize("value", [-1.0, 21.0, 1.0])
+def test_calibration_rejects_false_solver_success(monkeypatch, value):
+    from types import SimpleNamespace
+
+    cal = tk.ProbabilityCalibrator().fit(np.eye(2), [0, 1])
+    result = SimpleNamespace(success=True, x=np.array([value]), fun=0.0, message="ok")
+    monkeypatch.setattr("tabkit.ensemble.calibration.minimize", lambda *a, **kw: result)
+    with pytest.raises(RuntimeError, match="Calibration"):
+        cal.fit([[0.8, 0.2], [0.2, 0.8]], [0, 1])
+    with pytest.raises(NotFittedError):
+        cal.transform(np.eye(2))
+
+
+def test_regression_ensemble_rejects_cluster_assignments():
+    from sklearn.cluster import KMeans
+
+    X = np.arange(20)[:, None]
+    model = tk.OOFRegressorEnsemble([KMeans(2, random_state=0)], cv=2)
+    with pytest.raises(TypeError, match="regression"):
+        model.fit(X, X[:, 0])
+
+
+def test_integer_positions_cannot_contain_boolean_mask_entries():
+    X = np.arange(6)[:, None]
+    with pytest.raises(ValueError, match="positions"):
+        tk.oof_predict(
+            DummyRegressor(), X, X[:, 0], cv=[([False, 1], [2, 3])], allow_partial=True
+        )
+
+
+def test_fitted_interval_classes_cannot_replace_integer_targets():
+    class BadClasses(DummyClassifier):
+        def fit(self, X, y):
+            super().fit(X, y)
+            self.classes_ = pd.IntervalIndex.from_breaks([-1, 0.5, 2]).to_numpy()
+            return self
+
+    with pytest.raises(ValueError, match="training labels"):
+        tk.oof_predict(BadClasses(), np.arange(8)[:, None], [0, 1] * 4, cv=2)
+
+
+def test_platt_rejects_changed_label_order_after_fit():
+    p = np.full((8, 2), 0.5)
+    cal = tk.ProbabilityCalibrator("platt").fit(p, [0] * 6 + [1] * 2)
+    cal.classes_[:] = cal.classes_[::-1]
+    with pytest.raises(ValueError, match="class order"):
+        cal.transform(p)
