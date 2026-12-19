@@ -157,6 +157,16 @@ class ConfidenceReuse:
 
     def select(self, confidence, n_support):
         """Return positions of injected rows and rows to recompute."""
+        confidence = np.asarray(confidence)
+        if (
+            confidence.ndim != 1
+            or confidence.dtype.kind not in "iuf"
+            or not np.isfinite(confidence).all()
+            or np.any((confidence < 0) | (confidence > 1))
+        ):
+            raise ValueError("confidence must be a vector of finite probabilities.")
+        if isinstance(n_support, bool) or not isinstance(n_support, Integral) or n_support < 0:
+            raise ValueError("n_support must be a nonnegative integer.")
         empty = np.empty(0, dtype=int)
         if (
             n_support < self.min_samples
@@ -266,8 +276,30 @@ class EnhancedClassifier(ClassifierMixin, BaseEstimator):
         self.prior_matching = prior_matching
         self.random_state = random_state
 
+    def _clear_fit(self):
+        # A failed refit must not leave predictions or support rows from a previous split.
+        for key in (
+            "classes_",
+            "class_prior_",
+            "schema_",
+            "n_features_in_",
+            "views_",
+            "_support",
+            "_reuse_rule",
+            "_prior_mode",
+            "reuse_info_",
+        ):
+            self.__dict__.pop(key, None)
+
+    def set_params(self, **params):
+        """Invalidate all views when the estimator or enhancement settings change."""
+        if params:
+            self._clear_fit()
+        return super().set_params(**params)
+
     def fit(self, X, y, *, categorical_columns=None):
         """Fit one estimator per view and record the training class frequencies."""
+        self._clear_fit()
         if not callable(getattr(self.estimator, "predict_proba", None)):
             raise TypeError("Expected a classifier with predict_proba.")
         if self.confidence_reuse is not None and not isinstance(
@@ -304,14 +336,13 @@ class EnhancedClassifier(ClassifierMixin, BaseEstimator):
                 view.categorical = None
             model = _fit_view(self.estimator, view.transform(frame), labels, view.categorical)
             fitted.append((view, model))
+        support = (frame.copy(), labels, clone(self.estimator)) if self.confidence_reuse else None
         self.classes_ = classes
         self.class_prior_ = counts / counts.sum()
         self.schema_ = schema
         self.n_features_in_ = len(schema.columns)
         self.views_ = fitted
-        self._support = (
-            (frame.copy(), labels, clone(self.estimator)) if self.confidence_reuse else None
-        )
+        self._support = support
         self._reuse_rule = self.confidence_reuse
         self._prior_mode = self.prior_matching
         self.reuse_info_ = None
@@ -322,9 +353,9 @@ class EnhancedClassifier(ClassifierMixin, BaseEstimator):
         rule = self._reuse_rule
         confidence = np.mean([p.max(axis=1) for p in predictions], axis=0)
         high, low = rule.select(confidence, len(labels))
-        self.reuse_info_ = {"injected": high, "reinferred": low}
+        info = {"injected": high, "reinferred": low}
         if not len(low):
-            return
+            return info
         for (view, _), first in zip(self.views_, predictions, strict=True):
             pseudo = self.classes_[first[high].argmax(axis=1)]
             expanded = pd.concat(
@@ -342,21 +373,23 @@ class EnhancedClassifier(ClassifierMixin, BaseEstimator):
                     axis=1,
                 )
             del temporary
+        return info
 
     def predict_proba(self, X):
         """Predict one batch, discarding any temporary augmented contexts."""
         check_is_fitted(self, "views_")
+        self.reuse_info_ = None
         query = self.schema_.align(X)
         if not len(query):
             raise ValueError("Expected a nonempty query batch.")
         predictions = [
             _aligned(model, view.transform(query), self.classes_) for view, model in self.views_
         ]
-        if self._reuse_rule is not None:
-            self._reuse(query, predictions)
+        info = self._reuse(query, predictions) if self._reuse_rule is not None else None
         p = _pool(predictions)
         if self._prior_mode is not None:
             p = match_class_prior(p, self.class_prior_, mode=self._prior_mode)
+        self.reuse_info_ = info
         return p
 
     def predict(self, X):

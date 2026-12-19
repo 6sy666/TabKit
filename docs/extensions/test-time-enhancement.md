@@ -9,6 +9,14 @@ are opt-in. Ordinary TabKit predictions are unchanged.
 can change a prediction. Keep these options off for independent online requests
 and report transductive runs separately. Neither option takes query labels.
 
+Prior matching assumes that the batch represents the training class mix.
+Avoid it on queues sorted by predicted risk, customer segments, time windows
+with drift, or any other batches whose class proportions can differ. It can
+change correct decisions even when the probabilities already look confident.
+Evaluate the actual batching policy on validation data before enabling it.
+For single-row requests the default dead zone does nothing, while exact
+matching replaces the prediction with the training prior.
+
 ## Compare three strategies on one split
 
 Run this example from a checkout containing the extension. It needs no weights.
@@ -91,6 +99,10 @@ if the maximum marginal error exceeds `1e-7`.
 
 Zero blend, zero budget or an empty selection skips the refit.
 `reuse_info_` records the last request's injected and re-inferred row positions.
+After a failed prediction, `reuse_info_` is cleared. Changing parameters with
+`set_params` or starting a new fit invalidates the previous fitted state,
+including stored support rows. Fit again before predicting.
+
 A tie at the budget boundary favors earlier rows. Set thresholds on development
 data only. Incorrect pseudo-labels can amplify errors.
 
