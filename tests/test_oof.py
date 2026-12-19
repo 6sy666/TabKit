@@ -1,0 +1,344 @@
+"""Out-of-fold prediction, calibration and shared-split ensemble contracts."""
+
+import pickle
+
+import numpy as np
+import pandas as pd
+import pytest
+from sklearn.base import BaseEstimator, ClassifierMixin, clone
+from sklearn.datasets import load_iris
+from sklearn.dummy import DummyClassifier, DummyRegressor
+from sklearn.exceptions import NotFittedError
+from sklearn.linear_model import LinearRegression, LogisticRegression
+from sklearn.metrics import log_loss
+from sklearn.model_selection import (
+    KFold,
+    StratifiedKFold,
+    TimeSeriesSplit,
+    cross_val_predict,
+)
+from sklearn.tree import DecisionTreeClassifier
+from tiny_models import mixed_table
+
+import tabkit as tk
+
+
+class Probe(ClassifierMixin, BaseEstimator):
+    """Expose a reversed label order and fail if queried about a training row."""
+
+    def fit(self, X, y, *, categorical_columns=None):
+        self.seen_ = set(X.index)
+        self.classes_ = np.unique(y)[::-1]
+        self.columns_ = categorical_columns
+        return self
+
+    def predict_proba(self, X):
+        assert self.seen_.isdisjoint(X.index)
+        return pd.DataFrame({0: 1 - X["p"], 1: X["p"]}, index=X.index)
+
+    def get_embeddings(self, X):
+        assert self.seen_.isdisjoint(X.index)
+        return X[["p"]].to_numpy()
+
+
+def test_row_isolation_label_order_and_embedding_refit():
+    X = pd.DataFrame({"p": np.linspace(0.1, 0.9, 12)}, index=np.arange(41, 29, -1))
+    base = Probe()
+    cv = KFold(4, shuffle=True, random_state=44)
+    result = tk.oof_predict(
+        base,
+        X,
+        np.arange(12) % 2,
+        cv=cv,
+        refit=True,
+        return_embeddings=True,
+        categorical_columns=["p"],
+    )
+    assert not hasattr(base, "seen_")
+    np.testing.assert_array_equal(result.classes, [0, 1])
+    np.testing.assert_allclose(result.predictions[:, 1], X.p)
+    np.testing.assert_allclose(result.embeddings[:, 0], X.p)
+    assert result.estimator.seen_ == set(X.index)
+    assert result.estimator.columns_ == ["p"]
+    for i, (_, test) in enumerate(cv.split(X)):
+        assert (result.fold_ids[test] == i).all()
+
+
+@pytest.mark.parametrize("classification", [True, False])
+def test_agrees_with_sklearn(classification):
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    if classification:
+        model = LogisticRegression(max_iter=500)
+        y = y.map({0: "z", 1: "b", 2: "a"})
+        cv = StratifiedKFold(3, shuffle=True, random_state=4)
+        method = "predict_proba"
+    else:
+        model = LinearRegression()
+        cv = KFold(3, shuffle=True, random_state=4)
+        method = "predict"
+    res = tk.oof_predict(model, X, y, cv=3, random_state=4)
+    assert res.estimator is None and res.embeddings is None
+    expected = cross_val_predict(model, X, y, cv=cv, method=method)
+    np.testing.assert_allclose(res.predictions, expected)
+    if classification:
+        np.testing.assert_array_equal(res.classes, ["a", "b", "z"])
+
+
+def test_group_and_time_splits():
+    X = np.arange(24).reshape(-1, 1)
+    y = np.arange(24)
+    groups = np.repeat(["a", "b", "c", "d"], 6)
+    r = tk.oof_predict(DummyRegressor(), X, y, cv=4, groups=groups)
+    for group in np.unique(groups):
+        assert len(set(r.fold_ids[groups == group])) == 1
+        np.testing.assert_allclose(
+            r.predictions[groups == group], y[groups != group].mean()
+        )
+    with pytest.raises(ValueError, match="group"):
+        tk.oof_predict(
+            DummyRegressor(), X, y, cv=list(KFold(3).split(X)), groups=groups
+        )
+    t = TimeSeriesSplit(3, gap=1)
+    with pytest.raises(ValueError, match="cover"):
+        tk.oof_predict(DummyRegressor(), X, y, cv=t)
+    r = tk.oof_predict(DummyRegressor(), X, y, cv=t, allow_partial=True)
+    assert np.isnan(r.predictions[r.fold_ids == -1]).all()
+    for tr, va in t.split(X):
+        np.testing.assert_allclose(r.predictions[va], y[tr].mean())
+
+
+@pytest.mark.parametrize(
+    "folds",
+    [
+        [([0, 1], [1, 2])],
+        [([0, 0], [1, 2])],
+        [([0], [1, 1])],
+        [([0], [1]), ([2], [1])],
+        [([-1], [0])],
+        [([0], [3])],
+        [([0.1], [1])],
+        [([True], [1])],
+        [],
+        [([], [0])],
+        [([0], [])],
+    ],
+)
+def test_reject_invalid_splits(folds):
+    with pytest.raises(ValueError):
+        tk.oof_predict(
+            DummyRegressor(),
+            np.ones((3, 1)),
+            np.arange(3),
+            cv=folds,
+            allow_partial=True,
+        )
+
+
+def test_masks_and_rare_class():
+    X = np.arange(12).reshape(6, 2)
+    mask = np.arange(6) % 2 == 0
+    folds = [(mask, ~mask), (~mask, mask)]
+    p = tk.oof_predict(DummyRegressor(), X, np.arange(6), cv=folds)
+    np.testing.assert_array_equal(p.fold_ids, mask.astype(int))
+    with pytest.raises(ValueError, match="all classes"):
+        tk.oof_predict(DummyClassifier(), X, mask, cv=folds)
+
+
+def test_index_and_target_guards():
+    X, y = load_iris(return_X_y=True, as_frame=True)
+    with pytest.raises(ValueError, match="index"):
+        tk.oof_predict(DummyClassifier(), X, y.iloc[::-1])
+    with pytest.raises(ValueError, match="index"):
+        tk.oof_predict(DummyClassifier(), X, y, groups=y.iloc[::-1])
+    with pytest.raises(ValueError, match="finite"):
+        tk.oof_predict(DummyRegressor(), X, y.replace(0, np.inf))
+    with pytest.raises(TypeError, match="get_embeddings"):
+        tk.oof_predict(DummyClassifier(), X, y, return_embeddings=True)
+
+
+@pytest.mark.parametrize("method", ["temperature", "platt"])
+def test_probability_calibration_matches_known_scale_and_survives_pickle(method):
+    p = np.repeat([[0.9, 0.1], [0.1, 0.9]], 20, axis=0)
+    y = np.r_[np.arange(20) < 5, np.arange(20) < 15].astype(int)
+    data = pd.DataFrame(p, columns=[0, 1])
+    m = tk.ProbabilityCalibrator(method).fit(data, y)
+    assert m.scale_ == pytest.approx(0.5, abs=1e-6)
+    if method == "temperature":
+        assert m.temperature_ == pytest.approx(2.0, abs=1e-5)
+    np.testing.assert_allclose(
+        pickle.loads(pickle.dumps(m)).transform(data[[1, 0]])[:, 1],
+        np.repeat([0.25, 0.75], 20),
+        atol=1e-7,
+    )
+    assert log_loss(y, m.transform(p)) < log_loss(y, p)
+    with pytest.raises(ValueError):
+        m.fit(data, np.zeros(40))
+    with pytest.raises(NotFittedError):
+        m.transform(data)
+
+
+def test_platt_intercept_and_nonstandard_labels():
+    p = np.full((10, 2), 0.5)
+    c = tk.ProbabilityCalibrator("platt").fit(
+        p, ["yes"] * 7 + ["no"] * 3, classes=["yes", "no"]
+    )
+    np.testing.assert_allclose(c.transform(p)[:, 0], 0.7, atol=1e-6)
+    assert c.intercept_ == pytest.approx(np.log(3 / 7), abs=1e-6)
+    with pytest.raises(ValueError, match="columns"):
+        c.transform(pd.DataFrame(p))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [[0.1, 0.2]],
+        [[np.inf, 0]],
+        [[1.1, -0.1]],
+        [[0, np.nan]],
+        [[1.0, 0.0, 0.0]],
+        [[0.0, 0.0]],
+    ],
+)
+def test_invalid_probability_input(bad):
+    cal = tk.ProbabilityCalibrator().fit([[0.0, 1.0], [1.0, 0.0]], [0, 1])
+    assert np.isfinite(cal.transform([[0.0, 1.0]])).all()
+    with pytest.raises(ValueError):
+        cal.transform(bad)
+
+
+def test_multiclass_calibration_uses_only_oof_predictions():
+    X, y = load_iris(return_X_y=True)
+    model = DecisionTreeClassifier(max_depth=3, random_state=0)
+    clf = tk.CalibratedClassifier(model, cv=3).fit(X, y)
+    result = tk.oof_predict(model, X, y, cv=3, refit=True)
+    direct = tk.ProbabilityCalibrator().fit(result.predictions, y)
+    expected = direct.transform(result.estimator.predict_proba(X))
+    np.testing.assert_allclose(clf.predict_proba(X), expected)
+    np.testing.assert_array_equal(clf.predict(X), result.estimator.predict(X))
+    with pytest.raises(ValueError, match="binary"):
+        tk.ProbabilityCalibrator("platt").fit(result.predictions, y)
+    with pytest.raises(ValueError, match="cover"):
+        tk.ProbabilityCalibrator().fit(
+            result.predictions[:100], y[:100], classes=[0, 1, 2]
+        )
+    clf.set_params(estimator__max_depth=1)
+    with pytest.raises(NotFittedError):
+        clf.predict(X)
+
+
+def test_oof_weighted_regression_matches_closed_form():
+    X = np.arange(30)[:, None]
+    y = np.full(30, 1.5)
+    models = [DummyRegressor(strategy="constant", constant=v) for v in [0, 2]]
+    m = tk.OOFRegressorEnsemble(models, cv=3, regularization=0).fit(X, y)
+    np.testing.assert_allclose(m.weights_, [0.25, 0.75], atol=1e-7)
+    np.testing.assert_allclose(m.predict(X), y)
+    assert m.oof_predictions_.shape == (30, 2)
+    assert m.weight_result_.fitted_loss < 1e-10
+    assert not hasattr(models[0], "constant_")
+    with pytest.raises(NotFittedError):
+        clone(m).predict(X)
+
+
+def test_ensemble_shared_generator_alignment_and_refit():
+    X = pd.DataFrame({"p": np.linspace(0.1, 0.9, 30)}, index=np.arange(50, 80))
+    y = (X.p > 0.5).astype(int)
+    folds = StratifiedKFold(3).split(X, y)
+    m = tk.OOFClassifierEnsemble(
+        [Probe(), DummyClassifier()], cv=folds, regularization=0
+    ).fit(X, y)
+    query = pd.DataFrame({"p": [0.1, 0.9]}, index=[90, 91])
+    np.testing.assert_allclose(m.weights_, [1.0, 0.0], atol=1e-7)
+    np.testing.assert_allclose(m.oof_predictions_[:, 0, 1], X.p)
+    np.testing.assert_array_equal(m.predict(query), [0, 1])
+    np.testing.assert_allclose(m.predict_proba(query)[:, 1], query.p)
+    assert m.oof_predictions_.shape == (30, 2, 2)
+    with pytest.raises(ValueError):
+        m.fit(X, y * 0)
+    with pytest.raises(NotFittedError):
+        m.predict(query)
+
+
+@pytest.mark.parametrize("name", ["Kumo-Small", "TabFM"])
+@pytest.mark.parametrize("task", ["classification", "regression"])
+def test_native_oof_and_ensemble(name, task, tiny_weights):
+    X, y, q = mixed_table(task)
+    est = tk.AutoModel.from_name(
+        name, task=task, weights=tiny_weights, device="cpu", num_estimators=1, seed=7
+    )
+    options = {"categorical_columns": ["category"]}
+    clf = task == "classification"
+    cls = tk.OOFClassifierEnsemble if clf else tk.OOFRegressorEnsemble
+    model = cls([est], cv=2).fit(X, y, **options)
+    r = tk.oof_predict(
+        est, X, y, cv=2, refit=True, return_embeddings=name == "Kumo-Small", **options
+    )
+    np.testing.assert_allclose(model.oof_predictions_[:, 0], r.predictions)
+    np.testing.assert_array_equal(model.fold_ids_, r.fold_ids)
+    if name == "Kumo-Small":
+        assert len(r.embeddings) == len(X) and np.isfinite(r.embeddings).all()
+    if clf:
+        np.testing.assert_allclose(
+            model.predict_proba(q), r.estimator.predict_proba(q), atol=1e-6
+        )
+    else:
+        np.testing.assert_allclose(model.predict(q), r.estimator.predict(q), atol=1e-6)
+    model.estimators_[0].fit(X, y, **options)
+    with pytest.raises(NotFittedError):
+        model.predict(q)
+
+
+def test_splitter_receives_original_group_values():
+    class Sites:
+        def split(self, X, y, groups):
+            for site in ["left", "right"]:
+                yield groups != site, groups == site
+
+    X = np.arange(8).reshape(-1, 1)
+    y = np.arange(8)
+    groups = ["left", "right"] * 4
+    result = tk.oof_predict(DummyRegressor(), X, y, cv=Sites(), groups=groups)
+    np.testing.assert_array_equal(result.fold_ids, [0, 1] * 4)
+
+
+def test_calibration_rejects_stale_model(tiny_weights):
+    X, y, q = mixed_table("classification")
+    estimator = tk.AutoModel.from_name(
+        "Kumo-Small",
+        task="classification",
+        weights=tiny_weights,
+        device="cpu",
+        num_estimators=1,
+        seed=0,
+    )
+    m = tk.CalibratedClassifier(estimator, cv=2).fit(X, y)
+    np.testing.assert_allclose(m.predict_proba(q).sum(1), 1)
+    m.estimator_.fit(X, y)
+    with pytest.raises(NotFittedError):
+        m.predict_proba(q)
+
+
+def test_prior_regularization_on_identical_oof_members():
+    X = np.arange(30)[:, None]
+    y = np.arange(30) % 3
+    base = DummyClassifier()
+    m = tk.OOFClassifierEnsemble([base, base], cv=3, prior_weights=[1, 3]).fit(X, y)
+    np.testing.assert_allclose(m.weights_, [0.25, 0.75])
+    np.testing.assert_allclose(
+        pickle.loads(pickle.dumps(m)).predict_proba(X), m.predict_proba(X)
+    )
+    m.set_params(cv=2)
+    with pytest.raises(NotFittedError):
+        m.predict_proba(X)
+
+
+def test_fold_prediction_ignores_its_own_targets():
+    X = np.arange(24)[:, None]
+    y = np.arange(24, dtype=float)
+    splits = list(KFold(3).split(X))
+    a = tk.oof_predict(LinearRegression(), X, y, cv=splits)
+    y[splits[1][1]] += 1000
+    b = tk.oof_predict(LinearRegression(), X, y, cv=splits)
+    mask = a.fold_ids == 1
+    np.testing.assert_array_equal(a.predictions[mask], b.predictions[mask])
+    assert not np.allclose(a.predictions[~mask], b.predictions[~mask])
