@@ -5,8 +5,8 @@ import pandas as pd
 def finite_array(values, name):
     try:
         array = np.asarray(values)
-        if np.iscomplexobj(array):
-            raise ValueError("complex values")
+        if array.dtype.kind in "cmM":
+            raise ValueError("complex or temporal values")
         array = array.astype(np.float64, copy=False)
     except (TypeError, ValueError, OverflowError) as error:
         raise ValueError(f"{name} must contain finite real values.") from error

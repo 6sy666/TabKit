@@ -12,7 +12,7 @@ from sklearn.base import ClassifierMixin, TransformerMixin
 from sklearn.utils.validation import check_is_fitted
 
 from ..task import class_probabilities
-from ._validation import _check_rows
+from ._validation import _check_rows, _probability_order
 from .fitted import FittedClassifierEnsemble
 from .oof import (
     _class_order,
@@ -25,13 +25,7 @@ from .oof import (
 
 def _log_probs(probabilities, classes):
     if isinstance(probabilities, pd.DataFrame):
-        columns = probabilities.columns
-        if not columns.is_unique or len(columns) != len(classes):
-            raise ValueError("Probability columns must match classes.")
-        # Boolean labels would be interpreted as a mask by .loc.
-        order = columns.get_indexer(classes)
-        if (order < 0).any():
-            raise ValueError("Probability columns must match classes.")
+        order = _probability_order(probabilities.columns, classes)
         probabilities = probabilities.iloc[:, order]
     p = class_probabilities(probabilities, len(classes))
     return np.log(np.maximum(p, np.finfo(float).eps))
@@ -68,7 +62,8 @@ class ProbabilityCalibrator(TransformerMixin, _CrossFitted):
             raise ValueError(
                 "Provide distinct class labels in probability column order."
             )
-        ids = pd.Index(classes).get_indexer(labels)
+        positions = {label: i for i, label in enumerate(classes)}
+        ids = np.array([positions.get(label, -1) for label in labels])
         if (ids < 0).any() or len(np.unique(ids)) != len(classes):
             raise ValueError(
                 "Calibration labels must cover exactly the supplied classes."
@@ -101,9 +96,23 @@ class ProbabilityCalibrator(TransformerMixin, _CrossFitted):
             bounds=bounds,
             options={"gtol": 1e-10, "ftol": 1e-14, "maxiter": 500, "maxls": 50},
         )
-        if not fit.success or not np.isfinite(fit.x).all() or not np.isfinite(fit.fun):
+        lower, upper = np.asarray(bounds).T
+        if (
+            not fit.success
+            or np.shape(fit.x) != lower.shape
+            or not np.isfinite(fit.x).all()
+            or not np.isfinite(fit.fun)
+            or np.any(fit.x < lower)
+            or np.any(fit.x > upper)
+        ):
             raise RuntimeError(f"Calibration failed: {fit.message}")
+        # At a constrained optimum a projected gradient step leaves x unchanged.
+        _, gradient = objective(fit.x)
+        step = np.clip(fit.x - gradient, lower, upper) - fit.x
+        if not np.isfinite(step).all() or np.max(np.abs(step)) > 1e-5:
+            raise RuntimeError("Calibration did not converge.")
         self.classes_ = classes
+        self._fit_classes_ = classes.copy()
         self.scale_ = float(fit.x[0])
         self.intercept_ = float(fit.x[1]) if self.method == "platt" else 0.0
         if self.method == "temperature":
@@ -112,6 +121,10 @@ class ProbabilityCalibrator(TransformerMixin, _CrossFitted):
 
     def transform(self, probabilities):
         check_is_fitted(self, "scale_")
+        if not np.array_equal(
+            self.classes_, getattr(self, "_fit_classes_", self.classes_)
+        ):
+            raise ValueError("The class order changed. Refit the calibrator.")
         scores = self.scale_ * _log_probs(probabilities, self.classes_)
         scores[:, 1] += self.intercept_
         return softmax(scores, axis=1)
