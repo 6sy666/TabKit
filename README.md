@@ -264,6 +264,7 @@ TabKit's [extensions](docs/extensions/README.md) use the same estimator interfac
 | [Synthetic data generation](docs/extensions/tabebm.md)          | Generate numerical samples for each class with TabEBM.                                                                                      |
 | [Many-class classification](docs/extensions/many-class.md)      | Split a task that exceeds a model's class limit into smaller classification problems.                                                       |
 | [Ensembling](docs/extensions/fitted-ensemble.md)                | Combine fitted models from different families and [learn their weights](docs/extensions/ensemble-weights.md) on validation data.             |
+| [Test-time enhancement](docs/extensions/test-time-enhancement.md) | Reuse confident predictions, combine input views and match class frequencies for a query batch. |
 | [Adaptive inference](docs/extensions/adaptive-ensemble.md)      | Run additional models only on rows where the first models disagree most.                                                                    |
 
 The [research examples](examples/README.md#research-examples) show how to study distribution shift, adversarial robustness, semi-supervised learning and streaming data.

@@ -6,6 +6,7 @@ Choose an application below. Each guide includes a runnable example and explains
 
 | Goal | Guide | Start with |
 |---|---|---|
+| Refine classification probabilities | [Test-time enhancement](test-time-enhancement.md) | A cloneable classifier and a query batch |
 | Construct prediction sets or intervals | [Conformal prediction](conformal-prediction.md) | A fitted model and separate calibration rows |
 | Adjust a binary decision threshold | [Binary classification](binary-decision-threshold.md) | A fitted classifier and a fixed cutoff or validation labels |
 | Predict more classes than a model supports | [Many-class classification](many-class.md) | A cloneable classifier with `predict_proba` |

@@ -28,7 +28,7 @@ _MODULES = {
     "callbacks": ("inference_callback", "InferenceEvent", "MemberOutput"),
     "diagnostics": ("record_inference",),
     "distributions": ("PredictiveDistribution",),
-    "ensemble": ("mix_distributions",),
+    "ensemble": ("ConfidenceReuse", "EnhancedClassifier", "match_class_prior", "mix_distributions"),
     "conditional": ("TabConditionalPredictor",),
     "multioutput": ("MultiOutputRegressor",),
     "weights": ("Checkpoint", "HubWeights"),

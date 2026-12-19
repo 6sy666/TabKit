@@ -60,6 +60,7 @@ export const sidebar = [
       page('Fitted ensembles', 'extensions/fitted-ensemble'),
       page('Ensemble weights', 'extensions/ensemble-weights'),
       page('Ensemble disagreement', 'extensions/ensemble-disagreement'),
+      page('Test-time enhancement', 'extensions/test-time-enhancement'),
       page('Adaptive ensembles', 'extensions/adaptive-ensemble'),
     ],
   },

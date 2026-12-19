@@ -25,6 +25,16 @@ not include the sklearn-compat shim listed in the
 Model implementations and checkpoints retain their separate terms. See the
 individual model directories for notices.
 
+## Classification enhancements
+
+Copyright (C) 2026 Xiaomi Corporation
+
+[`ensemble/enhancement.py`](src/tabkit/ensemble/enhancement.py) adapts the
+[Xiaomi-TabLDM v2 enhancements](https://github.com/xiaomi-research/xiaomi-tabldm/blob/13cc68eb5f6053eeda40568790f8d46043a0e9ba/tabldm/v2/_sklearn/enhance.py)
+under the [Apache License, Version 2.0](src/tabkit/models/tabldm/LICENSE-Xiaomi.txt).
+The wrapper uses public probabilities from cloned estimators, learns mixed-column
+views on training rows and accelerates prior matching with a log-weight solver.
+
 ## Kumo training
 
 Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
