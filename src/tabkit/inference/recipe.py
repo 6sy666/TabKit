@@ -10,6 +10,34 @@ from ..processing_config import PostprocessingConfig, context_output_defaults
 from .presets import task_setting
 
 
+def portable_options(name, options):
+    """Exclude source weights and machine settings from both forms of model export."""
+    from ..auto import native_family
+
+    excluded = {
+        "model_name", "device", "weights", "weights_dir", "pretrained_dir",
+        *native_family(name).inference.weight_resolver_options,
+    }
+    return {key: value for key, value in options.items() if key not in excluded}
+
+
+def head_recipe(recipe, config):
+    """Bind an unfitted inference policy to the trained weights and their device."""
+    from ..auto import AutoModel
+    from .loading import check_head_config
+    from .profiles import profile_defaults
+
+    if recipe is None:
+        return None
+    if not isinstance(recipe, InferenceRecipe):
+        raise TypeError("inference_recipe must be an InferenceRecipe, e.g. estimator.recipe")
+    check_head_config(recipe.name, recipe.task, config)
+    options = deepcopy(portable_options(recipe.name, recipe.options))
+    if options.get("frozen_profile") is None:
+        options["frozen_profile"] = profile_defaults(recipe.name)
+    return AutoModel.from_name(recipe.name, task=recipe.task, **options).recipe
+
+
 def _policy(value):
     return asdict(value) if is_dataclass(value) else dict(value or {})
 
@@ -283,8 +311,15 @@ class InferenceRecipe:
     def from_pretrained(cls, directory, **hub_options):
         """Rebuild the recipe in a saved settings directory or a portable bundle."""
         from ..auto import AutoConfig, AutoModel
+        from ..hub import resolve_pretrained
+        from ..processing_io import load_head_estimator
 
-        config = AutoConfig.from_pretrained(directory, **hub_options)
+        path = resolve_pretrained(directory, **hub_options)
+        config = (
+            load_head_estimator(path)
+            if (path / "model.safetensors").is_file()
+            else AutoConfig.from_pretrained(path)
+        )
         if not isinstance(config, TabEstimatorConfig):
             raise ValueError("Expected estimator settings or a table model bundle")
         return AutoModel.from_config(config).recipe

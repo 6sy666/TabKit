@@ -192,7 +192,7 @@ class TabEstimator(BaseEstimator):
         return self._fit_table(X, y, categorical_columns, temporary=False, offload=offload)
 
     @_record_table_io
-    def _fit_table(self, X, y, categorical_columns, *, temporary, offload=None):
+    def _fit_table(self, X, y, categorical_columns, *, temporary, offload=None, source_head=None):
         self._validate_task()
         if y is None:
             raise ValueError(
@@ -226,6 +226,7 @@ class TabEstimator(BaseEstimator):
             fit(
                 self._table_features(backend, frame, internal),
                 prepare_targets(targets, y),
+                **({"source_head": source_head} if source_head is not None else {}),
             )
         except ImportError as exc:
             if self.extra:

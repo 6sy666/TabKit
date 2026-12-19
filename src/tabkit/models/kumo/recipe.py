@@ -7,7 +7,6 @@ Adapted from NVIDIA structured-data-models (Apache-2.0). The order of draws
 on the device generator is part of the checkpoint's ensemble recipe.
 """
 
-import numpy as np
 import torch
 from torch import nn
 
@@ -17,10 +16,10 @@ from ...preprocessing.ecoc import draw_codebook
 from ...preprocessing.ensemble import EncodedMember as Member
 from ...preprocessing.ensemble import class_shift_offsets, draw_signs, fit_feature_orders
 from ...preprocessing.sklearn import OrdinalFrameEncoder
-from ...preprocessing.targets import StandardizedTarget
+from ...preprocessing.targets import StandardizedTarget, support_targets
 from ...preprocessing.transforms import NumericalViews
 from ...processing_config import PostprocessingConfig, PreprocessingConfig
-from ...task import TabSchema, context_labels, regression_targets
+from ...task import TabSchema
 from .configuration_kumo import REGRESSION_OUTPUT
 
 
@@ -47,17 +46,11 @@ class KumoRecipe(nn.Module):
         generator = torch.Generator(device=device).manual_seed(config.seed)
         size = config.num_estimators
         # Target transforms draw first, followed by feature flips and Latin permutations.
-        self.classes = None
+        self.classes, target = support_targets(y, len(frame), config.task, device)
         if config.task == "classification":
-            labels = context_labels(y, len(frame))
-            self.classes, codes = np.unique(labels, return_inverse=True)
-            target = torch.as_tensor(codes, device=device)
             nclass = len(self.classes)
             offsets = class_shift_offsets(nclass, size, device=device, generator=generator)
         else:
-            target = torch.as_tensor(
-                regression_targets(y, len(frame)), dtype=torch.float32, device=device
-            )
             self.target = StandardizedTarget(target)
             target = self.target(target)
             offsets = [

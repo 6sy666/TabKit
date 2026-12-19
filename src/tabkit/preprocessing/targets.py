@@ -8,9 +8,27 @@ import torch
 from torch import nn
 
 from ..modeling_outputs import TabModelOutput
-from ..processors import build_processor, checked_tensor_result
-from ..task import RegressionPrediction, regression_targets
+from ..processors import Sequential, build_processor, checked_tensor_result
+from ..task import RegressionPrediction, context_labels, regression_targets
 from .numerical import standardization
+
+
+def support_targets(y, rows, task, device):
+    """Encode context labels once for families using sorted IDs and float32 regression."""
+    if isinstance(y, torch.Tensor):
+        from ..batch import tensor_targets
+
+        labels = tensor_targets(y, rows, task).to(device)
+        if task == "regression":
+            return None, labels.float()
+        classes, codes = torch.unique(labels, sorted=True, return_inverse=True)
+        if len(classes) < 2:
+            raise ValueError("Classification requires at least two context classes, got one class")
+        return np.asarray(classes.tolist()), codes
+    if task == "regression":
+        return None, torch.as_tensor(regression_targets(y, rows), dtype=torch.float32, device=device)
+    classes, codes = np.unique(context_labels(y, rows), return_inverse=True)
+    return classes, torch.as_tensor(codes, device=device)
 
 
 class StandardizedTarget(nn.Module):
@@ -32,6 +50,73 @@ class StandardizedTarget(nn.Module):
 
 _BUILTINS = ("identity", "standard", "log1p", "asinh")
 _CUSTOM_TARGETS = {}
+
+
+def tensor_target_steps(names):
+    """Normalize the reversible transforms supported on a tensor episode."""
+    if isinstance(names, Sequential):
+        names = names.steps
+    names = (names,) if isinstance(names, str) else tuple(names or ())
+    validate_target_transform(names)
+    if set(names) - set(_BUILTINS):
+        raise ValueError("Custom NumPy target transforms require an estimator")
+    return names
+
+
+@dataclass(frozen=True)
+class TensorTarget:
+    """A support-fitted tensor pipeline. Only standardization needs fitted state."""
+
+    names: tuple[str, ...]
+    stats: tuple[tuple[torch.Tensor, ...], ...]
+
+    @classmethod
+    def fit_transform(cls, values, names):
+        names = tensor_target_steps(names)
+        if values.dtype not in (torch.float32, torch.float64):
+            values = values.float()
+        stats = []
+        for name in names:
+            state = standardization(values, dim=0, keepdim=False) if name == "standard" else ()
+            stats.append(state)
+            values = cls._forward(values, name, state)
+        return values, cls(names, tuple(stats))
+
+    @staticmethod
+    def _forward(values, name, stats):
+        if name == "log1p":
+            if (values <= -1).any():
+                raise ValueError("target_transform 'log1p' requires targets greater than -1")
+            return values.log1p()
+        if name == "asinh":
+            return values.asinh()
+        if name == "standard":
+            center, scale = stats
+            return (values - center.to(values)) / scale.to(values)
+        return values
+
+    def transform(self, values):
+        if values.dtype not in (torch.float32, torch.float64):
+            values = values.float()
+        for name, stats in zip(self.names, self.stats, strict=True):
+            values = self._forward(values, name, stats)
+        return values
+
+    def inverse_transform(self, values):
+        for name, stats in zip(reversed(self.names), reversed(self.stats), strict=True):
+            if name == "standard":
+                center, scale = stats
+                values = values * scale.to(values) + center.to(values)
+            elif name == "asinh":
+                values = values.sinh()
+            elif name == "log1p":
+                values = values.expm1()
+        return values
+
+    def to(self, device, *, non_blocking=False):
+        return replace(self, stats=tuple(
+            tuple(x.to(device, non_blocking=non_blocking) for x in pair) for pair in self.stats
+        ))
 
 
 def target_transforms():

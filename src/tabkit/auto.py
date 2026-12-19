@@ -489,6 +489,7 @@ class AutoModel:
         cls,
         directory,
         *,
+        interface=None,
         revision=None,
         cache_dir=None,
         local_files_only=False,
@@ -530,14 +531,21 @@ class AutoModel:
             )
             if v is not None
         }
-        if (directory / "head/model.safetensors").is_file() or (
-            directory / MANIFEST_NAME
-        ).is_file():
-            config = AutoConfig.from_pretrained(directory)
-            if not isinstance(config, TabEstimatorConfig):
+        if interface not in (None, "native", "estimator"):
+            raise ValueError(f"Unknown interface {interface!r}")
+        bundle = (
+            (directory / "head/model.safetensors").is_file() or (directory / MANIFEST_NAME).is_file()
+        )
+        if bundle or interface == "estimator":
+            from .processing_io import load_head_estimator
+
+            settings = AutoConfig.from_pretrained(directory) if bundle else load_head_estimator(directory)
+            if not isinstance(settings, TabEstimatorConfig):
                 raise ValueError("Expected an estimator configuration alongside the head")
-            options = {**config.options, **overrides, "device": device}
-            return cls.from_name(config.name, task=config.task, **options)
+            if interface != "native":
+                options = {**settings.options, **overrides, "device": device}
+                return cls.from_name(settings.name, task=settings.task, **options)
+            directory = directory / "head"
         # Read configuration and tensors from the same atomic snapshot.
         with safe_open(
             Path(directory) / "model.safetensors", framework="pt"
@@ -551,6 +559,10 @@ class AutoModel:
                 {k: snapshot.get_tensor(k) for k in names}, strict=True, assign=True
             )
             load_policies(model, Path(directory), snapshot.metadata())
+        if bundle:
+            from .inference.recipe import head_recipe
+
+            model.inference_recipe = head_recipe(AutoModel.from_config(settings).recipe, config)
         return model.to(resolve_device(device)).eval()
 
 

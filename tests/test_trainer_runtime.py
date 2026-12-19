@@ -174,6 +174,26 @@ def test_resume_replays_epoch_factory_and_rng_including_last_batch(tmp_path, che
     torch.testing.assert_close(resumed.model.weight, original.model.weight, rtol=0, atol=0)
 
 
+def test_resume_requires_same_validation_recipe(tmp_path):
+    args = tk.TrainingArguments(max_steps=2, output_dir=tmp_path, save_steps=1)
+    recipe = tk.AutoModel.from_name("Kumo-Small", task="regression", num_estimators=2).recipe
+
+    def trainer(policy):
+        return tk.Trainer(
+            small_kumo_head("regression"), args, train_dataset=episodes(), inference_recipe=policy
+        )
+
+    expected = trainer(recipe).train()
+    checkpoint = tmp_path / "checkpoint-1"
+    assert trainer(recipe).train(checkpoint) == expected
+    with pytest.raises(ValueError, match="inference_recipe"):
+        trainer(recipe.replace(num_estimators=3)).train(checkpoint)
+    other = trainer(recipe)
+    other.model.config = replace(other.model.config, num_icl_heads=4)
+    with pytest.raises(ValueError, match="architecture"):
+        other.train(checkpoint)
+
+
 def test_resume_online_muon_schedule(tmp_path):
     args = tk.TrainingArguments(
         max_steps=4,

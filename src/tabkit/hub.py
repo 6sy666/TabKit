@@ -5,9 +5,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .persistence import ESTIMATOR_FILES, HEAD_FILES
-from .processing_io import DECODER_FILE, PROCESSOR_FILE
+from .processing_io import DECODER_FILE, INFERENCE_FILE, PROCESSOR_FILE
 
-_POLICIES = (PROCESSOR_FILE, DECODER_FILE)
+_POLICIES = (PROCESSOR_FILE, DECODER_FILE, INFERENCE_FILE)
 _FILES = sorted(set(HEAD_FILES + ESTIMATOR_FILES + _POLICIES))
 
 

@@ -149,12 +149,17 @@ def training_batches(
 
 
 @torch.no_grad()
-def _evaluate(head, X, y, categorical, validation, processing_class, output_decoder):
+def _evaluate(head, X, y, categorical, validation, processing_class, output_decoder, inference_recipe):
     """Validate with the explicit training processor or the fitted table recipe."""
     query, labels = validation
     table = TabTask(X, y, query, categorical)
     head.eval()
-    if processing_class is not None or output_decoder is not None:
+    if inference_recipe is not None:
+        from .trainer_evaluation import estimator_prediction
+
+        scores, classes = estimator_prediction(head, inference_recipe, table)
+        prediction = np.asarray(classes)[scores.argmax(-1)] if classes else scores
+    elif processing_class is not None or output_decoder is not None:
         from .decoding import TabOutputDecoder
 
         decoder = output_decoder or TabOutputDecoder()
@@ -194,6 +199,7 @@ class FineTuningMixin:
         preprocessing=None,
         processing_class=USE_SAVED,
         output_decoder=USE_SAVED,
+        inference_recipe=USE_SAVED,
         compute_loss_func=None,
         categorical_columns=None,
         validation_data=None,
@@ -232,12 +238,13 @@ class FineTuningMixin:
 
         def evaluate(head):
             return _evaluate(
-                head, X, y, categorical_columns, validation_data, processing_class, output_decoder
+                head, X, y, categorical_columns, validation_data, processing_class, output_decoder,
+                trainer.inference_recipe,
             )
 
         if training_args is not None and (epochs != 1 or lr != 1e-5 or optim != "adamw"):
             raise ValueError("Use training_args or epochs, lr and optim")
-        result = Trainer(
+        trainer = Trainer(
             self,
             training_args or TrainingArguments(
                 epochs=epochs, learning_rate=lr, optim=optim,
@@ -247,13 +254,16 @@ class FineTuningMixin:
             processing_class=processing_class,
             compute_loss_func=compute_loss_func,
             output_decoder=output_decoder,
+            inference_recipe=inference_recipe,
             eval_fn=evaluate if validation_data is not None else None,
             greater_is_better=metric == "accuracy",
             log_fn=log_fn,
             callbacks=callbacks,
-        ).train(resume_from_checkpoint=resume_from_checkpoint)
+        )
+        result = trainer.train(resume_from_checkpoint=resume_from_checkpoint)
         self.processing_class = processing_class
         self.output_decoder = output_decoder
+        self.inference_recipe = trainer.inference_recipe
         return FineTuneResult(
             result.train_loss, result.steps, metric, result.validation, result.best_epoch
         )

@@ -28,13 +28,12 @@ X_train, X_val, y_train, y_val = train_test_split(X_dev, y_dev, stratify=y_dev, 
 name = "Kumo-Small"
 factory = tk.AutoModelForTabClassification
 head = factory.from_native_checkpoint(name, device="auto")
+recipe = factory.from_name(name, num_estimators=4, random_state=42).recipe
 history = head.finetune(
     X_train, y_train, epochs=3, lr=1e-5, max_rows=512,
-    validation_data=(X_val, y_val), seed=42,
+    validation_data=(X_val, y_val), inference_recipe=recipe, seed=42,
 )
 print(history.validation, history.best_epoch)
-result = head.predict(tk.TabTask(X_train, y_train, X_test))
-print("Test accuracy", (result.labels == y_test.to_numpy()).mean())
 head.save_pretrained("results/tuned")
 ```
 
@@ -42,11 +41,12 @@ Validation uses accuracy for classification and original-scale RMSE for regressi
 
 Weight updates invalidate old contexts. Reload the head with `factory.from_pretrained("results/tuned", device="auto")` and provide labeled support rows for prediction.
 
-To reuse the weights with the table estimator, pass the directory as `pretrained_dir`. The estimator applies its own processing and ensemble settings, which can change predictions.
+The saved [inference recipe](trainer.md#validate-with-the-inference-recipe) reproduces the validation ensemble on a fresh table. For a head saved without a recipe, choose the settings explicitly with `factory.from_name(name, pretrained_dir="results/tuned")`.
 
 ```python
-model = tk.AutoModel.from_name(name, task="classification", pretrained_dir="results/tuned", device="auto")
+model = tk.AutoModel.from_pretrained("results/tuned", interface="estimator", device="auto")
 prediction = model.fit(X_train, y_train).predict(X_test)
+print("Test accuracy", (prediction == y_test.to_numpy()).mean())
 ```
 
 ## What happens in a step
@@ -60,7 +60,7 @@ Choose a [registered optimizer](trainer.md#choose-an-optimizer) with `optim`. Fo
 
 ## Use Trainer directly
 
-Pass `processing_class=processor` and `compute_loss_func=loss_fn` to `head.finetune` to reuse a [pretraining processor and loss](trainer.md#choose-the-processor-loss-and-decoder). With an explicit processor, validation uses a single forward and restores original target units. The default validation path uses the family estimator.
+Pass `processing_class=processor` and `compute_loss_func=loss_fn` to `head.finetune` to reuse a [pretraining processor and loss](trainer.md#choose-the-processor-loss-and-decoder). An inference recipe takes precedence during validation. Without one, an explicit processor or decoder selects a single forward with original target units. The default validation path uses the family's prediction method.
 
 For custom loops, pass the processor to `tk.training_batches` and the objective to `head.batch_loss`. The processor seed controls numerical views for every ensemble member. The `training_batches` seed controls the split and the column and label permutations.
 

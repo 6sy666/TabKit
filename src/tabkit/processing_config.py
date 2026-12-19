@@ -151,13 +151,16 @@ class ProcessingRecipe:
         from .decoding import TabOutputDecoder
         from .processing import TabProcessor
 
-        if self.members or self.target:
-            raise ValueError("Family member schedules and target transforms require an estimator")
+        if self.members:
+            raise ValueError("Family member schedules require an estimator")
         config = _stage_options("output", self.output, PostprocessingConfig) or PostprocessingConfig()
         if config.quantile_tails != "clip":
             raise ValueError("Custom quantile tails require a distribution estimator")
         return (
-            TabProcessor(feature_steps=self.feature_steps, preprocessing=self.features, seed=seed),
+            TabProcessor(
+                feature_steps=self.feature_steps, preprocessing=self.features,
+                target_transform=self.target, seed=seed,
+            ),
             TabOutputDecoder(
                 temperature=config.temperature, average_logits=config.average_logits,
                 member_reducer=config.member_reducer, trim_fraction=config.trim_fraction,

@@ -56,15 +56,24 @@ def _hook_signature(hook):
 
 
 def _signature(trainer):
+    from .configuration import TabConfig
+    from .processing_io import inference_payload
+
     args = trainer.args
+    config = getattr(trainer.model, "config", None)
+    recipe = inference_payload(trainer.inference_recipe)
     return {
         "task": trainer.model.task,
+        "architecture": (
+            asdict(config.to_architecture_config()) if isinstance(config, TabConfig) else None
+        ),
         "processing_class": _hook_signature(trainer.processing_class),
         "data_collator": _hook_signature(trainer.data_collator),
         "torch_compile_backend": args.torch_compile_backend if args.torch_compile else None,
         "gradient_checkpointing": args.gradient_checkpointing or None,
         "compute_loss_func": _hook_signature(trainer.compute_loss_func),
         "output_decoder": _hook_signature(trainer.output_decoder),
+        "inference_recipe": json.loads(recipe) if recipe is not None else None,
         "world_size": trainer.runtime.world_size,
         "batch_size": args.batch_size,
         "gradient_accumulation_steps": args.gradient_accumulation_steps,
@@ -125,6 +134,8 @@ def save_checkpoint(trainer):
 def load_checkpoint(trainer, directory):
     data = torch.load(Path(directory) / "trainer.pt", map_location="cpu", weights_only=True)
     for key, value in _signature(trainer).items():
+        if key == "architecture" and key not in data["signature"]:
+            continue
         if (
             key == "selection_metric" and key not in data["signature"]
             and trainer.args.metric_for_best_model is None

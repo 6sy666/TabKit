@@ -8,7 +8,7 @@ import pandas as pd
 import torch
 from torch import nn
 
-from ..tab_tensor import TabTensor, numeric_block_indices
+from ..tab_tensor import TabTensor, numeric_block_indices, vocabulary_index
 
 
 def fit_categories(frame):
@@ -181,10 +181,11 @@ class TensorOrdinalEncoder:
         categories = set(schema.categorical)
         categories.update(name for name, kind in frame.types.items() if kind == "categorical")
         self.numeric = tuple(c for c in schema.columns if c not in categories)
-        self.vocabs = {
-            c: frame.category_levels(c, observed=True).sort_values()
-            for c in schema.columns if c in categories
-        }
+        self.vocabs = {}
+        for c in schema.columns:
+            if c in categories:
+                levels, _ = frame.category_histogram(c)
+                self.vocabs[c] = levels if torch.is_tensor(levels) else levels.sort_values()
         self.categorical_mask_ = np.arange(len(schema.columns)) < len(self.vocabs)
         self.fill = None
         if not preserve_missing:
@@ -233,20 +234,28 @@ class InputColumns(nn.Module):
         self.numeric = [c for c in schema.columns if c not in schema.categorical]
         # Raw categories are aligned by label, never by independently assigned query codes.
         tensor = isinstance(frame, TabTensor)
-        self.vocabs = {}
+        self._levels = {}
         self.count_indices = []
         for col in schema.columns:
             if col not in schema.categorical:
                 continue
             if tensor:
-                observed, frequencies = frame.category_counts(col)
+                observed, frequencies = frame.category_histogram(col)
             else:
                 observed = frame[col].dropna().unique()
-            values = pd.Index(observed.tolist()).sort_values()
-            i = len(self.vocabs)
-            self.vocabs[col] = values
+            i = len(self._levels)
+            if torch.is_tensor(observed):
+                values = observed
+                self.register_buffer(f"levels_{i}", values.to(device))
+                self._levels[col] = f"levels_{i}"
+            else:
+                values = pd.Index(observed.tolist()).sort_values()
+                self._levels[col] = values
             if len(values) > count_min_cardinality:
-                if tensor:
+                if torch.is_tensor(values):
+                    missing = len(frame) - frequencies.sum().reshape(1)
+                    counts = torch.cat((missing, frequencies)).to(device)
+                elif tensor:
                     # Reuse the histogram instead of materializing all support
                     # codes again. The first bin represents missing labels.
                     order = observed.get_indexer(values)
@@ -257,6 +266,15 @@ class InputColumns(nn.Module):
                     counts = (codes + 1).bincount(minlength=len(values) + 1)
                 self.register_buffer(f"counts_{i}", counts.float().log1p())
                 self.count_indices.append(i)
+
+    @property
+    def vocabs(self):
+        if not hasattr(self, "_levels"):
+            return self.__dict__["vocabs"]
+        return {
+            name: getattr(self, levels) if isinstance(levels, str) else levels
+            for name, levels in self._levels.items()
+        }
 
     def forward(self, frame, device):
         if isinstance(frame, TabTensor):
@@ -271,7 +289,7 @@ class InputColumns(nn.Module):
         codes = [
             frame.category_codes(col, vocab).to(device)
             if isinstance(frame, TabTensor)
-            else torch.as_tensor(vocab.get_indexer(frame[col]), device=device)
+            else torch.as_tensor(vocabulary_index(vocab).get_indexer(frame[col]), device=device)
             for col, vocab in self.vocabs.items()
         ]
         counts = [

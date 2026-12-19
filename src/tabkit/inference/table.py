@@ -157,7 +157,7 @@ class TabInference:
         )
         return self.fit(frame, y, readonly_modules=modules, reuse=reuse)
 
-    def fit(self, frame, y, *, readonly_modules=(), reuse=False):
+    def fit(self, frame, y, *, readonly_modules=(), reuse=False, source_head=None):
         self.num_classes = len(np.unique(y)) if self.task == "classification" else 0
         inputs = prepare_profile_inputs(
             self.name, self.task, frame, y, self.params, self.seed
@@ -174,6 +174,7 @@ class TabInference:
             query_limit=self.query_limit,
             readonly_modules=readonly_modules,
             reuse=reuse,
+            source_head=source_head,
         )
         self.fitted = TabInferenceState.fit(
             loaded, inputs, self.params, self.policy, self.threads, seed=self.seed,

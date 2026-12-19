@@ -248,6 +248,14 @@ def classification_labels(y, rows):
     return labels
 
 
+def query_label_ids(y, rows, classes):
+    """Map query labels to support class order without introducing new classes."""
+    ids = pd.Index(classes).get_indexer(classification_labels(y, rows))
+    if (ids < 0).any():
+        raise ValueError("Query labels include a class absent from the context")
+    return ids
+
+
 def context_labels(y, rows):
     labels = classification_labels(y, rows)
     if len(pd.unique(labels)) < 2:

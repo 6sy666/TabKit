@@ -7,16 +7,11 @@ from torch import nn
 from ...preprocessing.columns import category_counts, ordinal_values, query_frame
 from ...preprocessing.ensemble import EnsembleMember, class_shift_offsets, fit_feature_orders
 from ...preprocessing.sklearn import OrdinalFrameEncoder
-from ...preprocessing.targets import StandardizedTarget
+from ...preprocessing.targets import StandardizedTarget, support_targets
 from ...preprocessing.transforms import NumericalViews, transform_member_views
 from ...processing_config import PostprocessingConfig, PreprocessingConfig
 from ...tab_tensor import TabTensor
-from ...task import (
-    TabSchema,
-    TabTask,
-    context_labels,
-    regression_targets,
-)
+from ...task import TabSchema, TabTask
 from .._member_icl import MemberwiseKVContext
 from .._numerical_support import HostTabSupport
 
@@ -64,20 +59,13 @@ class TabFMRecipe(nn.Module):
         categorical_mask = self.keep < len(self.vocabs)
         gen = torch.Generator(device=device).manual_seed(config.seed)
         num = config.num_estimators
-        self.classes = None
+        self.classes, target = support_targets(y, len(frame), config.task, device)
         if config.task == "classification":
-            self.classes, labels = np.unique(
-                context_labels(y, len(frame)), return_inverse=True
-            )
             count = len(self.classes)
             if count > 10:
                 raise ValueError(f"TabFM supports up to 10 classes, got {count}")
-            target = torch.as_tensor(labels, device=device)
             offsets = class_shift_offsets(count, num, device=device, generator=gen)
         else:
-            target = torch.as_tensor(
-                regression_targets(y, len(frame)), dtype=torch.float32, device=device
-            )
             self.target = StandardizedTarget(target)
             target = self.target(target)
             offsets = target.new_zeros(num)

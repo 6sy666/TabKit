@@ -43,7 +43,7 @@ Each epoch has four updates. The trainer scores the initial model and each epoch
 
 ## Predict and compute metrics
 
-Use a finite set of tables. `Trainer.predict()` runs a single member per table with the same support-only encoding as training. It accepts unlabeled queries. A trainer for prediction or evaluation needs no training dataset.
+Use a finite set of tables. By default, `Trainer.predict()` runs a single member per table with the same support-only encoding as training. It accepts unlabeled queries. A trainer for prediction or evaluation needs no training dataset.
 
 ```python
 def accuracy(result: tk.EvalPrediction):
@@ -72,6 +72,34 @@ By default, regression `kind` identifies the raw head output, such as `mean`, `q
 - For labeled data, `compute_metrics` runs once on the complete set and returns a dictionary of finite scalars. The built-in loss and predictions share one forward. Override `Trainer.prediction_step(batch)` to return a custom loss and episode scores together.
 - `evaluate()` returns the metric dictionary when using `compute_metrics`. With just a loss or `eval_fn`, it returns the scalar score and streams evaluation without storing predictions. Use `return_metrics=True` for a dictionary in both cases. Both methods accept `metric_key_prefix`, for example `"holdout"`.
 - To select weights by accuracy, pass `compute_metrics=accuracy` to `Trainer` and set `metric_for_best_model="accuracy"`, `greater_is_better=True` and `load_best_model_at_end=True` in `TrainingArguments`. Early stopping, `TrainResult.validation` and plateau schedulers use that same score. By default the trainer minimizes loss or the custom `eval_fn` score and maximizes other named metrics. Set `greater_is_better=False` for an error such as RMSE.
+
+### Validate with the inference recipe
+
+Pass `inference_recipe=estimator.recipe` to score the current weights with the same support selection, preprocessing, ensemble and output settings you will use after training. The example reuses the small Kumo head and held-out tables above.
+
+```python
+recipe = tk.AutoModel.from_name(
+    "Kumo-Small", task="classification", num_estimators=4, random_state=42,
+    postprocessing={"temperature": 1.2},
+).recipe
+trainer = tk.Trainer(
+    head, inference_recipe=recipe, eval_dataset=held_out, compute_metrics=accuracy,
+)
+print(trainer.evaluate())
+predictions = trainer.predict(held_out)
+trainer.save_model("results/kumo")
+
+model = tk.AutoModel.from_pretrained("results/kumo", interface="estimator")
+table = held_out[0]
+model.fit(table.x_context, table.y_context, categorical_columns=table.categorical_columns)
+np.testing.assert_allclose(
+    model.predict_proba(table.x_query), predictions.predictions[0].numpy(), rtol=1e-5, atol=1e-6,
+)
+```
+
+- Use raw `TabTask` inputs for validation and prediction. The trainer fits a fresh estimator for each table on the head's device, using an isolated copy of the current weights. The recipe must match the variant and task. Weight paths in the recipe are ignored.
+- Training still uses the selected processor, collator and loss. Estimator evaluation bypasses those hooks and the episode decoder. It reports query-weighted log loss for classification probabilities or mean squared error for regression predictions in original units. Use `compute_metrics` and `metric_for_best_model` to select a different score.
+- The exported head retains this recipe. Load it with the task-specific factory and pass it to `Trainer` to reuse the recipe automatically. Pass `inference_recipe=None` to return to single-member evaluation. For lower memory use during training, reserve full estimator evaluation for selected checkpoints.
 
 ## Choose a data source
 
@@ -212,7 +240,7 @@ A custom decoder implements two methods. `decoder(output, episode)` receives the
 
 ### Save and reuse the processor
 
-Use `ProcessingRecipe.for_episode()` to share feature steps, numerical views, class pooling, temperature and final output steps with an estimator. This creates a single-member input processor and an output decoder. Use `decoder.pool(outputs, episodes)` to align and pool several episode outputs. Family-specific member schedules, target transforms and custom quantile tails require an estimator.
+Use `ProcessingRecipe.for_episode()` to share feature steps, numerical views, [built-in regression transforms](processing.md#regression-targets), class pooling, temperature and final output steps with an estimator. This creates a single-member input processor and an output decoder. Use `decoder.pool(outputs, episodes)` to align and pool several episode outputs. Family-specific member schedules, custom NumPy target transforms and custom quantile tails require an estimator.
 
 ```python
 recipe = tk.ProcessingRecipe(
@@ -424,4 +452,4 @@ restored = tk.AutoModelForTabClassification.from_pretrained(path)
 
 Install `tfmkit[hub]` and authenticate before publishing. To upload the current weights, call `trainer.push_to_hub("your-org/your-model", private=True)`. To publish once after successful training and best-weight restoration, set `push_to_hub=True` and `hub_model_id="your-org/your-model"` in `TrainingArguments`. New repositories default to private. `hub_revision` selects a target revision. Pass a token directly to the method if needed.
 
-Both paths use the head's [Hub export](checkpoints.md). Alongside the weights and configuration, the export includes `processor_config.json` and `decoder_config.json` when supplied. Load them separately with `tk.AutoProcessor.from_pretrained(path)` and `tk.TabOutputDecoder.from_pretrained(path)`. Local logs, optimizer checkpoints and training tables stay out of the export. Portable pretraining recipes omit Hub publishing settings.
+Both paths use the head's [Hub export](checkpoints.md). Alongside the weights and configuration, the export includes `processor_config.json`, `decoder_config.json` and `inference_config.json` when supplied. Load them separately with `tk.AutoProcessor.from_pretrained(path)`, `tk.TabOutputDecoder.from_pretrained(path)` and `tk.InferenceRecipe.from_pretrained(path)`. Local logs, optimizer checkpoints and training tables stay out of the export. Portable pretraining recipes omit Hub publishing settings.

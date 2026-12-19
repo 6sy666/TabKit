@@ -98,6 +98,10 @@ def test_private_fit_and_portable_bundle(task, tiny_weights, tmp_path, monkeypat
     fresh = tk.AutoModel.from_pretrained(bundle)
     assert fresh.backend_ is None and fresh.task == task
     np.testing.assert_allclose(getattr(fresh.fit(x, y), predict)(q), expected)
+    factory = tk.AutoModelForTabClassification if task == "classification" else tk.AutoModelForTabRegression
+    head = factory.from_pretrained(bundle, interface="native")
+    replay = tk.Trainer(head).predict([tk.TabTask(x, y, q)])
+    np.testing.assert_allclose(replay.predictions[0], expected)
 
 
 def test_family_recipe_edits_and_path_changes(tmp_path):

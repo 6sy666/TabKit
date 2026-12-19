@@ -46,6 +46,15 @@ def is_cuda_table(frame):
     return isinstance(frame, TabTensor) and frame.device.type == "cuda" and frame.supports_numeric_encoding
 
 
+def vocabulary_index(levels):
+    """Convert only the vocabulary when a query needs pandas label matching."""
+    if isinstance(levels, torch.Tensor):
+        if levels.dtype in (torch.bfloat16, torch.float16):
+            levels = levels.float()
+        return pd.Index(levels.cpu().numpy())
+    return levels
+
+
 def numeric_block_indices(dtypes, rows, positions=None):
     """Group eligible columns by source dtype, skipping entries marked None."""
     if positions is None:
@@ -742,6 +751,17 @@ class TabTensor:
         used = np.flatnonzero(first < len(self))
         return col.vocabulary.take(used[first[used].argsort()])
 
+    def category_histogram(self, name):
+        """Use sorted, on-device levels for numerical categories without a dictionary."""
+        col = self._by_name[name]
+        if (
+            col.vocabulary is None and col.kind != "datetime"
+            and col.values.dtype not in (torch.uint16, torch.uint32, torch.uint64)
+        ):
+            values = col.values.detach()[~col.null_mask()]
+            return torch.unique(values, sorted=True, return_counts=True)
+        return self.category_counts(name)
+
     def category_counts(self, name, *, first_seen=False):
         """Count observed labels, preserving declared order even in first-seen mode."""
         col = self._by_name[name]
@@ -760,7 +780,22 @@ class TabTensor:
 
     def category_codes(self, name, vocabulary, *, label_transform=None):
         """Align local category IDs with the context vocabulary. Unknowns map to -1."""
-        col = self._by_name[name].dictionary()
+        col = self._by_name[name]
+        if isinstance(vocabulary, torch.Tensor):
+            if (
+                col.vocabulary is None and col.kind != "datetime" and label_transform is None
+                and col.values.dtype == vocabulary.dtype
+            ):
+                levels = vocabulary.to(self.device)
+                if not len(levels):
+                    return col.values.new_full((len(self),), -1, dtype=torch.long)
+                values = col.values.detach().contiguous()
+                if values.dtype == torch.bool:
+                    values, levels = values.long(), levels.long()
+                ids = torch.searchsorted(levels, values).clamp_max_(len(levels) - 1)
+                return ids.masked_fill(col.null_mask() | (values != levels[ids]), -1)
+            vocabulary = vocabulary_index(vocabulary)
+        col = col.dictionary()
         labels = col.vocabulary if label_transform is None else col.vocabulary.map(label_transform)
         # Only the (typically small) dictionary is mapped on the host.
         mapping = np.append(vocabulary.get_indexer(labels), -1)

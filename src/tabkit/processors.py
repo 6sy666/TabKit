@@ -51,7 +51,7 @@ class Sequential:
 
     def fit_transform(self, values):
         from .preprocessing.features import fit_features
-        from .preprocessing.targets import fit_target
+        from .preprocessing.targets import TensorTarget, fit_target
 
         if isinstance(values, (pd.DataFrame, TabTensor)):
             schema, table = TabSchema.fit(values, preserve_tensor=True)
@@ -63,6 +63,12 @@ class Sequential:
                 result = fitted.transform(table) if fitted else table
             else:
                 result, fitted = fit_features(table, self.steps)
+        elif isinstance(values, torch.Tensor):
+            from .batch import tensor_targets
+
+            schema = None
+            values = tensor_targets(values, len(values), "regression")
+            result, fitted = TensorTarget.fit_transform(values, self.steps)
         else:
             schema = None
             result, fitted = fit_target(values, len(values), self.steps)

@@ -10,7 +10,7 @@ import pandas as pd
 import torch
 
 from ..processors import Dispatch, Sequential, build_processor
-from ..tab_tensor import TabTensor
+from ..tab_tensor import TabTensor, vocabulary_index
 from ..task import TabSchema
 from .columns import category_counts, column_series
 from .numerical import finite_stats, fit_column_transform, transform_columns
@@ -227,10 +227,17 @@ class _CategoryEncoder:
         self.frequencies = {}
         self.names = {}
         for name in schema.categorical:
-            levels, counts = category_counts(frame, name)
+            levels, counts = (
+                frame.category_histogram(name) if isinstance(frame, TabTensor)
+                else category_counts(frame, name)
+            )
             self.levels[name] = levels
             if self.method == "frequency":
-                self.frequencies[name] = np.append(counts / len(frame), 0.0)
+                if isinstance(counts, torch.Tensor):
+                    weights = counts.double() / len(frame)
+                    self.frequencies[name] = torch.cat((weights, weights.new_zeros(1)))
+                else:
+                    self.frequencies[name] = np.append(counts / len(frame), 0.0)
             if self.method == "one_hot":
                 # Keep one zero indicator for a completely missing column.
                 self.names[name] = [f"{name}__{i}" for i in range(max(1, len(levels)))]
@@ -241,7 +248,8 @@ class _CategoryEncoder:
         for name, levels in self.levels.items():
             tensor = isinstance(frame, TabTensor)
             codes = (
-                frame.category_codes(name, levels) if tensor else levels.get_indexer(frame[name])
+                frame.category_codes(name, levels) if tensor
+                else vocabulary_index(levels).get_indexer(frame[name])
             )
             if self.method == "ordinal":
                 updates[name] = codes.long() if tensor else codes.astype(np.int64, copy=False)
@@ -249,6 +257,8 @@ class _CategoryEncoder:
                 lookup = self.frequencies[name]
                 if tensor:
                     lookup = torch.as_tensor(lookup, device=frame.device)
+                elif isinstance(lookup, torch.Tensor):
+                    lookup = lookup.cpu().numpy()
                 updates[name] = lookup[codes]
             else:
                 for i, column in enumerate(self.names[name]):

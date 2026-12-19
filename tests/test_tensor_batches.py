@@ -13,6 +13,77 @@ import tabkit as tk
 DEVICE = torch.device(os.getenv("TEST_TAB_DEVICE", "cpu"))
 
 
+@pytest.mark.parametrize("step", ["ordinal", "frequency", "one_hot"])
+def test_numeric_category_steps_stay_on_device(step, monkeypatch):
+    from tabkit.preprocessing.columns import InputColumns
+    from tabkit.task import TabSchema
+
+    # Distinct integer categories that would collide in a floating point dictionary.
+    ids = torch.tensor([4, 3, 4, 5, 3, 7, 4], device=DEVICE) + 2**56
+    missing = torch.tensor([0, 0, 0, 1, 0, 0, 1], device=DEVICE, dtype=torch.bool)
+    table = tk.TabTensor.from_columns(
+        {"key": ids}, categorical_columns=("key",), missing_masks={"key": missing},
+    )
+    support, query = table[:4], table[4:]
+    schema, _ = TabSchema.fit(support, preserve_tensor=True)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Unexpected host conversion of numerical categories")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "cpu", forbidden)
+        patch.setattr(torch.Tensor, "numpy", forbidden)
+        patch.setattr(tk.TabTensor, "to_pandas", forbidden)
+        pipeline = tk.Sequential(step).fit(support)
+        encoded = pipeline.transform(query)
+        values = encoded.numeric_values(encoded.columns)
+        columns = InputColumns(schema, support, DEVICE, count_min_cardinality=1)
+        _, codes = columns(query, DEVICE)
+    expected = {
+        "ordinal": [[0], [-1], [-1]],
+        "frequency": [[0.25], [0], [0]],
+        "one_hot": [[1, 0], [0, 0], [0, 0]],
+    }
+    torch.testing.assert_close(values, values.new_tensor(expected[step]))
+    torch.testing.assert_close(codes[:, -1], codes.new_tensor([0, -1, -1]))
+    torch.testing.assert_close(codes[:, 0], codes.new_ones(3).log1p())
+    assert values.device == codes.device == ids.device
+
+
+def test_target_pipeline_fits_support_and_inverts_after_pooling(monkeypatch):
+    target = tk.Sequential("log1p", "standard")
+    processor, decoder = tk.ProcessingRecipe(target=target).for_episode()
+    x = torch.zeros(5, 1, device=DEVICE)
+    y = torch.tensor([0., 3., 15., 1., 7.], device=DEVICE, requires_grad=True)
+    table = tk.TabTask(x[:3], y[:3], x[3:], y_query=y[3:])
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Regression transforms must preserve the tensor graph")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "cpu", forbidden)
+        patch.setattr(torch.Tensor, "numpy", forbidden)
+        ref = target.fit_transform(y[:3])
+        episode = processor.encode(table, task="regression")
+        restored = decoder.decode_target(episode)
+        members = [tk.TabModelOutput(episode.y_context[i:i + 1], "mean") for i in (0, 2)]
+        pooled = decoder.pool(members, (episode, episode))
+    assert pooled.metadata.target_space == "original"
+    torch.testing.assert_close(episode.y_context, ref)
+    torch.testing.assert_close(episode.y_query, target.transform(y[3:]))
+    torch.testing.assert_close(target.inverse_transform(ref), y[:3])
+    torch.testing.assert_close(restored, y[3:])
+    torch.testing.assert_close(pooled.scores, y.new_tensor([3.0]))
+    restored.sum().backward()
+    torch.testing.assert_close(y.grad, y.new_tensor([0, 0, 0, 1, 1]), atol=1e-5, rtol=1e-5)
+    moved = episode.to("cpu")
+    torch.testing.assert_close(decoder.decode_target(moved), y[3:].cpu())
+    with pytest.raises(ValueError, match="greater than -1"):
+        target.transform(y.new_tensor([-1.0]))
+    with pytest.raises(ValueError, match="regression"):
+        processor.encode(table, task="classification")
+
+
 def test_tensor_categories_and_label_ids_stay_on_device(monkeypatch):
     x = torch.tensor(
         [[1, 8], [float("nan"), 7], [5, 8], [7, float("nan")],

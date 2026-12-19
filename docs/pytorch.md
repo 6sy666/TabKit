@@ -124,7 +124,7 @@ Both `fit` and `predict` accept `TabTensor`. Check `tk.model_info(name)["native"
 | `"numeric"` | A custom model accepts numerical tensors. Mixed tables convert to DataFrames. |
 | `False` | LimiX-2-1016 processes support and query jointly. SAP-RPT-OSS encodes names and text. Both convert to DataFrames. |
 
-TabKit can run common transforms and categorical encoding directly on `TabTensor`. Kumo and Seldon align categorical vocabularies. Cached numerical queries in LightPFN, LightPFN-2, Causilo and TabSil-1.5 can stay on CUDA for point predictions and probabilities. Auxiliary classifiers, dates, frequency encoding and distribution requests may still use the CPU.
+TabKit can run common transforms and categorical encoding directly on `TabTensor`. For numerical categories with matching support and query dtypes, ordinal, frequency and one-hot steps can keep the vocabulary and counts on the device. Kumo and Seldon also use this path for their numerical category dictionaries. Cached numerical queries in LightPFN, LightPFN-2, Causilo and TabSil-1.5 can stay on CUDA for point predictions and probabilities. String or mixed-type dictionaries, auxiliary classifiers, dates and distribution requests may still use the CPU.
 
 Check `model.inference_info()["table_io"]` for conversions during the last successful fit and query. The reasons `feature_transform` and `family_input` identify pandas fallback at the table interface. Counts exclude copies inside models and processors. Encode dates, text and identifiers before calling `forward_tables` on dense inputs.
 

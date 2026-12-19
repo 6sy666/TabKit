@@ -58,6 +58,8 @@ class Trainer:
     data_collator can replace default batching and receives a tuple of source items.
     processing_class converts raw tasks into batches. compute_loss_func receives
     raw scores and the batch. output_decoder only affects predictions and metrics.
+    inference_recipe uses the full table estimator for raw evaluation and prediction
+    tasks, leaving the training processor and objective unchanged.
     eval_metrics(model, step) adds measurements without changing selection.
     log_fn(metrics, step=step) receives one record per update, including
     validation at step zero when configured. Use optimizer= for a prepared
@@ -78,6 +80,7 @@ class Trainer:
         data_collator: Callable | None = None,
         compute_loss_func: Callable | None = None,
         output_decoder=USE_SAVED,
+        inference_recipe=USE_SAVED,
         greater_is_better: bool | None = None,
         optimizer: torch.optim.Optimizer | None = None,
         optimizers: tuple[torch.optim.Optimizer, torch.optim.lr_scheduler.LRScheduler | None]
@@ -93,6 +96,13 @@ class Trainer:
         self.eval_dataset = eval_dataset
         self.eval_fn = eval_fn
         self.compute_metrics = compute_metrics
+        if inference_recipe is USE_SAVED:
+            inference_recipe = getattr(model, "inference_recipe", None)
+        if inference_recipe is not None:
+            from .inference.recipe import head_recipe
+
+            inference_recipe = head_recipe(inference_recipe, model.config)
+        self.inference_recipe = inference_recipe
         if processing_class is USE_SAVED:
             processing_class = getattr(model, "processing_class", None)
         if isinstance(data_collator, TabDataCollator):
@@ -297,7 +307,8 @@ class Trainer:
         if self.is_world_process_zero():
             directory = Path(self.args.output_dir if output_dir is None else output_dir)
             self.model.save_pretrained(
-                directory, processing_class=self.processing_class, output_decoder=self.output_decoder
+                directory, processing_class=self.processing_class, output_decoder=self.output_decoder,
+                inference_recipe=self.inference_recipe,
             )
             return directory
 

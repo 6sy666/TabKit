@@ -2,13 +2,14 @@
 
 import hashlib
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 USE_SAVED = object()
 PROCESSOR_FILE = "processor_config.json"
 DECODER_FILE = "decoder_config.json"
+INFERENCE_FILE = "inference_config.json"
 
 
 def _write_policy(path, payload):
@@ -62,8 +63,7 @@ def _metadata(path):
         return snapshot.metadata() or {}
 
 
-def _read_policy(cls, path, metadata):
-    name = cls.config_filename
+def _read_payload(name, path, metadata):
     expected = metadata.get(name)
     file = path / name
     if expected is not None and not file.is_file():
@@ -71,15 +71,42 @@ def _read_policy(cls, path, metadata):
     payload = file.read_bytes()
     if expected is not None and hashlib.sha256(payload).hexdigest() != expected:
         raise ValueError(f"{name} does not match the exported weights")
-    return cls(**json.loads(payload))
+    return json.loads(payload)
 
 
-def export_policies(processor, decoder):
+def _read_policy(cls, path, metadata):
+    return cls(**_read_payload(cls.config_filename, path, metadata))
+
+
+def inference_payload(recipe):
+    from .configuration import TabEstimatorConfig
+
+    if recipe is None:
+        return None
+    config = TabEstimatorConfig(name=recipe.name, task=recipe.task, options=recipe.options)
+    return (json.dumps(asdict(config), indent=2, allow_nan=False) + "\n").encode("utf8")
+
+
+def _read_inference(path, metadata):
+    from .configuration import TabEstimatorConfig
+
+    if INFERENCE_FILE not in metadata:
+        raise ValueError("This task head has no saved inference_recipe")
+    return TabEstimatorConfig(**_read_payload(INFERENCE_FILE, path, metadata))
+
+
+def load_head_estimator(path):
+    """Point a verified estimator policy at the colocated native weights."""
+    config = _read_inference(path, _metadata(path))
+    return replace(config, options={**config.options, "pretrained_dir": str(path.absolute())})
+
+
+def export_policies(processor, decoder, recipe):
     from .decoding import TabOutputDecoder
     from .processing import TabProcessor
 
     # Hash and write the very same bytes, even if the caller edits nested options.
-    payloads = {}
+    payloads = {INFERENCE_FILE: inference_payload(recipe)}
     for policy, cls in ((processor, TabProcessor), (decoder, TabOutputDecoder)):
         if policy is not None and type(policy) is not cls:
             raise TypeError(f"Only {cls.__name__} is portable. Save custom hooks separately.")
@@ -105,7 +132,9 @@ def save_policies(path, payloads):
 
 
 def load_policies(model, path, metadata):
+    from .auto import AutoModel
     from .decoding import TabOutputDecoder
+    from .inference.loading import check_head_config
     from .processing import TabProcessor
 
     for cls, attribute in (
@@ -114,3 +143,7 @@ def load_policies(model, path, metadata):
     ):
         if cls.config_filename in metadata or (path / cls.config_filename).is_file():
             setattr(model, attribute, _read_policy(cls, path, metadata))
+    if INFERENCE_FILE in metadata:
+        config = _read_inference(path, metadata)
+        check_head_config(config.name, config.task, model.config)
+        model.inference_recipe = AutoModel.from_config(config).recipe

@@ -79,22 +79,13 @@ def verify_bundle(directory):
 
 def save_estimator(model, directory):
     """Keep the original task and user options alongside the native tensor checkpoint."""
-    from .auto import native_family
     from .catalog import canonical_name
+    from .inference.recipe import portable_options
 
     if model.backend_ is None:
         raise RuntimeError("Fit the estimator to select and load its weights first")
     name = canonical_name(model.options.get("model_name", model.model_name))
-    preset = native_family(name).inference
-    excluded = {
-        "model_name",
-        "device",
-        "weights",
-        "weights_dir",
-        "pretrained_dir",
-        *preset.weight_resolver_options,
-    }
-    options = {k: v for k, v in model.options.items() if k not in excluded}
+    options = portable_options(name, model.options)
     # Capture the original base profile, before sparse edits and per-device planning.
     # The head contains the exact weights and its full, task-specific configuration.
     options["frozen_profile"] = model.backend_.defaults
@@ -112,7 +103,7 @@ def save_estimator(model, directory):
     with TemporaryDirectory(dir=path.parent) as scratch:
         # Estimator bundles own a separate fitted-table recipe.
         model.backend_.head.save_pretrained(
-            Path(scratch) / "head", processing_class=None, output_decoder=None
+            Path(scratch) / "head", processing_class=None, output_decoder=None, inference_recipe=None
         )
         config.save_pretrained(scratch)
         _write_manifest(model, Path(scratch))

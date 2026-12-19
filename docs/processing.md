@@ -161,7 +161,9 @@ Choose a regression transform with `tk.target_transforms()`. Use `standard` for 
 
 TabKit fits transforms on support rows, pools predictions in transformed space and inverts the transforms before final output processing. Individual models may also normalize or bin targets. With `log1p`, the returned point estimate is `expm1` of the prediction and can differ from the conditional mean in original units. Refit after changing this setting.
 
-Register a custom transform with `tk.register_target_transform("robust", RobustScaler)` using `sklearn.preprocessing.RobustScaler` or another no-argument factory. Provide `fit`, `transform` and `inverse_transform` for single-column NumPy arrays. The mapping must be increasing, invertible and row-wise, with finite outputs of the same shape.
+For PyTorch training, `processor, decoder = recipe.for_episode()` shares the built-in target steps with the estimator. The processor fits them on support labels before applying the episode's own standardization. The decoder reverses both stages for predictions and metric labels. When pooling members, use the same fitted outer transform across all members. These steps preserve gradients on tensor inputs.
+
+Register a custom estimator transform with `tk.register_target_transform("robust", RobustScaler)` using `sklearn.preprocessing.RobustScaler` or another no-argument factory. Provide `fit`, `transform` and `inverse_transform` for single-column NumPy arrays. The mapping must be increasing, invertible and row-wise, with finite outputs of the same shape.
 
 ## Compose table steps
 

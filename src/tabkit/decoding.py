@@ -78,12 +78,14 @@ class TabOutputDecoder(ProcessingPolicy):
             trim_fraction=self.trim_fraction,
         )
 
-    def _restore(self, values, episode):
+    def _restore(self, values, episode, *, defer_target=False):
         if self.original_units and episode is not None and episode.target_stats is not None:
             center, scale = episode.target_stats
             if values.dtype in (torch.float16, torch.bfloat16):
                 values = values.float()
-            return values * scale.to(values) + center.to(values)
+            values = values * scale.to(values) + center.to(values)
+            if episode.target_transform is not None and not defer_target:
+                values = episode.target_transform.inverse_transform(values)
         return values
 
     def decode_target(self, episode):
@@ -92,7 +94,7 @@ class TabOutputDecoder(ProcessingPolicy):
             return episode.y_query
         return self._restore(episode.y_query, episode)
 
-    def _decode(self, output, episode, *, keep_logits=False):
+    def _decode(self, output, episode, *, keep_logits=False, defer_target=False):
         if output.kind in ("logits", "probabilities"):
             scores, classes = output.scores, output.classes
             if episode is not None:
@@ -125,8 +127,8 @@ class TabOutputDecoder(ProcessingPolicy):
             and episode is not None
             and episode.target_stats is not None
         ):
-            point = self._restore(point, episode)
-            space = "original"
+            point = self._restore(point, episode, defer_target=defer_target)
+            space = "transformed" if defer_target and episode.target_transform else "original"
         return replace(output, scores=point, kind="mean", metadata=OutputMetadata(space))
 
     def __call__(self, output: TabModelOutput, episode=None) -> TabModelOutput:
@@ -137,11 +139,10 @@ class TabOutputDecoder(ProcessingPolicy):
         outputs = tuple(outputs)
         if not outputs:
             raise ValueError("Expected at least one member")
-        if episodes is None:
-            episodes = (None,) * len(outputs)
+        episodes = (None,) * len(outputs) if episodes is None else tuple(episodes)
         keep_logits = all(o.kind == "logits" for o in outputs) and not self.trim_fraction
         members = [
-            self._decode(o, e, keep_logits=keep_logits)
+            self._decode(o, e, keep_logits=keep_logits, defer_target=True)
             for o, e in zip(outputs, episodes, strict=True)
         ]
         first = members[0]
@@ -172,5 +173,15 @@ class TabOutputDecoder(ProcessingPolicy):
             )
             if kind == "probabilities":
                 scores = normalize_member_probabilities(scores)
+        # As in table inference, pool before undoing a nonlinear outer transform.
+        if (
+            kind == "mean" and first.metadata.target_space == "transformed"
+            and episodes[0] is not None and episodes[0].target_transform is not None
+        ):
+            target = episodes[0].target_transform
+            if any(e is None or e.target_transform != target for e in episodes[1:]):
+                raise ValueError("Members must share the same fitted target transform")
+            scores = target.inverse_transform(scores)
+            first = replace(first, metadata=OutputMetadata("original"))
         output = TabModelOutput(scores, kind, metadata=first.metadata, classes=first.classes)
         return transform_prediction(output, self.output_steps)

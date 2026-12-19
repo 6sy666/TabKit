@@ -9,6 +9,22 @@ from tiny_models import small_kumo_head
 import tabkit as tk
 
 
+def test_finetune_validates_with_exported_inference_recipe(tmp_path):
+    x = np.random.default_rng(9).normal(size=(32, 4))
+    y = 3 * x[:, 0] - 1
+    head = small_kumo_head("regression")
+    recipe = tk.AutoModel.from_name(
+        "Kumo-Small", task="regression", num_estimators=2, target_transform="asinh"
+    ).recipe
+    result = head.finetune(
+        x[:24], y[:24], validation_data=(x[24:], y[24:]), inference_recipe=recipe,
+    )
+    head.save_pretrained(tmp_path)
+    estimator = tk.AutoModel.from_pretrained(tmp_path, interface="estimator").fit(x[:24], y[:24])
+    rmse = np.sqrt(np.mean((estimator.predict(x[24:]) - y[24:]) ** 2))
+    assert result.metric == "rmse" and rmse == pytest.approx(min(result.validation))
+
+
 def test_training_batches_keep_rare_classes_in_support_and_fit_only_on_support():
     # Each ID occurs only once. A query ID must always be unseen.
     x = pd.DataFrame({"id": [f"row-{i}" for i in range(25)]})

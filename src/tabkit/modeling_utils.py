@@ -84,6 +84,7 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
     config_class = None
     processing_class = None
     output_decoder = None
+    inference_recipe = None
     supports_dense_tables = True
     supports_input_grad = False
     supports_missing_values = False
@@ -295,8 +296,13 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
                 outputs[i] = result if structured else result.scores
         return tuple(outputs)
 
-    def save_pretrained(self, directory, *, processing_class=USE_SAVED, output_decoder=USE_SAVED):
+    def save_pretrained(
+        self, directory, *, processing_class=USE_SAVED, output_decoder=USE_SAVED,
+        inference_recipe=USE_SAVED,
+    ):
         """Export a head and its optional unfitted policies. Pass None to omit a policy."""
+        from .inference.recipe import head_recipe
+
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(
@@ -306,6 +312,10 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
         policies = export_policies(
             self.processing_class if processing_class is USE_SAVED else processing_class,
             self.output_decoder if output_decoder is USE_SAVED else output_decoder,
+            head_recipe(
+                self.inference_recipe if inference_recipe is USE_SAVED else inference_recipe,
+                self.config,
+            ),
         )
         metadata = {"config": payload, **policy_digests(policies)}
         tensors = {

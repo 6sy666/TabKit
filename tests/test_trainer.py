@@ -5,7 +5,7 @@ from itertools import repeat
 import numpy as np
 import pytest
 import torch
-from tiny_models import small_kumo_head
+from tiny_models import mixed_table, small_kumo_head
 
 import tabkit as tk
 
@@ -19,6 +19,95 @@ def tables():
     x = np.random.default_rng(7).normal(size=(12, 3))
     y = ["a", "b"] * 6
     return [tk.TabTask(x[:8], y[:8], x[8:n], y_query=y[8:n]) for n in (9, 11, 12)]
+
+
+@pytest.mark.parametrize("task", ["classification", "regression"])
+def test_trainer_matches_saved_estimator_before_and_after_update(task, tmp_path):
+    from dataclasses import replace
+
+    head = small_kumo_head(task)
+    x, y, q = mixed_table(task)
+    labeled = tk.TabTask(x, y, q, y_query=y[:len(q)])
+    unlabeled = replace(labeled, y_query=None)
+    classification = task == "classification"
+    processing = tk.ProcessingRecipe(
+        feature_steps=("drop_constant", "impute_median"),
+        target=None if classification else "asinh",
+        output={"temperature": 1.7} if classification else {"trim_fraction": 0.1},
+    )
+    recipe = tk.AutoModel.from_name(
+        "Kumo-Small", task=task, num_estimators=3, random_state=42,
+        weights="ignored-checkpoint", processing=processing, query_batch_size=2,
+    ).recipe
+    processor, decoder = processing.for_episode()
+    trainer = tk.Trainer(
+        head, tk.TrainingArguments(max_steps=1, learning_rate=0.001),
+        train_dataset=[labeled], eval_dataset=[labeled],
+        processing_class=processor, output_decoder=decoder, inference_recipe=recipe,
+        compute_metrics=lambda p: {"count": len(p.label_ids[0])},
+    )
+    trainable = [p.requires_grad for p in head.parameters()]
+    config, rng = head.config, torch.get_rng_state()
+    before = trainer.predict([unlabeled])
+    assert before.label_ids is None and not before.metrics
+    assert before.kind == ("probabilities" if classification else "mean")
+    assert head.training and head.config == config
+    assert [p.requires_grad for p in head.parameters()] == trainable
+    torch.testing.assert_close(torch.get_rng_state(), rng)
+    result = trainer.train()
+    assert result.steps == 1 and len(result.validation) == 2
+    output = trainer.predict([labeled])
+    assert not torch.equal(output.predictions[0], before.predictions[0])
+    assert output.metrics["test/count"] == len(q)
+    assert result.validation[-1] == pytest.approx(output.metrics["test/loss"])
+    trainer.save_model(tmp_path)
+    assert "ignored-checkpoint" not in (tmp_path / "inference_config.json").read_text()
+    fresh = tk.AutoModel.from_pretrained(tmp_path, interface="estimator").fit(x, y)
+    assert fresh.backend_.head.config.num_estimators == 3
+    if classification:
+        expected = fresh.predict_proba(q)
+        assert output.classes[0] == tuple(fresh.classes_)
+        ids = np.searchsorted(fresh.classes_, labeled.y_query)
+        loss = -np.log(expected[np.arange(len(q)), ids]).mean()
+        np.testing.assert_array_equal(output.label_ids[0], ids)
+    else:
+        expected = fresh.predict(q)
+        loss = np.square(expected - labeled.y_query).mean()
+        np.testing.assert_array_equal(output.label_ids[0], labeled.y_query)
+    assert output.metrics["test/loss"] == pytest.approx(loss)
+    np.testing.assert_allclose(output.predictions[0], expected, rtol=1e-6)
+    factory = tk.AutoModelForTabClassification if classification else tk.AutoModelForTabRegression
+    loaded = factory.from_pretrained(tmp_path)
+    assert loaded.processing_class == processor and loaded.output_decoder == decoder
+    torch.testing.assert_close(tk.Trainer(loaded).predict([unlabeled]).predictions, output.predictions)
+    replay = tk.InferenceRecipe.from_pretrained(tmp_path).build().fit(x, y)
+    np.testing.assert_array_equal(replay.predict(q), fresh.predict(q))
+    single = tk.Trainer(loaded, inference_recipe=None).predict([unlabeled])
+    torch.testing.assert_close(single.predictions[0], loaded.forward_episode(unlabeled).scores)
+    with pytest.raises(TypeError, match="raw TabTask"):
+        trainer.predict([processor(labeled, task=task)])
+
+
+def test_head_detects_mismatched_and_clears_old_inference_settings(head, tmp_path):
+    factory = tk.AutoModelForTabClassification
+    recipe = factory.from_name("Kumo-Small", num_estimators=2).recipe
+    head.save_pretrained(tmp_path, inference_recipe=recipe)
+    (tmp_path / "inference_config.json").write_text("{}")
+    with pytest.raises(ValueError, match="inference_config.json"):
+        factory.from_pretrained(tmp_path)
+    with pytest.raises(ValueError, match="inference_config.json"):
+        tk.AutoModel.from_pretrained(tmp_path, interface="estimator")
+    head.save_pretrained(tmp_path)
+    assert not (tmp_path / "inference_config.json").exists()
+    with pytest.raises(ValueError, match="no saved inference_recipe"):
+        tk.AutoModel.from_pretrained(tmp_path, interface="estimator")
+
+
+def test_inference_recipe_requires_matching_variant_and_task(head):
+    for name, task in (("Kumo-Large", "classification"), ("Kumo-Small", "regression")):
+        recipe = tk.AutoModel.from_name(name, task=task).recipe
+        with pytest.raises(ValueError, match="does not match"):
+            tk.Trainer(head, inference_recipe=recipe)
 
 
 def test_trainer_batches_finite_tasks_and_weights_loss_by_query_count(head):
@@ -271,12 +360,14 @@ def test_trainer_hub_exports_only_selected_model(tmp_path, monkeypatch, head):
 
         def upload_folder(self, *, repo_id, folder_path, allow_patterns, revision, commit_message):
             assert set(allow_patterns) == {
-                "config.json", "model.safetensors", "processor_config.json", "decoder_config.json"
+                "config.json", "model.safetensors", "processor_config.json", "decoder_config.json",
+                "inference_config.json",
             }
             assert not (folder_path / "trainer_log.jsonl").exists()
             reloaded = tk.AutoModelForTabClassification.from_pretrained(folder_path)
             assert reloaded.processing_class == processor
             assert reloaded.output_decoder == decoder
+            assert reloaded.inference_recipe.execution["num_estimators"] == 3
             torch.testing.assert_close(reloaded.state_dict(), before)
             uploads.append((repo_id, revision, self.token))
             return "commit"
@@ -292,6 +383,7 @@ def test_trainer_hub_exports_only_selected_model(tmp_path, monkeypatch, head):
     trainer = tk.Trainer(
         head, args, train_dataset=tables(), eval_fn=lambda _: 1.0,
         processing_class=processor, output_decoder=decoder,
+        inference_recipe=tk.AutoModel.from_name("Kumo-Small", num_estimators=3).recipe,
     )
     assert trainer.train().best_step == 0
     assert uploads == [("team/test", "v1", None)]

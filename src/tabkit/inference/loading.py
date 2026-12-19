@@ -19,6 +19,17 @@ def resolve_device(device):
     return device
 
 
+def check_head_config(name, task, config):
+    """Validate both portable checkpoints and in-memory training heads."""
+    from ..auto import native_family
+
+    family = native_family(name)
+    if family is None or config.model_type != family.config.model_type or config.task != task:
+        raise ValueError("Pretrained bundle does not match this family and task")
+    if any(getattr(config, key, None) != value for key, value in family.config_defaults.items()):
+        raise ValueError("Pretrained bundle does not match this model variant")
+
+
 def network_reuse(preset, params, cache_device, *, sequential, share_weights=True):
     """Choose safe module sharing for a temporary context or benchmark fit.
 
@@ -45,6 +56,7 @@ def load_inference_head(
     seed=0,
     weights_dir=None,
     pretrained_dir=None,
+    source_head=None,
     weights=None,
     weight_options=None,
     attention_backend="native",
@@ -125,16 +137,18 @@ def load_inference_head(
 
     path = None
     total = num_estimators
-    if pretrained_dir is not None:
+    trained = pretrained_dir is not None or source_head is not None
+    if trained:
         if weights is not None or weights_dir is not None:
             raise ValueError("A pretrained bundle already contains weights")
         from ..auto import AutoConfig
 
-        saved = AutoConfig.from_pretrained(pretrained_dir)
-        if saved.model_type != family.config.model_type or saved.task != task:
-            raise ValueError("Pretrained bundle does not match this family and task")
-        if any(getattr(saved, key, None) != value for key, value in family.config_defaults.items()):
-            raise ValueError("Pretrained bundle does not match this model variant")
+        if source_head is not None and pretrained_dir is not None:
+            raise ValueError("Supply only one source for the trained weights")
+        saved = (
+            source_head.config if source_head is not None else AutoConfig.from_pretrained(pretrained_dir)
+        )
+        check_head_config(name, task, saved)
         if total is None and preset.checkpoint_num_estimators is not None:
             total = saved.num_estimators
     elif total is None and preset.checkpoint_num_estimators is not None:
@@ -203,14 +217,26 @@ def load_inference_head(
     for key in operator_overrides:
         if not hasattr(family.config, key):
             raise ValueError(f"{name} has no replaceable {FUSION_OPTIONS[key]}")
-    if pretrained_dir is None and (preset.readonly_support_modules or preset.readonly_context_modules):
+    if not trained and (preset.readonly_support_modules or preset.readonly_context_modules):
         checkpoint_options += tuple(operator_overrides.items())
-    if pretrained_dir is not None:
-        head = factory.from_pretrained(
-            pretrained_dir, device=device, attention_backend=attention_backend,
+    if trained:
+        settings = dict(
+            attention_backend=attention_backend,
             kv_cache_dtype=kv_cache_dtype, fp8_query_scaling=fp8_query_scaling,
             fp8_min_context=fp8_min_context, query_chunk_size=query_chunk_size,
-        ).requires_grad_(False)
+        )
+        if source_head is None:
+            head = factory.from_pretrained(pretrained_dir, device=device, **settings)
+        else:
+            # Rebuild the inference modules as on reload. A fit can change buffers,
+            # precision and operators, so never freeze or mutate the optimizer's model.
+            config = replace(saved, **{k: v for k, v in settings.items() if v is not None})
+            with torch.random.fork_rng(devices=[]):
+                head = factory.from_config(config)
+            state = {k: v.clone() for k, v in source_head.state_dict().items()}
+            head.load_state_dict(state, assign=True)
+            head.to(resolve_device(device)).eval()
+        head.requires_grad_(False)
         head.config = replace(head.config, seed=seed, num_estimators=total)
     else:
         head = frozen_checkpoint_head(
@@ -324,6 +350,7 @@ def load_profile_head(
     reference_weights=False,
     readonly_modules=(),
     reuse=False,
+    source_head=None,
 ):
     """Load the native network, then size its context using the live device budget."""
     if query_limit not in (None, "auto") and (
@@ -345,6 +372,7 @@ def load_profile_head(
         seed=seed,
         weights_dir=params.get("weights_dir"),
         pretrained_dir=params.get("pretrained_dir"),
+        source_head=source_head,
         weights=params.get("weights"),
         weight_options=params.get("weight_options"),
         attention_backend=params.get("attention_backend", "native"),

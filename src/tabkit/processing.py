@@ -10,14 +10,16 @@ import torch
 from .batch import TabBatch, TabEpisode, tensor_targets
 from .preprocessing.features import feature_steps
 from .preprocessing.numerical import finite_stats, std_from_variance
+from .preprocessing.targets import TensorTarget, tensor_target_steps
 from .processing_config import PreprocessingConfig
 from .processing_io import PROCESSOR_FILE, ProcessingPolicy
+from .processors import Sequential
 from .tab_tensor import TabTensor
 from .task import (
     TabSchema,
     TabTask,
-    classification_labels,
     context_labels,
+    query_label_ids,
     regression_targets,
 )
 
@@ -38,12 +40,14 @@ class TabProcessor(ProcessingPolicy):
     missing: str = "median"
     clip: float | None = None
     standardize_targets: bool = True
+    target_transform: str | tuple[str, ...] | Sequential | None = None
     target_min_scale: float = 0.0
     preprocessing: PreprocessingConfig | dict | None = None
     seed: int = 0
 
     def __post_init__(self):
         object.__setattr__(self, "feature_steps", feature_steps(self.feature_steps))
+        object.__setattr__(self, "target_transform", tensor_target_steps(self.target_transform))
         if isinstance(self.preprocessing, dict):
             object.__setattr__(self, "preprocessing", PreprocessingConfig(**self.preprocessing))
         if self.preprocessing is not None and not isinstance(
@@ -103,6 +107,8 @@ class TabProcessor(ProcessingPolicy):
             raise ValueError(f"Unknown task {task!r}")
         if not isinstance(table, TabTask):
             raise TypeError("TabProcessor.encode expects a TabTask")
+        if self.target_transform and task != "regression":
+            raise ValueError("target_transform requires a regression task")
         episode = _encode(table, task, self)
         if self.preprocessing is None:
             return episode
@@ -225,10 +231,7 @@ def _classification_targets(task, rows, queries, device):
     labels, codes = np.unique(context_labels(task.y_context, rows), return_inverse=True)
     target = None
     if task.y_query is not None:
-        query = classification_labels(task.y_query, queries)
-        ids = pd.Index(labels).get_indexer(query)
-        if (ids < 0).any():
-            raise ValueError("Query labels include a class absent from the context")
+        ids = query_label_ids(task.y_query, queries, labels)
         target = torch.as_tensor(ids, device=device)
     return torch.as_tensor(codes, device=device), target, tuple(labels)
 
@@ -241,6 +244,11 @@ def _regression_targets(task, rows, queries, device, processor):
 
     support = values(task.y_context, rows)
     target = None if task.y_query is None else values(task.y_query, queries)
+    fitted = None
+    if processor.target_transform:
+        support, fitted = TensorTarget.fit_transform(support, processor.target_transform)
+        if target is not None:
+            target = fitted.transform(target)
     if processor.standardize_targets:
         center, std = support.mean(), support.std(correction=0)
         scale = torch.where((std > 0) & (std >= processor.target_min_scale), std, 1.0)
@@ -249,7 +257,7 @@ def _regression_targets(task, rows, queries, device, processor):
             target = (target - center) / scale
     else:
         center, scale = support.new_zeros(()), support.new_ones(())
-    return support.float(), None if target is None else target.float(), (center, scale)
+    return support.float(), None if target is None else target.float(), (center, scale), fitted
 
 
 def _features(task, processor):
@@ -322,5 +330,5 @@ def _encode(task, kind, processor):
     if kind == "classification":
         y, target, classes = _classification_targets(task, rows, queries, x.device)
         return TabEpisode(x, y, mask, target, classes)
-    y, target, stats = _regression_targets(task, rows, queries, x.device, processor)
-    return TabEpisode(x, y, mask, target, (), stats)
+    y, target, stats, fitted = _regression_targets(task, rows, queries, x.device, processor)
+    return TabEpisode(x, y, mask, target, (), stats, fitted)

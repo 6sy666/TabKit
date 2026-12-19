@@ -3,8 +3,12 @@
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
+
+if TYPE_CHECKING:
+    from .preprocessing.targets import TensorTarget
 
 
 @dataclass(frozen=True)
@@ -22,6 +26,7 @@ class TabEpisode:
     y_query: torch.Tensor | None
     classes: tuple
     target_stats: tuple[torch.Tensor, torch.Tensor] | None = None
+    target_transform: "TensorTarget | None" = None
 
     @property
     def query_rows(self):
@@ -37,6 +42,7 @@ class TabEpisode:
             move(self.x), move(self.y_context), move(self.categorical),
             None if self.y_query is None else move(self.y_query), self.classes,
             None if self.target_stats is None else tuple(map(move, self.target_stats)),
+            None if self.target_transform is None else move(self.target_transform),
         )
 
 
