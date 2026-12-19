@@ -9,12 +9,17 @@ from ._validation import label_vector, targets
 
 
 def _index(*values):
-    indexes = [
-        obj.index
-        for obj in values
-        if isinstance(obj, (pd.Series, pd.DataFrame, OOFResult))
-        and obj.index is not None
-    ]
+    indexes = []
+    for value in values:
+        if isinstance(value, OOFResult):
+            if value.index is not None:
+                indexes.append(value.index)
+            parts = (value.predictions, value.fold_ids)
+        else:
+            parts = (value,)
+        indexes.extend(
+            part.index for part in parts if isinstance(part, (pd.Series, pd.DataFrame))
+        )
     if not indexes:
         return None
     if any(not i.equals(indexes[0]) for i in indexes[1:]):
@@ -32,20 +37,15 @@ def _outputs(y, predictions, classes):
             folds.shape != (len(y),)
             or folds.dtype.kind not in "iu"
             or (folds < 0).any()
+            or (predictions.index is not None and len(predictions.index) != len(y))
         ):
             raise ValueError("OOF predictions must cover every row.")
+        if not folds.size or (folds == folds[0]).all():
+            raise ValueError("Complete OOF predictions require at least two folds.")
         classes = predictions.classes
         predictions = predictions.predictions
-    if isinstance(predictions, pd.DataFrame):
-        columns = predictions.columns
-        if classes is None:
-            classes = columns
-        if not columns.is_unique or len(classes) != len(columns):
-            raise ValueError("Expected one probability column per class.")
-        order = columns.get_indexer(classes)
-        if (order < 0).any():
-            raise ValueError("Probability columns must match classes.")
-        predictions = predictions.iloc[:, order]
+    if classes is None and isinstance(predictions, pd.DataFrame):
+        classes = predictions.columns
     if classes is None:
         if np.ndim(predictions) == 2:
             raise ValueError("Specify classes in probability column order.")
@@ -57,6 +57,17 @@ def _outputs(y, predictions, classes):
 
     labels = label_vector(classes, "Classes")
     actual = label_vector(y, "Targets")
+    if isinstance(predictions, pd.DataFrame):
+        columns = predictions.columns
+        if not columns.is_unique or len(labels) != len(columns):
+            raise ValueError("Expected one probability column per class.")
+        # Use exact labels. IntervalIndex.get_indexer also matches interior points.
+        positions = {label: i for i, label in enumerate(columns)}
+        try:
+            order = [positions[label] for label in labels]
+        except KeyError as error:
+            raise ValueError("Probability columns must match classes.") from error
+        predictions = predictions.iloc[:, order]
     lookup = {label: j for j, label in enumerate(labels)}
     if len(labels) < 2 or len(lookup) != len(labels):
         raise ValueError("Provide at least two distinct classes.")

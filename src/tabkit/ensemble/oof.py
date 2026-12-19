@@ -5,6 +5,7 @@
 # TabKit's weight solver in weights.py, adapted from Lattice.
 # See docs/extensions/oof.md#references for upstream revisions.
 
+from copy import deepcopy
 from dataclasses import dataclass
 from numbers import Integral
 
@@ -44,7 +45,7 @@ def _rows(X, positions):
     if isinstance(X, (pd.DataFrame, pd.Series)):
         return X.iloc[positions]
     if isinstance(X, (list, tuple)):
-        return [X[i] for i in positions]
+        return [deepcopy(X[i]) for i in positions]
     return X[positions]
 
 

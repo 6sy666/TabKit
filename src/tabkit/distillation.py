@@ -3,11 +3,11 @@
 # Inspired by TabTune's cross-fitted teachers and AutoGluon's soft targets.
 # See docs/extensions/prediction-tools.md#references for the source revisions.
 
+from copy import deepcopy
 from numbers import Integral, Real
 
 import numpy as np
 import pandas as pd
-from sklearn.base import is_classifier, is_regressor
 from sklearn.utils.validation import has_fit_parameter
 
 from .ensemble.oof import _fresh_clone, _rows, _targets
@@ -44,16 +44,24 @@ def distill(
     if len(X) != len(actual):
         raise ValueError("Expected one target and teacher output per input row.")
     model = _fresh_clone(student)
+    # Older scikit-learn estimators advertise their task via _estimator_type.
+    tags = getattr(model, "__sklearn_tags__", None)
+    kind = tags().estimator_type if tags else getattr(model, "_estimator_type", None)
     alpha = float(alpha)
     if labels is None:
-        if is_classifier(model):
+        if kind not in (None, "regressor") or not callable(
+            getattr(model, "predict", None)
+        ):
             raise TypeError("Point predictions require a regression student.")
         blended = (1 - alpha) * actual + alpha * values
         if not np.isfinite(blended).all():
             raise ValueError("Blended regression targets must be finite.")
-        return model.fit(X, blended)
+        # Some estimators center their training data in place (copy_X=False).
+        return model.fit(deepcopy(X), blended)
 
-    if is_regressor(model) or not has_fit_parameter(model, "sample_weight"):
+    if kind not in (None, "classifier") or not has_fit_parameter(
+        model, "sample_weight"
+    ):
         raise TypeError("A classification student must accept sample_weight in fit.")
     if len(np.unique(ids)) != len(labels):
         raise ValueError("Training labels must cover all teacher classes.")

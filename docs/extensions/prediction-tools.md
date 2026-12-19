@@ -88,7 +88,9 @@ averages. Compare models using the same rows and bin definitions.
 
 Pass `prediction_sets=` from a [conformal classifier](conformal-prediction.md)
 to get coverage, mean size, empty and singleton rates, and a `coverage`
-table by set size. Supply collections of class labels for each row.
+table by set size. Pass the output of `predict_sets()`. A Boolean matrix from
+`predict_mask()` encodes membership by column and cannot be used as label sets.
+For Boolean classes, pass a list of label collections, one per row.
 
 ```python
 from sklearn.datasets import load_diabetes
@@ -121,8 +123,9 @@ of regression predictions, a probability DataFrame with labeled columns or
 a probability matrix with explicit `classes=` in column order. A single
 vector always means regression. Supply both probability columns for binary
 classification. Keep rows in order. Indexed inputs must match and arrays are
-positional. Partial OOF results are rejected. For time splits, explicitly
-subset every input to the same covered rows before passing arrays.
+positional. Complete OOF results must cover every row across at least two
+folds. For time splits, subset every input to the same covered rows before
+passing arrays.
 
 The functions cannot establish how cached predictions were produced.
 Use teachers that did not see the corresponding target during fitting,

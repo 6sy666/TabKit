@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 import numpy as np
+import pandas as pd
 
 from ._validation import finite_array, interval_bounds, label_vector, targets
 
@@ -46,6 +47,16 @@ def prediction_set_metrics(y_true, prediction_sets):
 
 def _set_details(y_true, prediction_sets, classes=None):
     actual = label_vector(y_true, "Labels")
+    if isinstance(prediction_sets, pd.DataFrame):
+        prediction_sets = prediction_sets.to_numpy()
+    # Boolean masks compare equal to integer labels 0 and 1 in Python sets.
+    mask_error = (
+        "Supply label collections from predict_sets() instead of a Boolean mask."
+    )
+    if isinstance(prediction_sets, np.ndarray) and prediction_sets.dtype.kind == "b":
+        raise ValueError(mask_error)
+    allowed = classes if classes is not None else set(actual)
+    boolean_labels = any(isinstance(v, (bool, np.bool_)) for v in allowed)
     try:
         rows = list(prediction_sets)
     except TypeError as error:
@@ -65,6 +76,8 @@ def _set_details(y_true, prediction_sets, classes=None):
                 "Each prediction set must be a collection of labels."
             ) from error
         values = label_vector(values, "Predicted labels", allow_empty=True)
+        if not boolean_labels and any(isinstance(v, (bool, np.bool_)) for v in values):
+            raise ValueError(mask_error)
         labels = set(values)
         if len(labels) != len(values):
             raise ValueError("Prediction sets must contain distinct labels.")

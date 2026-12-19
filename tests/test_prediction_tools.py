@@ -6,11 +6,13 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.base import BaseEstimator
+from sklearn.cluster import KMeans
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.linear_model import LinearRegression, LogisticRegression
 from sklearn.metrics import log_loss
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.neighbors import KNeighborsClassifier
+from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 from tiny_models import mixed_table
 
@@ -366,3 +368,111 @@ def test_constant_radius_roundoff_does_not_create_width_groups():
     r = tk.uncertainty_report(points, points, intervals=bounds, n_bins=5)
     assert r.coverage["count"].tolist() == [len(points)]
     assert r.coverage["coverage"].tolist() == [1.0]
+
+
+@pytest.mark.parametrize("as_list", [False, True])
+def test_binary_inclusion_mask_cannot_pass_as_label_sets(as_list):
+    mask = np.array([[False, True], [True, False]])
+    sets = mask.tolist() if as_list else mask
+    with pytest.raises(ValueError, match="predict_sets"):
+        tk.uncertainty_report([0, 1], np.eye(2), classes=[0, 1], prediction_sets=sets)
+
+
+def test_prediction_sets_accept_boolean_labels_and_dataframe_rows():
+    y = [False, True]
+    r = tk.uncertainty_report(
+        y, np.eye(2), classes=y, prediction_sets=[[True], [False]]
+    )
+    assert r.metrics["coverage"] == 0
+    sets = pd.DataFrame([["a"], ["b"]])
+    assert prediction_set_metrics(["a", "b"], sets).coverage == 1
+
+
+def test_bin_count_does_not_overflow_narrow_integer():
+    r = tk.uncertainty_report([0, 1], np.eye(2), classes=[0, 1], n_bins=np.int8(127))
+    assert len(r.reliability) == 127
+    assert r.reliability.iloc[-1]["count"] == 2
+
+
+@pytest.mark.parametrize("tool", [tk.label_quality, tk.uncertainty_report])
+def test_interval_columns_need_exact_class_labels(tool):
+    columns = pd.IntervalIndex.from_breaks([0, 1, 2])
+    p = pd.DataFrame([[0.5, 0.5]], columns=columns)
+    with pytest.raises(ValueError, match="columns"):
+        tool([0.1], p, classes=[0.1, 0.2])
+    tool([columns[0]], p)
+
+
+def test_oof_payload_indices_and_fold_count():
+    y = pd.Series([0, 1])
+    p = pd.DataFrame(np.eye(2), index=[1, 0])
+    folds = np.array([0, 1])
+    oof = tk.OOFResult(p, folds, folds, None, None)
+    with pytest.raises(ValueError, match="indices"):
+        tk.label_quality(y, oof)
+    with pytest.raises(ValueError, match="indices"):
+        tk.distill(DummyClassifier(), y.to_frame(), y, oof)
+    oof = tk.OOFResult(np.eye(2), pd.Series(folds, index=[1, 0]), folds, None, None)
+    with pytest.raises(ValueError, match="indices"):
+        tk.uncertainty_report(y, oof)
+    oof = tk.OOFResult(np.eye(2), np.zeros(2, dtype=int), folds, None, None)
+    with pytest.raises(ValueError, match="two folds"):
+        tk.label_quality(y, oof)
+
+
+def test_oof_rejects_reversed_series_index_before_fitting():
+    x = pd.Series(range(6))
+    with pytest.raises(ValueError, match="index"):
+        tk.oof_predict(DummyRegressor(), x, x.iloc[::-1], cv=2)
+
+
+@pytest.mark.parametrize("model", [StandardScaler(), KMeans(n_clusters=2)])
+def test_regression_student_must_predict_targets(model):
+    with pytest.raises(TypeError, match="regression"):
+        tk.distill(model, [[1], [2]], [0, 1], [0.2, 0.9])
+
+
+@pytest.mark.parametrize("frame", [False, True])
+def test_in_place_regression_student_does_not_modify_features(frame):
+    X = np.arange(8.0)[:, None]
+    if frame:
+        X = pd.DataFrame(X)
+    original = X.copy()
+    y = np.arange(8.0)
+    fitted = tk.distill(LinearRegression(copy_X=False), X, y, y)
+    np.testing.assert_array_equal(X, original)
+    np.testing.assert_allclose(fitted.predict(X), y, atol=1e-12)
+
+
+def test_datetime_and_nat_are_not_point_predictions():
+    dates = np.array(["NaT", "2026-01-01"], dtype="datetime64[D]")
+    with pytest.raises(ValueError, match="finite"):
+        tk.uncertainty_report([0, 1], dates)
+
+
+def test_regression_student_cannot_mutate_list_rows():
+    class Student(BaseEstimator):
+        def fit(self, X, y):
+            X[0][0] = 0
+            self.mean_ = np.mean(y)
+            return self
+
+        def predict(self, X):
+            return np.full(len(X), self.mean_)
+
+    X = [[1.0], [2.0]]
+    model = tk.distill(Student(), X, [1, 2], [2, 3])
+    assert X == [[1.0], [2.0]]
+    np.testing.assert_allclose(model.predict(X), [2, 2])
+
+
+def test_expanded_list_rows_are_independent():
+    class Student(DummyClassifier):
+        def fit(self, X, y, sample_weight=None):
+            X[0][0] = 0
+            assert X[1][0] == 1
+            return super().fit(X, y, sample_weight=sample_weight)
+
+    X = [[1.0], [2.0]]
+    tk.distill(Student(), X, [0, 1], [[0.8, 0.2], [0.1, 0.9]], classes=[0, 1])
+    assert X == [[1.0], [2.0]]

@@ -24,7 +24,7 @@ def _numbers(values, name):
 
 def _check_rows(X, values):
     if (
-        isinstance(X, pd.DataFrame)
+        isinstance(X, (pd.Series, pd.DataFrame))
         and isinstance(values, (pd.Series, pd.DataFrame))
         and not values.index.equals(X.index)
     ):

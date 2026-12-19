@@ -109,6 +109,7 @@ def uncertainty_report(
         or not 1 <= n_bins <= 1000
     ):
         raise ValueError("n_bins must be an integer from 1 to 1000.")
+    n_bins = int(n_bins)
     _index(y_true, predictions, prediction_sets, intervals)
     y, values, labels, ids = _outputs(y_true, predictions, classes)
     coverage = None
