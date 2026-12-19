@@ -42,6 +42,8 @@ probabilities = model.predict_proba(X_val)
 |---|---|
 | `RandomContext(size, seed=None)` | Samples without replacement and preserves input order. Defaults to the model seed. |
 | `StratifiedContext(size, seed=None)` | Allocates rows in proportion to class frequencies, with at least one per class. Raises if the budget is too small. |
+| [`QuantileContext(size, seed=None, bins=10)`](extensions/context-tools.md) | Samples regression rows proportionally across target quantile bins. |
+| [`KMeansContext(size, seed=None)`](extensions/context-tools.md) | Samples real rows from feature clusters on CPU, within each class for classification. |
 | `IndexContext([5, 1, 8])` | Takes unique zero-based positions in the order given. |
 | `RecentContext(size, time_column=None)` | Takes the last rows. With a time column, sorts stably by time first and keeps that column. Missing times are invalid. |
 
@@ -70,7 +72,7 @@ print(model.inference_info()["context_rows"])  # (64, 64, 64)
 probabilities = model.predict_proba(X_val)
 ```
 
-The sampling seeds are 7, 8 and 9. Support sets can overlap. The model seed stays fixed. Use a random, stratified or custom sampling policy with `num_contexts > 1`. More contexts increase fit work and cache memory. For multiple contexts, `context_indices_` returns a tuple of position arrays. Use `model.context_estimators_[i]` to inspect one cache, prepare queries, read attention or obtain member scores and logits.
+The sampling seeds are 7, 8 and 9. Support sets can overlap. The model seed stays fixed. Use a random, stratified, quantile, k-means or custom sampling policy with `num_contexts > 1`. More contexts increase fit work and cache memory. For multiple contexts, `context_indices_` returns a tuple of position arrays. Use `model.context_estimators_[i]` to inspect one cache, prepare queries, read attention or obtain member scores and logits.
 
 ### Sample a stream
 

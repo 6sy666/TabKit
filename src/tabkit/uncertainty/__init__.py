@@ -1,5 +1,6 @@
 """Calibration and evaluation for fitted tabular estimators."""
 
+from .comparison import PairedComparison, paired_comparison
 from .conformal import ConformalClassifier, ConformalRegressor
 from .metrics import (
     IntervalMetrics,
@@ -14,10 +15,12 @@ __all__ = [
     "ConformalClassifier",
     "ConformalRegressor",
     "IntervalMetrics",
+    "PairedComparison",
     "PredictionSetMetrics",
     "UncertaintyReport",
     "interval_metrics",
     "label_quality",
+    "paired_comparison",
     "prediction_set_metrics",
     "uncertainty_report",
 ]

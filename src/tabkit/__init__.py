@@ -29,7 +29,11 @@ _MODULES = {
     "diagnostics": ("record_inference",),
     "distributions": ("PredictiveDistribution",),
     "distillation": ("distill",),
-    "uncertainty": ("UncertaintyReport", "label_quality", "uncertainty_report"),
+    "explain": ("context_influence",),
+    "uncertainty": (
+        "PairedComparison", "UncertaintyReport", "label_quality",
+        "paired_comparison", "uncertainty_report",
+    ),
     "ensemble": (
         "CalibratedClassifier", "OOFClassifierEnsemble", "OOFRegressorEnsemble",
         "OOFResult", "ProbabilityCalibrator", "mix_distributions", "oof_predict",
@@ -60,6 +64,7 @@ _MODULES = {
         "QueryContextSelector", "NearestContext", "ContextIndex", "RetrievalContext",
         "FittedQueryContext",
         "ContextSelector", "IndexContext", "RandomContext", "StratifiedContext", "RecentContext",
+        "QuantileContext", "KMeansContext",
     ),
     "catalog": ("list_models", "model_info", "register_model"),
     "processing": ("TabProcessor",),
