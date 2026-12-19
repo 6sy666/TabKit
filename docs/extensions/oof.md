@@ -129,6 +129,9 @@ Validation folds must cover each row once. Only `oof_predict` accepts
 rows receive `fold_ids == -1` and NaN outputs. Exclude them from downstream
 fits and ensure the splitter respects time order and any required gap.
 
+Use the complete result to [review labels or train a student](prediction-tools.md).
+For indexed inputs, `index` records the original row order.
+
 ## References
 
 - **Out-of-fold predictions and embeddings.** Google Research's TabFM computes

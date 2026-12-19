@@ -35,6 +35,16 @@ def interval_metrics(y_true, intervals):
 
 def prediction_set_metrics(y_true, prediction_sets):
     """Return empirical coverage, mean size, and empty and singleton set rates."""
+    covered, sizes = _set_details(y_true, prediction_sets)
+    return PredictionSetMetrics(
+        float(covered.mean()),
+        float(sizes.mean()),
+        float((sizes == 0).mean()),
+        float((sizes == 1).mean()),
+    )
+
+
+def _set_details(y_true, prediction_sets, classes=None):
     actual = label_vector(y_true, "Labels")
     try:
         rows = list(prediction_sets)
@@ -51,18 +61,16 @@ def prediction_set_metrics(y_true, prediction_sets):
                 raise TypeError("a label is not a collection")
             values = row if isinstance(row, np.ndarray) else list(row)
         except TypeError as error:
-            raise ValueError("Each prediction set must be a collection of labels.") from error
+            raise ValueError(
+                "Each prediction set must be a collection of labels."
+            ) from error
         values = label_vector(values, "Predicted labels", allow_empty=True)
         labels = set(values)
         if len(labels) != len(values):
             raise ValueError("Prediction sets must contain distinct labels.")
+        if classes is not None and not labels.issubset(classes):
+            raise ValueError("Prediction sets contain an unknown class.")
         covered.append(actual_label in labels)
         sizes.append(len(labels))
 
-    sizes = np.asarray(sizes)
-    return PredictionSetMetrics(
-        float(np.mean(covered)),
-        float(sizes.mean()),
-        float((sizes == 0).mean()),
-        float((sizes == 1).mean()),
-    )
+    return np.asarray(covered), np.asarray(sizes)

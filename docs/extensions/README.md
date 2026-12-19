@@ -7,6 +7,7 @@ Choose an application below. Each guide includes a runnable example and explains
 | Goal | Guide | Start with |
 |---|---|---|
 | Generate out-of-fold predictions, calibrate or blend models | [Out-of-fold learning](oof.md) | Cloneable classifiers or regressors |
+| Review labels, report uncertainty or distill a student | [Prediction tools](prediction-tools.md) | Held-out probabilities or point predictions |
 | Construct prediction sets or intervals | [Conformal prediction](conformal-prediction.md) | A fitted model and separate calibration rows |
 | Adjust a binary decision threshold | [Binary classification](binary-decision-threshold.md) | A fitted classifier and a fixed cutoff or validation labels |
 | Predict more classes than a model supports | [Many-class classification](many-class.md) | A cloneable classifier with `predict_proba` |

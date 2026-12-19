@@ -37,6 +37,7 @@ class OOFResult:
     classes: np.ndarray | None
     estimator: object | None
     embeddings: np.ndarray | None
+    index: pd.Index | None = None
 
 
 def _rows(X, positions):
@@ -142,11 +143,16 @@ def _estimator_ids(template):
             pending.extend(value.get_params(deep=False).values())
 
 
-def _fit(template, X, y, categorical_columns):
+def _fresh_clone(template):
     model = clone(template)
     # FrozenEstimator returns itself from clone and ignores fit, even in a pipeline.
     if not set(_estimator_ids(template)).isdisjoint(_estimator_ids(model)):
-        raise ValueError("Each fold needs a fresh clone of every estimator.")
+        raise ValueError("Each fit needs a fresh clone of every estimator.")
+    return model
+
+
+def _fit(template, X, y, categorical_columns):
+    model = _fresh_clone(template)
     kwargs = {}
     if categorical_columns is not None and has_fit_parameter(
         model, "categorical_columns"
@@ -239,6 +245,8 @@ def oof_predict(
     if return_embeddings and not callable(getattr(estimator, "get_embeddings", None)):
         raise TypeError("Embedding extraction requires get_embeddings.")
     classification = task == "classification"
+    indexed = X if isinstance(X, (pd.Series, pd.DataFrame)) else y
+    index = indexed.index.copy() if isinstance(indexed, (pd.Series, pd.DataFrame)) else None
     y = _targets(X, y, classification)
     classes, ids, folds = _folds(
         X, y, classification, cv, groups, random_state, allow_partial
@@ -249,7 +257,7 @@ def oof_predict(
     full = _fit(estimator, X, y, categorical_columns) if refit else None
     if refit and classification:
         _class_order(FittedClassifierEnsemble([full]), classes)
-    return OOFResult(predictions, ids, classes, full, vectors)
+    return OOFResult(predictions, ids, classes, full, vectors, index)
 
 
 class _CrossFitted(BaseEstimator):

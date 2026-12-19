@@ -59,6 +59,7 @@ export const sidebar = [
       page('TabEBM', 'extensions/tabebm'),
       page('Fitted ensembles', 'extensions/fitted-ensemble'),
       page('Out-of-fold learning', 'extensions/oof'),
+      page('Prediction tools', 'extensions/prediction-tools'),
       page('Ensemble weights', 'extensions/ensemble-weights'),
       page('Ensemble disagreement', 'extensions/ensemble-disagreement'),
       page('Adaptive ensembles', 'extensions/adaptive-ensemble'),
