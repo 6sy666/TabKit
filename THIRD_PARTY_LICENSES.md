@@ -51,6 +51,7 @@ by the Soda team at Inria.
 | Model | Upstream source | License and attribution files |
 |---|---|---|
 | Causilo, Causilo-1.5 | [nums-ai/causilo](https://github.com/nums-ai/causilo) | [Shared Apache-2.0](src/tabkit/models/_causilo/LICENSE), [shared notice](src/tabkit/models/_causilo/NOTICE), [1.0 license](src/tabkit/models/causilo/LICENSE) and [notice](src/tabkit/models/causilo/NOTICE), [1.5 license](src/tabkit/models/causilo_1_5/LICENSE) and [notice](src/tabkit/models/causilo_1_5/NOTICE) |
+| EXAONE-Tabular-1.5 | [LG AI Research](https://github.com/LGAI-Research/EXAONE-Tabular/tree/4e9b5fb) | [BSD-3-Clause-LG AI Research License](src/tabkit/models/exaone_tabular_1_5/LICENSE), [notice](src/tabkit/models/exaone_tabular_1_5/NOTICE) |
 | EXAONE-Tabular | [LG AI Research](https://github.com/LGAI-Research/EXAONE-Tabular) | [BSD-3-Clause-LG AI Research License](src/tabkit/models/exaone_tabular/LICENSE), [notice](src/tabkit/models/exaone_tabular/NOTICE), [third-party notices](src/tabkit/models/exaone_tabular/THIRD_PARTY_NOTICES.md) |
 | FTFM | [ftfm-official](https://github.com/machinelearningnuremberg/ftfm-official) | [Apache-2.0](src/tabkit/models/ftfm/LICENSE-FTFM) |
 | Inpriora | [ai-for-data/inpriora](https://github.com/ai-for-data/inpriora) | [Apache-2.0](src/tabkit/models/inpriora/LICENSE), [notice](src/tabkit/models/inpriora/NOTICE), [third-party notices](src/tabkit/models/inpriora/THIRD_PARTY_NOTICES.md) |
@@ -72,6 +73,7 @@ by the Soda team at Inria.
 | TabPFN-3.5, TabPFN-3.5-Fast | [Prior Labs](https://github.com/PriorLabs/TabPFN) | [Apache-2.0](src/tabkit/models/tabpfn_v3_5/LICENSE), [notice](src/tabkit/models/tabpfn_v3_5/NOTICE), [third-party notices](src/tabkit/models/tabpfn_v3_5/THIRD-PARTY-NOTICES.md) |
 | TabSil-1.5 | [Aiden-Jeon/tabsil](https://github.com/Aiden-Jeon/tabsil) | [Apache-2.0](src/tabkit/models/tabsil_1_5/LICENSE), [notice](src/tabkit/models/tabsil_1_5/NOTICE), [TabICL BSD-3-Clause](src/tabkit/models/tabsil_1_5/TabICL-BSD-3-Clause.txt) |
 | TabSwift | [LAMDA-Tabular/TabSwift](https://github.com/LAMDA-Tabular/TabSwift) | [MIT](src/tabkit/models/tabswift/LICENSE), [notice](src/tabkit/models/tabswift/NOTICE) |
+| Xiaomi-TabLDM-2 | [Xiaomi Research](https://github.com/xiaomi-research/xiaomi-tabldm/tree/544706e) | [Apache-2.0](src/tabkit/models/tabldm/LICENSE-Xiaomi.txt), [notice](src/tabkit/models/tabldm_v2/NOTICE) |
 | Xiaomi-TabLDM | [Xiaomi Research](https://github.com/xiaomi-research/xiaomi-tabldm) | [Apache-2.0](src/tabkit/models/tabldm/LICENSE-Xiaomi.txt) |
 
 **Built with StableAI LimiX** — Section 10 of the [LimiX license](src/tabkit/models/limix_2/LICENSE) sets out additional attribution and model naming requirements.

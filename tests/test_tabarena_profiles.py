@@ -144,7 +144,11 @@ def test_profile_reaches_validation_warmup_and_refit(arena_model, name):
         "refit_member_batch_size", recipe["member_batch_size"]
     )
     assert validation["defer_preprocessing"] == (recipe["validation_context"] == "raw")
-    assert not validation["cache_context"] and not warmup["cache_context"]
+    # TabLDM v2 fits and replays every fold separately, matching its SDK's
+    # BF16 attention shapes. Other profiles keep validation contexts uncached.
+    cached_folds = name == "Xiaomi-TabLDM-2"
+    assert validation["cache_context"] is cached_folds
+    assert warmup["cache_context"] is cached_folds
     assert validation["cache_device"] == "cpu_members"
     assert refit["cache_context"] and refit["cache_device"] == "cpu_members"
     assert (

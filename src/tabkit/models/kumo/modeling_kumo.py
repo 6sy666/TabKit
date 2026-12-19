@@ -16,9 +16,13 @@ from .processing_kumo import KumoContext
 
 
 class KumoNetwork(nn.Module):
+    row_class = RowEmbedding
+    icl_class = ICLBlock
+    head_class = MLPReadout
+
     def __init__(self, config):
         super().__init__()
-        self.row_embedding = RowEmbedding(config)
+        self.row_embedding = self.row_class(config)
         width = config.icl_channels
         input_width = config.cell_channels * config.num_readout_tokens
         if config.readout == "gated":
@@ -29,8 +33,8 @@ class KumoNetwork(nn.Module):
             self.row_project = nn.Identity()
         else:
             self.row_project = nn.Linear(input_width, width)
-        self.icl_block = ICLBlock(config)
-        self.head = MLPReadout(width, 10 if config.task == "classification" else 999)
+        self.icl_block = self.icl_class(config)
+        self.head = self.head_class(width, 10 if config.task == "classification" else 999)
 
     def query_embeddings(self, x, y, categorical_mask, *, cache=None, cache_mode="kv"):
         """Return the query-row states consumed by the task head."""
@@ -50,11 +54,12 @@ class KumoModel(TabModel):
     supports_input_grad = True
     supports_missing_values = True
     config_class = KumoConfig
+    network_class = KumoNetwork
     uses_categorical_mask = True
 
     def __init__(self, config):
         super().__init__(config)
-        self.network = KumoNetwork(config)
+        self.network = self.network_class(config)
         configure_operators(self.network, config)
 
     def forward(self, x, y, categorical_mask=None):
@@ -65,6 +70,7 @@ class KumoModel(TabModel):
 
 
 class _KumoHead(KumoModel):
+    context_class = KumoContext
     tensor_query_requires = {}
     row_embedding_site = ("network.head", 0)
     feature_embedding_site = FeatureSite(
@@ -92,6 +98,10 @@ class _KumoHead(KumoModel):
                 f"Requested Kumo size {size!r}, but the checkpoint contains {detected!r} weights"
             )
         config = cls.config_class(size=detected, task=cls.task, **options)
+        return cls._load_network(config, raw)
+
+    @classmethod
+    def _load_network(cls, config, raw):
         # Materialize directly from the checkpoint, including the larger ICL stack.
         with torch.device("meta"):
             model = cls(config)
@@ -113,7 +123,7 @@ class _KumoHead(KumoModel):
         stream_from_cpu=False,
         cache_mode="auto",
     ):
-        state = KumoContext.create(
+        state = self.context_class.create(
             self,
             x_context,
             y_context,
@@ -133,7 +143,7 @@ class _KumoHead(KumoModel):
 
     @torch.no_grad()
     def predict(self, task, **options_out):
-        state = KumoContext.create(
+        state = self.context_class.create(
             self, task.x_context, task.y_context, task.categorical_columns
         )
         return state.predict_once(task.x_query, **options_out)

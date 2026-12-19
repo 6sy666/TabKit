@@ -73,7 +73,9 @@ class CellEmbedding(FourierCellEmbedding):
         missing = x.isnan()
         mean = self.support_mean(x, ncontext, cache)
         x = torch.where(missing, mean, x)
-        group = self.group_indices(x)
+        return self.embed_group(x, categorical, missing, self.group_indices(x), out=out)
+
+    def embed_group(self, x, categorical, missing, group, *, out=None):
         cells = self.project(x, categorical, group, out=out)
         missing_embedding = self.nan_lin(missing[..., group].to(self.nan_lin.weight.dtype))
         if out is not None:
@@ -132,20 +134,20 @@ class Block(nn.Module):
 
 
 class ColumnBlock(nn.Module):
-    def __init__(self, width, inducing_points, *, backend="sdpa", chunk=256):
+    def __init__(self, width, inducing_points, *, heads=4, backend="sdpa", chunk=256):
         super().__init__()
         self.inducing_points = nn.Parameter(torch.empty(inducing_points, width))
         nn.init.trunc_normal_(self.inducing_points, std=0.02)
         self.inducing_block = Block(
             width,
-            4,
-            QueryScaling(4),
+            heads,
+            QueryScaling(heads),
             backend=backend,
             chunk=chunk,
             site="kumo.columns.rows",
         )
         self.output_block = Block(
-            width, 4, backend=backend, chunk=chunk, site="kumo.columns.inducing_points"
+            width, heads, backend=backend, chunk=chunk, site="kumo.columns.inducing_points"
         )
 
     def _induce(self, points, context):
@@ -206,25 +208,30 @@ class LabelEmbedding(nn.Module):
 
 class RowEmbedding(LabelEmbedding):
     kv_cache_dtype = "native"
+    cell_class = CellEmbedding
+    heads = 4
 
     def __init__(self, config):
         width = config.cell_channels
         super().__init__(width, config.task == "classification")
         self.readout_token = nn.Parameter(torch.empty(config.num_readout_tokens, width))
         nn.init.trunc_normal_(self.readout_token, std=0.02)
-        self.cell_embedding = CellEmbedding(width)
+        self.cell_embedding = self.cell_class(width)
         self.kv_cache_dtype = group_setting(config.kv_cache_dtype, "row_embedding")
         backend = configured_group_backend(config, "row_embedding", native="sdpa")
         self.col_blocks = nn.ModuleList(
-            ColumnBlock(width, config.preset.num_inducing_points, backend=backend, chunk=config.query_chunk_size)
+            ColumnBlock(
+                width, config.preset.num_inducing_points, heads=self.heads,
+                backend=backend, chunk=config.query_chunk_size,
+            )
             for _ in range(config.num_embedding_layers)
         )
-        rope = Rotary(width // 4)
+        rope = Rotary(width // self.heads)
         self.row_blocks = nn.ModuleList(
             Block(
                 width,
-                4,
-                QueryScaling(4, width // 4),
+                self.heads,
+                QueryScaling(self.heads, width // self.heads),
                 rope,
                 backend=backend,
                 chunk=config.query_chunk_size,

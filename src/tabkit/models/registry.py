@@ -153,6 +153,18 @@ ARCHITECTURES = (
         attention_site=AttentionSite.context_rows("ftfm.icl.rows"),
     ),
     Architecture.standard(
+        "tabldm_v2", "TabLDMv2", "Xiaomi-TabLDM-2",
+        aliases=("Xiaomi-TabLDM-v2",),
+        context_kind="kv",
+        attention_site=AttentionSite.context_rows("kumo.icl.rows"),
+    ),
+    Architecture.standard(
+        "exaone_tabular_1_5", "EXAONETabular15", "EXAONE-Tabular-1.5",
+        aliases=("EXAONE-Tabular-v1.5",),
+        context_kind="kv",
+        attention_site=AttentionSite.context_rows("kumo.icl.rows"),
+    ),
+    Architecture.standard(
         "tabldm", "TabLDM", "Xiaomi-TabLDM",
         context_kind="kv",
         attention_site=AttentionSite.context_rows("tabldm.icl.rows"),

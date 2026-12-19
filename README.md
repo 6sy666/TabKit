@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://pypi.org/project/tfmkit/"><img src="https://img.shields.io/pypi/v/tfmkit?label=PyPI&amp;labelColor=374151&amp;color=0073b7" alt="PyPI version"></a>
-  <a href="docs/models.md"><img src="https://img.shields.io/badge/30_models-36_variants-6f42c1?labelColor=374151" alt="30 models, 36 variants"></a>
+  <a href="docs/models.md"><img src="https://img.shields.io/badge/32_models-38_variants-6f42c1?labelColor=374151" alt="32 models, 38 variants"></a>
   <a href="https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/quickstart.ipynb"><img src="https://img.shields.io/badge/Try_in_Colab-374151?logo=googlecolab&amp;logoColor=F9AB00" alt="Try in Colab"></a>
 </p>
 
@@ -54,7 +54,7 @@ TabKit separates the network from [preprocessing, ensembling, and postprocessing
 
 ### Supported models
 
-TabKit supports **36 variants across 30 model families**. The [model catalog](docs/models.md) lists tasks, installation extras and checkpoint requirements for each variant, with links to the PyTorch forward passes. [Filter models by capability](docs/models.md#find-a-model) before downloading weights.
+TabKit supports **38 variants across 32 model families**. The [model catalog](docs/models.md) lists tasks, installation extras and checkpoint requirements for each variant, with links to the PyTorch forward passes. [Filter models by capability](docs/models.md#find-a-model) before downloading weights.
 
 <details>
 <summary><strong>Browse all models by architecture and release date</strong></summary>
@@ -76,6 +76,8 @@ Each model name links to its official repository. Pass the name to `tk.AutoModel
 |                                                                          | Jun 2026   | [TabSwift](https://github.com/LAMDA-Tabular/TabSwift)                                                                                                                                                           |
 |                                                                          | Oct 2024   | [TabDPT](https://github.com/layer6ai-labs/TabDPT-inference)                                                                                                                                                     |
 | [Row-level ICL (two-stage)](docs/models.md#row-level-icl-two-stage)       | Dec 2026   | [LightPFN-2](https://github.com/GioOtto/LightPFN)                                                                                                                                                               |
+|                                                                          | Dec 2026   | [EXAONE-Tabular-1.5](https://github.com/LGAI-Research/EXAONE-Tabular/tree/4e9b5fb) |
+|                                                                          | Dec 2026   | [Xiaomi-TabLDM-2](https://github.com/xiaomi-research/xiaomi-tabldm/tree/544706e) |
 |                                                                          | Dec 2026   | [TabSil-1.5](https://github.com/Aiden-Jeon/tabsil)                                                                                                                                                              |
 |                                                                          | Nov 2026   | [Causilo-1.5](https://github.com/nums-ai/causilo)                                                                                                                                                               |
 |                                                                          | Nov 2026   | [Lattice](https://github.com/hachure-ai/Lattice), [Lattice-tiny](https://github.com/hachure-ai/Lattice)                                                                                                          |

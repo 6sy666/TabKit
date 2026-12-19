@@ -291,6 +291,8 @@ def small_config(name, task="classification"):
         return {"nlayers": 1, "emsize": 32, "nhead": 4, "num_buckets": 64}
     if name == "Inpriora":
         return {"architecture": small_inpriora_architecture()}
+    if name in ("EXAONE-Tabular-1.5", "Xiaomi-TabLDM-2"):
+        return small_kumo_architecture(num_icl_heads=4)
     if name.startswith("Kumo-Tabular"):
         return small_kumo_architecture()
     if name in ("TabICL", "TabICLv2"):

@@ -1,6 +1,6 @@
 # Model catalog
 
-TabKit supports **36 variants across 30 model families**. Choose a model for your task, install its extra and pass the name to `tk.AutoModel.from_name`. Check [weight requirements](#checkpoint-notes) before your first fit.
+TabKit supports **38 variants across 32 model families**. Choose a model for your task, install its extra and pass the name to `tk.AutoModel.from_name`. Check [weight requirements](#checkpoint-notes) before your first fit.
 
 For Kumo-Small, run `python -m pip install 'tfmkit[kumo]'`. If you [installed from source](quickstart.md#install-tabkit), run `python -m pip install -e '.[kumo]'` from the repository root.
 
@@ -74,13 +74,15 @@ These four models project each row's feature vector directly into a **row token*
 
 ## Row-level ICL (two-stage)
 
-These 18 models first aggregate cell representations into a **contextualized embedding for each row**. A separate ICL module then attends across the row embeddings. TabPFN adopted this two-stage architecture in [TabPFN-3](https://storage.googleapis.com/prior-labs-tabpfn-public/reports/TabPFN_3_model_report.pdf).
+These 20 models first aggregate cell representations into a **contextualized embedding for each row**. A separate ICL module then attends across the row embeddings. TabPFN adopted this two-stage architecture in [TabPFN-3](https://storage.googleapis.com/prior-labs-tabpfn-public/reports/TabPFN_3_model_report.pdf).
 
 The first stage varies across models. [TabICL](https://proceedings.mlr.press/v267/qu25d.html) encodes each column and then aggregates features within each row. [TabFM](https://research.google/blog/introducing-tabfm-a-zero-shot-foundation-model-for-tabular-data/), [Kumo](https://arxiv.org/html/2611.23001v1#S2) and [Lattice](https://github.com/hachure-ai/Lattice/blob/main/src/lattice/_model_interleave/model.py) interleave column and row attention before pooling.
 
 | Model | PyTorch forward | Estimator | Tasks | Install extra | Official repository |
 |---|---|---|---|---|---|
 | LightPFN-2 | [Source](../src/tabkit/models/lightpfn_2/modeling_lightpfn_2.py) | [LightPFN2Model](../src/tabkit/models/lightpfn_2/estimator.py) | Both | lightpfn | [LightPFN](https://github.com/GioOtto/LightPFN) |
+| EXAONE-Tabular-1.5 | [Source](../src/tabkit/models/exaone_tabular_1_5/modeling_exaone_tabular_1_5.py) | [EXAONETabular15Model](../src/tabkit/models/exaone_tabular_1_5/estimator.py) | Both | exaone-tabular-1-5 | [EXAONE-Tabular](https://github.com/LGAI-Research/EXAONE-Tabular/tree/4e9b5fb) |
+| Xiaomi-TabLDM-2 | [Source](../src/tabkit/models/tabldm_v2/modeling_tabldm_v2.py) | [TabLDMv2Model](../src/tabkit/models/tabldm_v2/estimator.py) | Both | tabldm-v2 | [xiaomi-tabldm](https://github.com/xiaomi-research/xiaomi-tabldm/tree/544706e) |
 | TabSil-1.5 | [Source](../src/tabkit/models/tabsil_1_5/modeling_tabsil_1_5.py) | [TabSil15Model](../src/tabkit/models/tabsil_1_5/estimator.py) | Both | tabsil | [tabsil](https://github.com/Aiden-Jeon/tabsil) |
 | Causilo-1.5 | [Source](../src/tabkit/models/causilo_1_5/modeling_causilo_1_5.py) | [Causilo15Model](../src/tabkit/models/causilo_1_5/estimator.py) | Both | causilo | [causilo](https://github.com/nums-ai/causilo) |
 | Lattice, Lattice-tiny | [Source](../src/tabkit/models/lattice/modeling_lattice.py) | [LatticeModel](../src/tabkit/models/lattice/estimator.py), [LatticeTinyModel](../src/tabkit/models/lattice/estimator.py) | Both | lattice | [Lattice](https://github.com/hachure-ai/Lattice) |
@@ -130,12 +132,14 @@ See [weights and inputs](inference.md#weights-and-inputs) for local files and Hu
 
 ### Additional models
 
+- **[EXAONE-Tabular-1.5](model-cards/exaone_tabular_1_5.md)** loads the standard [v1.5 weights](https://huggingface.co/LG-AI-Research/EXAONE-Tabular/tree/cc9242c2aaec27ebe0aea5cf6016260bd4e976a3/v1.5) under LG's non-commercial research and education terms. The [TabArena preset](https://github.com/autogluon/tabarena/pull/798) averages two independently seeded groups of 16 members. Each group uses four power, four identity and eight robust views. A custom count divisible by eight also uses two groups. Smaller counts use one group, with any remainder assigned to robust views.
 - **EXAONE-Tabular** has a ten-class checkpoint with ECOC above ten classes. Regression integrates each member's 999 quantiles before pooling. [Weights](https://huggingface.co/LG-AI-Research/EXAONE-Tabular) · [License](../src/tabkit/models/exaone_tabular/LICENSE)
 - **LimiX-2-1016** (Built with StableAI LimiX) uses a single checkpoint with a ten-class head, ECOC for larger tasks and 5,000 regression buckets. [License](../src/tabkit/models/limix_2/LICENSE)
 - **OrionMSP** loads v1.5.
 - **SAP-RPT-OSS** requires authorized [SAP weights](https://huggingface.co/SAP/sap-rpt-1-oss) and the [MiniLM encoder](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2).
 - **TabDPT** variants load from local files or the Hub.
 - **TabH2O** uses shared [v1.1 weights](https://huggingface.co/h2oai/tabh2o-v1.1). Pass a directory containing the authorized `config.json` and `model.safetensors` as `weights`.
+- **[Xiaomi-TabLDM-2](model-cards/tabldm_v2.md)** loads the [v2 checkpoints](https://huggingface.co/occams/Xiaomi-TabLDM/tree/c93f4fefab4994b6abab8e1f6ef8099ad1cd5ae5/checkpoints/v2). The [proposed TabArena recipe](https://github.com/autogluon/tabarena/pull/813) uses 16 members per view. Multiclass prediction averages aligned logits over the original, normal-quantile and one-hot views (48 members). Binary classification and regression use one view. Predictions are independent across query rows. The SDK's pseudo-label reuse, test-prior matching and batch-dependent regression adjustment are excluded.
 - **Xiaomi-TabLDM** uses separate [checkpoints](https://huggingface.co/occams/Xiaomi-TabLDM/tree/0e10427273bc862fb60fe7df84c89e5298e16cc7/checkpoints) for classification and regression, with 8 and 32 members in the upstream recipe. [License](../src/tabkit/models/tabldm/LICENSE-Xiaomi.txt)
 
 ## Check a local installation

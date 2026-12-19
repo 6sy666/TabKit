@@ -28,6 +28,14 @@ _REGRESSION = PostprocessingConfig(**REGRESSION_OUTPUT)
 
 
 class KumoRecipe(nn.Module):
+    @staticmethod
+    def fit_views(values, preprocessing, size, seed):
+        return NumericalViews(preprocessing, size, seed=seed).fit(values)
+
+    def fit_target(self, target, size):
+        self.target = StandardizedTarget(target)
+        return self.target(target)
+
     def __init__(self, x, y, categorical_columns, config, device):
         super().__init__()
         preprocessing = config.preprocessing or PreprocessingConfig()
@@ -51,8 +59,7 @@ class KumoRecipe(nn.Module):
             nclass = len(self.classes)
             offsets = class_shift_offsets(nclass, size, device=device, generator=generator)
         else:
-            self.target = StandardizedTarget(target)
-            target = self.target(target)
+            target = self.fit_target(target, size)
             offsets = [
                 draw_signs(1, like=target, generator=generator) for _ in range(size)
             ]
@@ -70,8 +77,8 @@ class KumoRecipe(nn.Module):
         )
         self.members = nn.ModuleList()
         self.postprocessing = config.postprocessing
-        numbers = NumericalViews(preprocessing, size, seed=config.seed).fit(numeric)
-        categories = NumericalViews(preprocessing, size, seed=config.seed).fit(categorical)
+        numbers = self.fit_views(numeric, preprocessing, size, config.seed)
+        categories = self.fit_views(categorical, preprocessing, size, config.seed)
         for i in range(size):
             member = Member(i, numbers.view_ids[i])
             member.numeric = numbers.for_member(i)
