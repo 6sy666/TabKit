@@ -134,7 +134,7 @@ def _targets(X, y, classification):
     return values.astype(float)
 
 
-def _estimator_ids(template):
+def _estimators(template):
     """Include estimators inside pipelines and lists of ensemble members."""
     pending = [template]
     seen = set()
@@ -149,14 +149,15 @@ def _estimator_ids(template):
             pending.extend(value)
         elif not isinstance(value, type) and hasattr(value, "get_params"):
             if callable(getattr(value, "fit", None)):
-                yield id(value)
+                yield value
             pending.extend(value.get_params(deep=False).values())
 
 
 def _fresh_clone(template):
     model = clone(template)
     # FrozenEstimator returns itself from clone and ignores fit, even in a pipeline.
-    if not set(_estimator_ids(template)).isdisjoint(_estimator_ids(model)):
+    original = {id(estimator) for estimator in _estimators(template)}
+    if any(id(estimator) in original for estimator in _estimators(model)):
         raise ValueError("Each fit needs a fresh clone of every estimator.")
     return model
 

@@ -86,6 +86,50 @@ def _check_group_folds(codes, *predictions):
                 return
 
 
+def _paired_outputs(y_true, first, second, classes, metric):
+    # OOF results declare their own column order. Only raw arrays need it supplied.
+    y, a, labels, ids = _outputs(
+        y_true, first, None if isinstance(first, OOFResult) else classes
+    )
+    _, b, other, _ = _outputs(
+        y_true, second, None if isinstance(second, OOFResult) else classes
+    )
+    if (labels is None) != (other is None):
+        raise ValueError("Both predictions must describe the same task.")
+    if labels is None:
+        if classes is not None:
+            raise ValueError("Regression predictions do not have classes.")
+        return y, a, b, labels, ids
+    if set(labels) != set(other):
+        raise ValueError("Both predictions must describe the same classes.")
+
+    order = labels
+    if classes is not None:
+        order = label_vector(classes, "Classes")
+        if len(order) != len(labels) or set(order) != set(labels):
+            raise ValueError("The supplied classes must match both predictions.")
+    elif (
+        metric == "accuracy"
+        and not np.array_equal(labels, other)
+        and any(((p == p.max(axis=1, keepdims=True)).sum(axis=1) > 1).any() for p in (a, b))
+    ):
+        # A tied maximum must resolve the same way when swapping the two models.
+        try:
+            order = np.sort(labels)
+        except TypeError as error:
+            raise ValueError("Specify classes to break ties for unordered labels.") from error
+
+    if not np.array_equal(labels, order):
+        positions = {label: i for i, label in enumerate(labels)}
+        a = a[:, [positions[label] for label in order]]
+        lookup = {label: i for i, label in enumerate(order)}
+        ids = np.array([lookup[label] for label in y])
+    if not np.array_equal(other, order):
+        positions = {label: i for i, label in enumerate(other)}
+        b = b[:, [positions[label] for label in order]]
+    return y, a, b, order, ids
+
+
 def paired_comparison(
     y_true,
     first,
@@ -115,16 +159,7 @@ def paired_comparison(
     index = _index(y_true, first, second, groups)
     if index is not None and not index.is_unique:
         raise ValueError("Use unique row IDs or pass aligned arrays for positional comparison.")
-    y, a, labels, ids = _outputs(y_true, first, classes)
-    _, b, other, _ = _outputs(y_true, second, classes)
-    if (labels is None) != (other is None):
-        raise ValueError("Both predictions must describe the same task.")
-    if labels is not None:
-        if set(labels) != set(other):
-            raise ValueError("Both predictions must describe the same classes.")
-        # Match the first class order even for tied maxima and reversed OOF columns.
-        order = {label: i for i, label in enumerate(other)}
-        b = b[:, [order[label] for label in labels]]
+    y, a, b, labels, ids = _paired_outputs(y_true, first, second, classes, metric)
     score_a = _score_function(metric, y, a, labels, ids)
     score_b = _score_function(metric, y, b, labels, ids)
 

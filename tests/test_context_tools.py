@@ -327,3 +327,83 @@ def test_influence_does_not_reuse_frozen_estimator():
     model = frozen.FrozenEstimator(LinearRegression().fit(X, X.ravel()))
     with pytest.raises(ValueError, match="fresh clone"):
         tk.context_influence(model, X, X.ravel(), X[:2], positions=[0])
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_influence_refuses_selectors_inside_ensemble_members(tiny_classifier, nested):
+    X = np.arange(48.0).reshape(24, 2)
+    member = tiny_classifier.set_params(context_selector=tk.KMeansContext(6))
+    if nested:
+        member = make_pipeline(StandardScaler(), member)
+    ensemble = tk.OOFClassifierEnsemble([member, DummyClassifier()], cv=2)
+    with pytest.raises(ValueError, match="context_selector"):
+        tk.context_influence(ensemble, X, np.arange(24) % 2, X[:1], positions=[1])
+
+
+@pytest.mark.parametrize("scale", [1e-220, 1e220, 1e308])
+def test_kmeans_preserves_separation_under_extreme_unit_changes(scale):
+    X = np.repeat([[-1.0], [1.0]], 24, axis=0)
+    y = np.arange(len(X))
+    policy = tk.KMeansContext(2, seed=7)
+    expected = policy.fit(X, y, task="regression").select()
+    with np.errstate(invalid="raise", over="raise"):
+        rows = policy.fit(X * scale, y, task="regression").select()
+    np.testing.assert_array_equal(rows, expected)
+
+
+def test_influence_keeps_group_boundaries_during_nested_calibration():
+    class CheckGroups:
+        def split(self, X, y, groups=None):
+            from sklearn.model_selection import GroupKFold
+
+            assert groups is not None
+            np.testing.assert_array_equal(groups, X.index // 4)
+            yield from GroupKFold(3).split(X, y, groups)
+
+    X = pd.DataFrame({"x": np.arange(24.0)}, index=np.arange(24) + 100)
+    y = np.arange(24) % 2
+    groups = pd.Series(X.index // 4, index=X.index)
+    model = tk.CalibratedClassifier(DummyClassifier(), cv=CheckGroups())
+    out = tk.context_influence(model, X, y, X[:2], groups=groups, positions=[4, 0])
+    assert len(out) == 4 and np.isfinite(out.change).all()
+    for pos in [4, 0]:
+        keep = np.arange(len(y)) != pos
+        reduced = clone(model).fit(X[keep], y[keep], groups=groups[keep])
+        expected = reduced.predict_proba(X[:2])[:, 1]
+        np.testing.assert_allclose(out.prediction[out.context_position == pos], expected)
+    with pytest.raises(ValueError, match="index"):
+        tk.context_influence(model, X, y, X[:1], groups=groups[::-1])
+
+
+def test_influence_rejects_invalid_or_unused_groups():
+    X = np.arange(12)[:, None]
+    y = np.arange(12) % 2
+    model = tk.CalibratedClassifier(DummyClassifier(), cv=2)
+    for bad in [np.arange(11), [0] * 11 + [None], np.ones((12, 1))]:
+        with pytest.raises(ValueError, match="group"):
+            tk.context_influence(model, X, y, X[:1], groups=bad)
+    with pytest.raises(TypeError, match="groups"):
+        tk.context_influence(DummyClassifier(), X, y, X[:1], groups=np.arange(12))
+
+
+def test_influence_detects_reordered_tensor_queries():
+    class Reordered(DummyRegressor):
+        def predict(self, X):
+            return pd.Series([1.0, 2.0], index=X.index[::-1])
+
+    query = tk.TabTensor.from_pandas(pd.DataFrame({"a": [2, 1]}, index=[69, 122]))
+    with pytest.raises(ValueError, match="index"):
+        tk.context_influence(Reordered(), np.arange(3)[:, None], [1, 2, 3], query)
+
+
+def test_grouped_influence_for_oof_ensemble_matches_manual_deletion():
+    X = np.arange(24.0)[:, None]
+    y = np.cos(X[:, 0])
+    groups = np.arange(len(y)) // 4
+    model = tk.OOFRegressorEnsemble([LinearRegression(), DummyRegressor()], cv=3)
+    out = tk.context_influence(model, X, y, X[:3], positions=[5], groups=groups)
+    keep = np.arange(len(y)) != 5
+    baseline = clone(model).fit(X, y, groups=groups).predict(X[:3])
+    reduced = clone(model).fit(X[keep], y[keep], groups=groups[keep]).predict(X[:3])
+    np.testing.assert_allclose(out.change, reduced - baseline)
+    assert not hasattr(model, "estimators_")

@@ -178,3 +178,58 @@ def test_percentiles_remain_ordered_for_opposite_extreme_scores():
             n_resamples=2, random_state=10,
         )
     np.testing.assert_allclose([result.lower, result.upper], [-1.615e308, 1.615e308])
+
+
+def test_tied_accuracy_is_antisymmetric_across_reversed_columns():
+    y = [1, 1, 0]
+    a = pd.DataFrame([[0.5, 0.5]] * 3, columns=[0, 1])
+    b = pd.DataFrame([[1.0, 0.0]] * 3, columns=[1, 0])
+    forward = tk.paired_comparison(y, a, b, metric="accuracy", n_resamples=50)
+    reverse = tk.paired_comparison(y, b, a, metric="accuracy", n_resamples=50)
+    assert forward.difference == pytest.approx(-1 / 3)
+    assert reverse.difference == pytest.approx(-forward.difference)
+    assert reverse.lower == pytest.approx(-forward.upper)
+    assert reverse.upper == pytest.approx(-forward.lower)
+    explicit = tk.paired_comparison(
+        y, a, b, classes=[1, 0], metric="accuracy", n_resamples=50
+    )
+    assert explicit.difference == 0
+
+
+@pytest.mark.parametrize("metric", ["accuracy", "log_loss", "roc_auc", "brier"])
+def test_oof_and_raw_probabilities_can_be_compared_in_either_order(metric):
+    y = np.arange(20) % 2
+    p = np.column_stack([np.linspace(0, 1, 20), np.linspace(1, 0, 20)])
+    oof = tk.OOFResult(p, y, np.array([0, 1]), None, None)
+    for a, b in [(oof, p[:, ::-1]), (p[:, ::-1], oof), (oof, oof)]:
+        result = tk.paired_comparison(
+            y, a, b, classes=[1, 0], metric=metric, n_resamples=30
+        )
+        assert result.difference == result.lower == result.upper == 0
+    for bad in [[0, 2], [0, 0], [0], [None, 0]]:
+        with pytest.raises(ValueError):
+            tk.paired_comparison(y, oof, oof, classes=bad, metric=metric, n_resamples=10)
+    with pytest.raises(ValueError, match="classes"):
+        tk.paired_comparison(y, oof, p, metric=metric, n_resamples=10)
+
+
+def test_incomparable_class_names_require_an_order_only_for_ties():
+    y = ["positive", 0, 0]
+    a = pd.DataFrame([[0.6, 0.4]] * 3, columns=[0, "positive"])
+    b = a.iloc[:, ::-1]
+    r = tk.paired_comparison(y, a, b, metric="accuracy", n_resamples=10)
+    assert r.difference == 0
+    tied = pd.DataFrame([[0.5, 0.5]] * 3, columns=b.columns)
+    with pytest.raises(ValueError, match="classes"):
+        tk.paired_comparison(y, a, tied, metric="accuracy", n_resamples=10)
+    explicit = tk.paired_comparison(
+        y, a, tied, classes=[0, "positive"], metric="accuracy", n_resamples=10
+    )
+    assert explicit.difference == 0
+
+
+def test_regression_oof_cannot_be_reinterpreted_as_probabilities():
+    y = np.arange(6)
+    out = tk.OOFResult(y, y % 2, None, None, None)
+    with pytest.raises(ValueError, match="classes"):
+        tk.paired_comparison(y, out, out, classes=[0, 1], metric="mae")

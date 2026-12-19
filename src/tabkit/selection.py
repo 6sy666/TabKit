@@ -208,6 +208,9 @@ def _cluster_features(X):
     if numeric.shape[1]:
         values = numeric.to_numpy(dtype=float, na_value=np.nan, copy=True)
         values[~np.isfinite(values)] = np.nan
+        # Keep medians and variances in range without rounding normal binary values.
+        largest = np.fmax.reduce(np.abs(values), axis=0, initial=0.0)
+        np.ldexp(values, -np.frexp(largest)[1], out=values)
         values = pd.DataFrame(values)
         filled = values.fillna(values.median()).fillna(0)
         blocks.append(StandardScaler().fit_transform(filled))

@@ -61,7 +61,12 @@ effects["training_position"] = rows[effects.context_position.to_numpy()]
 print(effects[["training_position", "query_position", "baseline", "prediction", "change"]])
 ```
 
-Supply the exact support table and a model without another selector.
+Supply the exact support table and a model without another selector,
+including inside pipelines and ensemble members. For a calibrator or
+ensemble with internal group splits, pass `groups=` aligned to this
+support. Each refit removes the matching group entry together with the
+row. The estimator must accept `groups` in `fit`. A deletion can leave
+too few groups or examples for an internal split.
 The function clones the estimator and fits the full support once, then
 refits without each requested row. The original estimator keeps its state.
 Keep the seed fixed and use the same query batch throughout. Omitting
@@ -93,8 +98,13 @@ favor it for `accuracy` and binary `roc_auc`. Brier sums over all classes.
 The default interval uses the 2.5th and 97.5th percentiles of paired draws.
 
 Use one-dimensional regression predictions, labeled probability DataFrames,
-or probability matrices with a shared `classes=` order. The first prediction
-determines the order for breaking ties. Indexed inputs need unique row
+or probability matrices with a shared `classes=` order. When comparing
+an OOF result with a matrix, supply the matrix's class order. The OOF
+result keeps its own labels and its columns are aligned before scoring.
+For accuracy, the first maximum in the common order wins a tie. If labeled
+inputs have different orders, ties use sorted labels unless you specify
+`classes=`. This keeps tie resolution independent of argument order.
+Indexed inputs need unique row
 identifiers matching in order. For repeated measurements, give each row
 its own identifier and pass the entity IDs as `groups`. Arrays are
 positional. Complete [OOF results](oof.md) also carry class labels.
