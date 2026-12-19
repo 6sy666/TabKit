@@ -35,6 +35,16 @@ def _query_parts(frame, limit):
         yield rows[part]
 
 
+def table_inference(task, *, num_contexts=1, **options):
+    if type(num_contexts) is not int or num_contexts < 1:
+        raise ValueError("num_contexts must be a positive integer")
+    if num_contexts == 1:
+        return TabInference(task, **options)
+    from .contexts import ContextEnsemble
+
+    return ContextEnsemble(task, num_contexts, **options)
+
+
 class TabInference:
     """Fit and serve a named refit recipe, preserving its input columns and targets."""
 
@@ -96,6 +106,7 @@ class TabInference:
         }
         self.device = resolve_device(device or "auto")
         self.seed = recipe.get("random_state", 0)
+        self.selection_seed = self.seed
         self.threads = profile_threads(self.params, n_jobs)
         self.policy = recipe["cache_device"]
         self.query_limit = recipe["query_batch_size"]
@@ -157,11 +168,29 @@ class TabInference:
         )
         return self.fit(frame, y, readonly_modules=modules, reuse=reuse)
 
-    def fit(self, frame, y, *, readonly_modules=(), reuse=False, source_head=None):
-        self.num_classes = len(np.unique(y)) if self.task == "classification" else 0
-        inputs = prepare_profile_inputs(
-            self.name, self.task, frame, y, self.params, self.seed
-        )
+    def fit(self, frame, y, *, readonly_modules=(), reuse=False, source_head=None, stream=None):
+        if stream is not None and stream.classes is not None:
+            num_classes = len(stream.classes)
+        else:
+            num_classes = len(np.unique(y)) if self.task == "classification" else 0
+        if len(self.tables) > 1:
+            readonly_modules, reuse = network_reuse(
+                inference_preset(self.name), self.params, self.policy, sequential=False
+            )
+        self.num_classes = num_classes
+        for i, table in enumerate(self.tables):
+            inputs = prepare_profile_inputs(
+                self.name, self.task, frame, y, table.params, table.selection_seed,
+                stream=stream, context_index=i,
+            )
+            table.fit_inputs(
+                inputs, num_classes, readonly_modules=readonly_modules, reuse=reuse,
+                source_head=source_head,
+            )
+        return self
+
+    def fit_inputs(self, inputs, num_classes, *, readonly_modules=(), reuse=False, source_head=None):
+        self.num_classes = num_classes
         loaded = load_profile_head(
             self.name,
             self.task,
@@ -190,6 +219,13 @@ class TabInference:
     @property
     def context(self):
         return self.fitted.context
+
+    @property
+    def tables(self):
+        return (self,)
+
+    def context_indices(self):
+        return self.fitted.context_indices()
 
     def with_output_transform(self, name):
         # The schedule belongs to the view. Do not copy the head or the table cache.

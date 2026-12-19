@@ -20,6 +20,7 @@ Shared table abstractions use `Tab`. A `TabEstimator` exposes `fit` and `predict
 |---|---|
 | Feature values and column metadata | `TabTensor`, `TabSchema` |
 | Support and query rows | `TabTask` for raw inputs, `TabEpisode` for one encoded task, `TabBatch` for a group of episodes |
+| Context selection | [Fixed or streamed samples](inference.md#choose-the-context) with `ContextSelector`, [per-query retrieval](inference.md#choose-support-per-query) with `QueryContextSelector` and `ContextIndex` |
 | Network definition | [TabArchitectureConfig](../src/tabkit/architecture.py) for a fresh network independent of processing and runtime options |
 | PyTorch network | `TabConfig` or `TabProcessingConfig`, `TabModel`, `TabModelOutput` |
 | Estimator | `TabEstimatorConfig`, `TabEstimator`, `NativeTabEstimator` |
@@ -61,6 +62,7 @@ Use [model metadata](models.md#find-a-model) to check declared capabilities. Aft
 | Checkpoint sources, memory estimates and defaults | Family `inference.py`, [InferencePreset](../src/tabkit/inference/presets.py), [profiles](../src/tabkit/inference/profiles.json) and [resolution](../src/tabkit/inference/profiles.py) |
 | Inspectable experiment settings | [InferenceRecipe](../src/tabkit/inference/recipe.py) and family `processing_defaults` |
 | Inputs and structured outputs | [TabTensor](../src/tabkit/tab_tensor.py), [PreparedQuery](../src/tabkit/prepared_query.py), [TabModelOutput and OutputMetadata](../src/tabkit/modeling_outputs.py) |
+| Context selection and pooling | [Selector lifecycle](../src/tabkit/selection.py), [stream sampling](../src/tabkit/streaming.py), [exact search](../src/tabkit/_neighbors.py), [context ensembles](../src/tabkit/inference/contexts.py) |
 | Composable transformations | [Processor, Sequential, Dispatch and Choice](../src/tabkit/processors.py), [ProcessingRecipe](../src/tabkit/processing_config.py) |
 | Feature and target processing | [Table steps](../src/tabkit/preprocessing/features.py), [column encoding](../src/tabkit/preprocessing/columns.py), [target transforms](../src/tabkit/preprocessing/targets.py) |
 | Per-member views and order | [NumericalViews](../src/tabkit/preprocessing/transforms.py), [EnsembleMember and fit_feature_orders](../src/tabkit/preprocessing/ensemble.py), [gather_columns](../src/tabkit/preprocessing/column_ops.py) |

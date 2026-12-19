@@ -20,7 +20,7 @@ from ..prepared_query import PreparedQuery
 from ..preprocessing.columns import encode_category_codes, fit_categories
 from ..preprocessing.features import FittedFeatures, fit_features
 from ..preprocessing.targets import FittedTarget, fit_target
-from ..selection import resolve_selector, select_context
+from ..selection import _take_rows, resolve_selector, select_context
 from ..task import TabSchema
 from ..tab_tensor import TabTensor, record_table_fallback
 from .loading import LoadedHead
@@ -48,14 +48,24 @@ def _family_frame(frame):
     return frame
 
 
-def prepare_profile_inputs(name, task, frame, y, params, seed):
+def prepare_profile_inputs(name, task, frame, y, params, seed, *, stream=None, context_index=0):
     """Fit explicit steps on selected support rows and preserve default release ordering."""
     name, preset = resolve_preset(name) if name else (None, None)
     rows, input_features = frame.shape
     selection = params.get("context_selector")
     positions = None
     source = "all"
-    if selection is not None:
+    if stream is not None:
+        # The compact table contains equal-sized samples in context order.
+        # Select by local offset, but report positions in the original stream.
+        positions = stream.indices[context_index]
+        rows = stream.input_rows
+        start = context_index * len(positions)
+        local = np.arange(start, start + len(positions))
+        frame = _take_rows(frame, local)
+        y = y.iloc[local] if hasattr(y, "iloc") else np.asarray(y)[local]
+        source = selection["kind"]
+    elif selection is not None:
         selector = resolve_selector(selection)
         frame, y, positions = select_context(selector, frame, y, task=task, seed=seed)
         source = (
@@ -115,6 +125,7 @@ def prepare_profile_inputs(name, task, frame, y, params, seed):
         input_rows=rows,
         input_features=input_features,
         context_selection=source,
+        **({"streamed": True} if stream is not None else {}),
         context_rows=len(frame),
         context_features=frame.shape[1],
         independent_queries=preset.independent_queries if preset else None,

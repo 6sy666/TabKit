@@ -192,7 +192,9 @@ class TabEstimator(BaseEstimator):
         return self._fit_table(X, y, categorical_columns, temporary=False, offload=offload)
 
     @_record_table_io
-    def _fit_table(self, X, y, categorical_columns, *, temporary, offload=None, source_head=None):
+    def _fit_table(
+        self, X, y, categorical_columns, *, temporary, offload=None, source_head=None, stream=None
+    ):
         self._validate_task()
         if y is None:
             raise ValueError(
@@ -212,7 +214,11 @@ class TabEstimator(BaseEstimator):
             if targets.dtype == object:
                 targets = pd.Series(targets).infer_objects().to_numpy()
             check_classification_targets(targets)
-            classes, targets = np.unique(targets, return_inverse=True)
+            if stream is None:
+                classes, targets = np.unique(targets, return_inverse=True)
+            else:
+                classes = stream.classes
+                targets = np.searchsorted(classes, targets)
         else:
             targets = regression_targets(y, len(frame))
             classes = None
@@ -227,6 +233,7 @@ class TabEstimator(BaseEstimator):
                 self._table_features(backend, frame, internal),
                 prepare_targets(targets, y),
                 **({"source_head": source_head} if source_head is not None else {}),
+                **({"stream": stream} if stream is not None else {}),
             )
         except ImportError as exc:
             if self.extra:
@@ -417,6 +424,12 @@ class NativeTabEstimator(TabEstimator, HubMixin):
             options["context_selector"] = selector_config(options["context_selector"])
         super().__init__(task=task, profile=profile, **options)
 
+    def fit_stream(self, chunks, *, categorical_columns=None, offload=None):
+        """Fit random or stratified contexts from a single pass over (X, y) chunks."""
+        from .streaming import fit_stream
+
+        return fit_stream(self, chunks, categorical_columns=categorical_columns, offload=offload)
+
     @property
     def class_capacity(self):
         """Declared single-head class count for the release, before label coding."""
@@ -429,10 +442,27 @@ class NativeTabEstimator(TabEstimator, HubMixin):
 
     @property
     def context_indices_(self):
-        """Positional rows supplied to the family in this fit, in context order."""
+        """Positional rows in context order, one array per fit in a context ensemble."""
         if self.backend_ is None:
             raise NotFittedError("Call fit before reading context indices")
-        return self.backend_.fitted.context_indices()
+        return self.backend_.context_indices()
+
+    @property
+    def context_estimators_(self):
+        """Inspect each fitted context separately, with its own transforms and cache."""
+        if self.backend_ is None:
+            raise NotFittedError("Call fit before accessing context estimators")
+        result = []
+        for table in self.backend_.tables:
+            view = copy(self)
+            view._options = {**self.options, "num_contexts": 1}
+            if len(self.backend_.tables) > 1:
+                view._options["context_selector"] = deepcopy(table.params["context_selector"])
+            view.backend_ = table.with_output_transform(table.params.get("output_transform"))
+            if self.classes_ is not None:
+                view.classes_ = self.classes_.copy()
+            result.append(view)
+        return tuple(result)
 
     def _query(self, X):
         if isinstance(X, PreparedQuery) and self.backend_ is not None:
@@ -475,9 +505,10 @@ class NativeTabEstimator(TabEstimator, HubMixin):
             return self.predict_tensor(query)
         raise ValueError("Choose 'prediction', 'tensor' or 'proba' for classification")
 
-    def predict_with_context(self, task: TabTask, *, selector, return_indices=False):
+    def predict_with_context(self, task, *, selector, return_indices=False):
         """Select support per query. Equal ordered supports reuse a temporary fit.
 
+        Pass a TabTask, or just the query table with a FittedQueryContext.
         Return ClassificationPrediction or a regression point vector. Set
         return_indices to also get each query's positional support IDs.
         """
@@ -496,18 +527,22 @@ class NativeTabEstimator(TabEstimator, HubMixin):
         config = CompileConfig(**options)
         self.options["compile_config"] = config
         if self.backend_ is not None:
-            self.backend_.params["compile_config"] = config
+            for table in self.backend_.tables:
+                table.params["compile_config"] = config
+                table.recipe["compile_config"] = asdict(config)
+                table.fitted.last_compilation = None
             self.backend_.recipe["compile_config"] = asdict(config)
-            self.backend_.fitted.last_compilation = None
         return self
 
     def disable_compile(self) -> Self:
         """Return this estimator to eager queries, reusing the same fitted context."""
         self.options.pop("compile_config", None)
         if self.backend_ is not None:
-            self.backend_.params.pop("compile_config", None)
+            for table in self.backend_.tables:
+                table.params.pop("compile_config", None)
+                table.recipe.pop("compile_config", None)
+                table.fitted.last_compilation = None
             self.backend_.recipe.pop("compile_config", None)
-            self.backend_.fitted.last_compilation = None
         return self
 
     def warmup(self, X) -> Self:
@@ -638,7 +673,7 @@ class NativeTabEstimator(TabEstimator, HubMixin):
         return view
 
     def _table_backend(self, schema, declared_categories, *, offload=None):
-        from .inference.table import TabInference
+        from .inference.table import table_inference
 
         options = self._inference_options()
         if offload is not None:
@@ -650,7 +685,7 @@ class NativeTabEstimator(TabEstimator, HubMixin):
                     "Pass only one of categorical_indices and categorical_columns"
                 )
             declared_categories = _categorical_names(schema.columns, indices)
-        return TabInference(
+        return table_inference(
             self.task, declared_categories=declared_categories, **options
         ), schema
 

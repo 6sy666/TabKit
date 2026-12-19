@@ -1,7 +1,7 @@
 """Select support rows by position, before fitting any table transforms."""
 
-from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
@@ -11,12 +11,26 @@ if TYPE_CHECKING:
     from .tab_tensor import TabTensor
 
 
-class ContextSelector(Protocol):
-    """Return distinct row positions in the order to present to the model."""
+class ContextSelector:
+    """A reusable fit-time policy. Fit it separately to freeze one positional selection."""
+
+    def fit(self, X, y, *, task="classification", seed=0):
+        from .task import TabSchema, context_labels, regression_targets
+
+        if task not in ("classification", "regression"):
+            raise ValueError("Expected classification or regression")
+        _, frame = TabSchema.fit(X, preserve_tensor=True)
+        if task == "classification":
+            _, labels = np.unique(context_labels(y, len(frame)), return_inverse=True)
+        else:
+            labels = regression_targets(y, len(frame))
+        rows = self(frame, labels, task=task, seed=seed)
+        return IndexContext(_positions(rows, len(frame)))
 
     def __call__(
         self, X: "pd.DataFrame | TabTensor", y, *, task: str, seed: int
-    ) -> list[int] | tuple[int, ...] | np.ndarray: ...
+    ) -> list[int] | tuple[int, ...] | np.ndarray:
+        raise NotImplementedError
 
 
 def _size(value):
@@ -40,7 +54,7 @@ def _positions(values, rows=None):
 
 
 @dataclass(frozen=True)
-class IndexContext:
+class IndexContext(ContextSelector):
     """Fixed positional indices relative to the current fit, independent of index labels."""
 
     indices: tuple[int, ...]
@@ -51,9 +65,13 @@ class IndexContext:
     def __call__(self, X, y, *, task, seed):
         return self.indices
 
+    def select(self):
+        """Return a fresh vector of the frozen support positions."""
+        return np.asarray(self.indices, dtype=np.intp)
+
 
 @dataclass(frozen=True)
-class RandomContext:
+class RandomContext(ContextSelector):
     """Sample without replacement, retaining the input order."""
 
     size: int
@@ -70,15 +88,20 @@ class RandomContext:
         rng = np.random.default_rng(seed if self.seed is None else self.seed)
         return np.sort(rng.choice(len(X), self.size, replace=False))
 
+    def sample_stream(self, chunks, *, seed=0):
+        """Sample (features, labels) chunks in one pass, retaining global positions."""
+        from .streaming import sample_stream
 
-def stratified_indices(y, size, rng, *, require_all=False):
-    """Proportional allocation with one slot per class when the budget permits."""
-    labels, inverse, counts = np.unique(y, return_inverse=True, return_counts=True)
-    if require_all and size < len(labels):
+        samples, _ = sample_stream(chunks, self, seed)
+        return samples[0]
+
+
+def _class_quotas(counts, size, *, require_all):
+    if require_all and size < len(counts):
         raise ValueError("Context size must cover all classes")
-    quota = counts.astype(float) * size / len(y)
+    quota = counts.astype(float) * size / counts.sum()
     take = np.floor(quota).astype(int)
-    if size >= len(labels):
+    if size >= len(counts):
         take = np.maximum(take, 1)
     excess = take.sum() - size
     for i in np.argsort(-take):
@@ -89,6 +112,13 @@ def stratified_indices(y, size, rng, *, require_all=False):
         excess -= change
     for i in np.argsort(-(quota - take))[: size - take.sum()]:
         take[i] += 1
+    return take
+
+
+def stratified_indices(y, size, rng, *, require_all=False):
+    """Proportional allocation with one slot per class when the budget permits."""
+    _, inverse, counts = np.unique(y, return_inverse=True, return_counts=True)
+    take = _class_quotas(counts, size, require_all=require_all)
     # One stable grouping avoids scanning a large table once per class.
     groups = np.split(np.argsort(inverse.ravel(), kind="stable"), counts.cumsum()[:-1])
     return np.concatenate(
@@ -114,7 +144,7 @@ class StratifiedContext(RandomContext):
 
 
 @dataclass(frozen=True)
-class RecentContext:
+class RecentContext(ContextSelector):
     """Select the last rows of an ordered table or order stably by a time column."""
 
     size: int
@@ -145,6 +175,8 @@ _SELECTORS = {
 
 
 def resolve_selector(value):
+    if isinstance(value, (QueryContextSelector, FittedQueryContext)):
+        raise TypeError("Pass query-dependent selectors to predict_with_context")
     if isinstance(value, dict):
         options = value.copy()
         kind = options.pop("kind", None)
@@ -167,11 +199,30 @@ def selector_config(value):
     return selector
 
 
+def context_selections(value, count, seed):
+    """Advance only the selection seed. Model and processing seeds stay fixed."""
+    selector = resolve_selector(value)
+    if count > 1 and isinstance(selector, (IndexContext, RecentContext)):
+        raise ValueError("Multiple contexts require a sampling policy, not fixed rows")
+    for i in range(count):
+        if isinstance(selector, RandomContext):
+            base = seed if selector.seed is None else selector.seed
+            yield replace(selector, seed=base + i), seed
+        else:
+            yield selector, seed + i
+
+
 def select_context(selector, frame, y, *, task, seed, family=False):
     values = selector(frame, y, task=task, seed=seed)
     if family and values is None:
         return frame, y, None
     positions = _positions(values, len(frame))
+    x = _take_rows(frame, positions, family=family)
+    targets = y.iloc[positions] if hasattr(y, "iloc") else np.asarray(y)[positions]
+    return x, targets, positions
+
+
+def _take_rows(frame, positions, *, family=False):
     x = getattr(frame, "iloc", frame)[positions]
     if not family and len(positions) < len(frame):
         # Slicing preserves category dictionaries, including labels only seen
@@ -182,123 +233,177 @@ def select_context(selector, frame, y, *, task, seed, family=False):
                 x[name] = x[name].cat.remove_unused_categories()
         else:
             x = x.remove_unused_categories()
-    targets = y.iloc[positions] if hasattr(y, "iloc") else np.asarray(y)[positions]
-    return x, targets, positions
+    return x
 
 
-class QueryContextSelector(Protocol):
-    """Choose one ordered list of support positions per aligned query row."""
+class ContextIndex(Protocol):
+    """A fitted search index. Each result contains support positions, in context order."""
 
-    def __call__(
-        self, X: "pd.DataFrame | TabTensor", y, X_query: "pd.DataFrame | TabTensor",
-        *, task: str, seed: int,
-    ) -> Iterable[list[int] | tuple[int, ...] | np.ndarray]: ...
+    def search(self, X_query, k: int) -> Iterable[list[int] | tuple[int, ...] | np.ndarray]: ...
+
+
+class QueryContextSelector:
+    """Build a search index once per support set, independently of the estimator."""
+
+    size: int
+
+    def build_index(self, X) -> ContextIndex:
+        raise NotImplementedError
+
+    def fit(self, X, y, *, task="classification", seed=0, categorical_columns=None):
+        return FittedQueryContext(self, X, y, task, seed, categorical_columns)
+
+    def __call__(self, X, y, X_query, *, task, seed):
+        return self.build_index(X).search(X_query, min(self.size, len(X)))
 
 
 @dataclass(frozen=True)
-class NearestContext:
-    """Euclidean neighbors on finite numerical columns, scaled on the support only."""
+class RetrievalContext(QueryContextSelector):
+    """Wrap a factory that receives aligned support features and returns a ContextIndex."""
+
+    size: int
+    index_factory: Callable
+
+    def __post_init__(self):
+        _size(self.size)
+
+    def build_index(self, X):
+        return self.index_factory(X)
+
+
+@dataclass(frozen=True)
+class NearestContext(QueryContextSelector):
+    """Exact scaled Euclidean neighbors with bounded query and support blocks."""
 
     size: int
     batch_size: int = 128
+    support_batch_size: int = 8192
 
     def __post_init__(self):
         _size(self.size)
         _size(self.batch_size)
+        _size(self.support_batch_size)
 
-    def __call__(self, X, y, X_query, *, task, seed):
-        import torch
+    def build_index(self, X):
+        from ._neighbors import ExactNeighbors
 
-        from .tab_tensor import TabTensor
-
-        def matrix(table):
-            if isinstance(table, TabTensor):
-                values = table.numeric_values(table.columns, dtype=torch.float64)
-            else:
-                if not all(pd.api.types.is_numeric_dtype(dt) for dt in table.dtypes):
-                    raise ValueError("NearestContext needs numerical columns")
-                values = torch.from_numpy(table.to_numpy(dtype=float, copy=True, na_value=np.nan))
-            if not values.isfinite().all():
-                raise ValueError("NearestContext needs finite numerical inputs")
-            return values
-
-        with torch.no_grad():
-            x = matrix(X)
-            q = matrix(X_query).to(x)
-            std, center = torch.std_mean(x, dim=0, correction=0)
-            scale = std.masked_fill(std == 0, 1)
-            support = (x - center) / scale
-            query = (q - center) / scale
-        for block in query.split(self.batch_size):
-            distances = torch.cdist(
-                block, support, compute_mode="donot_use_mm_for_euclid_dist"
-            )
-            # Break ties by fit position and keep the original support order
-            # so identical neighborhoods can share one fitted context.
-            positions = distances.argsort(dim=1, stable=True)[:, :self.size]
-            yield from positions.sort(dim=1).values.tolist()
+        return ExactNeighbors(X, self.batch_size, self.support_batch_size)
 
 
-def predict_with_context(model, episode, selector, *, return_indices):
-    """Fit one short-lived context per distinct support, preserving query order."""
-    from sklearn.base import clone
+class FittedQueryContext:
+    """Own an index and its matching support. Keep the source table unchanged while in use."""
 
-    from .tab_tensor import TabTensor
-    from .task import ClassificationPrediction, TabSchema, context_labels, regression_targets
+    def __init__(self, selector, X, y, task, seed, categorical_columns):
+        from .task import TabSchema, context_labels, regression_targets
 
-    if model.options.get("context_selector") is not None:
-        raise ValueError("Use either a fit-time selector or a query-dependent selector")
-    schema, support = TabSchema.fit(
-        episode.x_context, episode.categorical_columns, preserve_tensor=True
-    )
-    query = schema.align(episode.x_query, preserve_tensor=True)
-    if not len(query):
-        raise ValueError("Provide at least one query")
-    if isinstance(selector, NearestContext) and schema.categorical:
-        raise ValueError("NearestContext needs numerical columns")
-    classification = model.task == "classification"
-    validate = context_labels if classification else regression_targets
-    labels = validate(episode.y_context, len(support))
-    selections = selector(
-        support, labels, query, task=model.task, seed=model.options.get("seed", 0)
-    )
-    groups = {}
-    for i, selection in enumerate(selections):
-        if i >= len(query):
-            raise ValueError("Expected one context per query row")
-        rows = tuple(_positions(selection, len(support)).tolist())
-        groups.setdefault(rows, []).append(i)
-    if sum(map(len, groups.values())) != len(query):
-        raise ValueError("Expected one context per query row")
+        if task not in ("classification", "regression"):
+            raise ValueError("Expected classification or regression")
+        self.schema, self.support = TabSchema.fit(
+            X, categorical_columns, preserve_tensor=True
+        )
+        self.task, self.seed = task, seed
+        self.categorical_columns = self.schema.categorical if categorical_columns is not None else None
+        self.target_name = y.name if isinstance(y, pd.Series) else None
+        self.selector = selector
+        if isinstance(selector, NearestContext) and self.schema.categorical:
+            raise ValueError("NearestContext needs numerical columns")
+        validate = context_labels if task == "classification" else regression_targets
+        self.labels = validate(y, len(self.support))
+        self.classes = np.unique(self.labels) if task == "classification" else None
+        self.index = None
+        if isinstance(selector, QueryContextSelector):
+            self.index = selector.build_index(self.support)
+            self.k = min(selector.size, len(self.support))
+            if not callable(getattr(self.index, "search", None)):
+                raise TypeError("An index must implement search(X_query, k)")
 
-    if classification:
-        classes = np.unique(labels)
-        values = np.zeros((len(query), len(classes)))
-    else:
-        values = np.empty(len(query))
-    positions = [None] * len(query) if return_indices else None
-    for rows, ids in groups.items():
-        if return_indices:
-            for i in ids:
-                positions[i] = rows
-        if classification:
-            selected = np.unique(labels[list(rows)])
-            if len(selected) == 1:
-                values[ids, np.searchsorted(classes, selected[0])] = 1
-                continue
-        if schema.named:
-            part = query[ids] if isinstance(query, TabTensor) else query.iloc[ids]
+    def select(self, X_query):
+        """Return a tuple of ordered support positions for each query."""
+        query = self.schema.align(X_query, preserve_tensor=True)
+        return tuple(self._selections(query))
+
+    def _selections(self, query):
+        if not len(query):
+            raise ValueError("Provide at least one query")
+        if self.index is not None:
+            selections = self.index.search(query, self.k)
         else:
-            part = (
-                episode.x_query[ids] if isinstance(query, TabTensor) else query.iloc[ids].to_numpy()
+            selections = self.selector(
+                self.support, self.labels, query, task=self.task, seed=self.seed
             )
-        local = clone(model).set_params(context_selector=IndexContext(rows))
-        with local.prepare_context(
-            episode.x_context, episode.y_context, categorical_columns=episode.categorical_columns
-        ) as context:
-            if classification:
-                values[ids] = context.predict(part).probabilities
-            else:
-                values[ids] = context.predict_point(part)
-    result = ClassificationPrediction(values, classes) if classification else values
-    return (result, tuple(positions)) if return_indices else result
+        count = 0
+        for count, selection in enumerate(selections, 1):
+            if count > len(query):
+                raise ValueError("Expected one context per query row")
+            rows = _positions(selection, len(self.support))
+            if self.index is not None and len(rows) != self.k:
+                raise ValueError(f"Expected {self.k} distinct neighbors per query")
+            yield tuple(rows.tolist())
+        if count != len(query):
+            raise ValueError("Expected one context per query row")
+
+    def predict(self, model, X_query, *, return_indices=False):
+        from sklearn.base import clone
+
+        from .task import ClassificationPrediction
+
+        if model.task != self.task:
+            raise ValueError("Selector and estimator tasks differ")
+        if model.options.get("context_selector") is not None or model.options.get("num_contexts", 1) != 1:
+            raise ValueError("Use either a fit-time selector or a query-dependent selector")
+        query = self.schema.align(X_query, preserve_tensor=True)
+        groups = {}
+        for i, rows in enumerate(self._selections(query)):
+            groups.setdefault(rows, []).append(i)
+
+        values = (
+            np.empty(len(query)) if self.classes is None
+            else np.zeros((len(query), len(self.classes)))
+        )
+        positions = [None] * len(query) if return_indices else None
+        for rows, ids in groups.items():
+            if return_indices:
+                for i in ids:
+                    positions[i] = rows
+            indices = np.asarray(rows, dtype=np.intp)
+            labels = self.labels[indices]
+            if self.classes is not None and np.all(labels == labels[0]):
+                values[ids, np.searchsorted(self.classes, labels[0])] = 1
+                continue
+            # Avoid revalidating the full support for each neighborhood. A local
+            # identity selector still disables default family-level sampling.
+            support = _take_rows(self.support, indices)
+            part = getattr(query, "iloc", query)[ids]
+            if self.target_name is not None:
+                labels = pd.Series(labels, index=support.index, name=self.target_name)
+            local = clone(model).set_params(context_selector=IndexContext(range(len(rows))))
+            with local.prepare_context(
+                support, labels, categorical_columns=self.categorical_columns
+            ) as context:
+                if self.classes is None:
+                    values[ids] = context.predict_point(part)
+                else:
+                    prediction = context.predict(part)
+                    columns = np.searchsorted(self.classes, prediction.classes)
+                    values[np.ix_(ids, columns)] = prediction.probabilities
+        result = (
+            values if self.classes is None else ClassificationPrediction(values, self.classes.copy())
+        )
+        return (result, tuple(positions)) if return_indices else result
+
+
+def predict_with_context(model, task, selector, *, return_indices):
+    """Fit one short-lived context per distinct support, preserving query order."""
+    from .task import TabTask
+
+    if isinstance(selector, FittedQueryContext):
+        if isinstance(task, TabTask):
+            raise TypeError("Pass only X_query with a fitted selector")
+        return selector.predict(model, task, return_indices=return_indices)
+    if not isinstance(task, TabTask):
+        raise TypeError("Pass a TabTask or fit the selector before passing X_query")
+    fitted = FittedQueryContext(
+        selector, task.x_context, task.y_context, model.task,
+        model.options.get("seed", model.options.get("random_state", 0)), task.categorical_columns,
+    )
+    return fitted.predict(model, task.x_query, return_indices=return_indices)

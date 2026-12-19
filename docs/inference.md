@@ -47,6 +47,56 @@ probabilities = model.predict_proba(X_val)
 
 `size` caps the row count. Replay the same selection with `tk.IndexContext(model.context_indices_)`. Positions refer to the table passed to `fit`, regardless of its index labels. For time series, exclude future rows before calling `fit`.
 
+To compare models on exactly the same rows, fit the selector independently. Pass the resulting `IndexContext` to each estimator and keep training rows in the same order.
+
+```python
+frozen = tk.StratifiedContext(96, seed=7).fit(X_train, y_train)
+print(frozen.select()[:5])
+model = tk.AutoModel.from_name("TabICLv2", context_selector=frozen)
+```
+
+### Combine several contexts
+
+`num_contexts` controls how many support sets to sample. Each context fits its own preprocessing and runs the family's `num_estimators` members. TabKit averages class probabilities in the original class order or regression predictions in the original target units.
+
+```python
+model = tk.AutoModel.from_name(
+    "Kumo-Small", task="classification",
+    context_selector=tk.StratifiedContext(size=64, seed=7),
+    num_contexts=3, num_estimators=2,
+)
+model.fit(X_train, y_train)
+print(model.inference_info()["context_rows"])  # (64, 64, 64)
+probabilities = model.predict_proba(X_val)
+```
+
+The sampling seeds are 7, 8 and 9. Support sets can overlap. The model seed stays fixed. Use a random, stratified or custom sampling policy with `num_contexts > 1`. More contexts increase fit work and cache memory. For multiple contexts, `context_indices_` returns a tuple of position arrays. Use `model.context_estimators_[i]` to inspect one cache, prepare queries, read attention or obtain member scores and logits.
+
+### Sample a stream
+
+For a table that exceeds host or device memory, pass an iterator of `(X, y)` chunks to `fit_stream`. TabKit reads the stream once for all contexts. Keep the feature columns and their order consistent. Use training rows only.
+
+```python
+import pandas as pd
+
+def training_chunks(path):
+    for frame in pd.read_csv(path, chunksize=50_000):
+        labels = frame.pop("target")
+        yield frame, labels
+
+model = tk.AutoModel.from_name(
+    "Kumo-Small", task="classification",
+    context_selector=tk.StratifiedContext(2048, seed=42),
+    num_contexts=2,
+)
+model.fit_stream(training_chunks("train.csv"))
+print(model.inference_info()["input_rows"], model.context_indices_[0][:5])
+```
+
+Each `RandomContext(k)` retains up to `k` candidates. Each `StratifiedContext(k)` retains up to `k` per class until the final counts are known, then selects up to `k` rows in total. Both preserve original stream positions. Changing chunk sizes preserves the selection for the same seed and row order. In-memory `fit` uses a different sampling algorithm.
+
+To sample without fitting a model, call `sample = tk.RandomContext(2048, seed=42).sample_stream(chunks)`. The result exposes `X`, `y`, `indices` and `input_rows`.
+
 ### Choose support per query
 
 Use `predict_with_context` on a model without a fixed `context_selector`. Each distinct ordered set of neighbors gets a temporary fit. The original fit stays available. Set `return_indices=True` to inspect the selection.
@@ -62,6 +112,36 @@ print(X_train.iloc[list(rows[0])])  # Context for the first query
 ```
 
 `NearestContext` standardizes finite numerical features using support rows. Ties favor earlier rows. Classification returns a `ClassificationPrediction` in training class order, with probability one for a single-class neighborhood. Regression returns a vector of point predictions.
+
+For repeated queries, fit the selector independently. It retains the support and its scaling statistics. Each distance block has at most `batch_size` query rows and `support_batch_size` support rows. Exact search still scans the support for every query block.
+
+```python
+search = tk.NearestContext(16, batch_size=32, support_batch_size=8192).fit(
+    X_train, y_train, task="classification",
+)
+rows = search.select(X_val.head(3))
+prediction = model.predict_with_context(X_val.head(3), selector=search)
+```
+
+### Reuse an external index
+
+`RetrievalContext` calls an index factory once with the support features. Implement `search(X_query, k)` to return one sequence of `k` distinct, zero-based support positions per query, in the order the model should see them. To use a prebuilt index, return it from the factory and keep the support in the same order.
+
+```python
+from sklearn.neighbors import NearestNeighbors
+
+class NeighborIndex:
+    def __init__(self, X):
+        self.index = NearestNeighbors().fit(X)
+
+    def search(self, X_query, k):
+        return self.index.kneighbors(X_query, n_neighbors=k, return_distance=False)
+
+search = tk.RetrievalContext(16, index_factory=NeighborIndex).fit(X_train, y_train)
+prediction = model.predict_with_context(X_val.head(3), selector=search)
+```
+
+The index owns its distance metric and any feature scaling. The estimator fits its own transforms on each selected support. Refit the selector if labels, features or row order change. For regression, pass `task="regression"` to both the selector's `fit` and the estimator constructor.
 
 ### Custom selectors
 

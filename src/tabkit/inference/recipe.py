@@ -147,7 +147,7 @@ class InferenceRecipe:
     @classmethod
     def from_estimator(cls, model):
         from ..catalog import canonical_name
-        from .table import TabInference
+        from .table import table_inference
 
         options = deepcopy(model.options)
         name = canonical_name(options.pop("model_name", model.model_name))
@@ -155,7 +155,7 @@ class InferenceRecipe:
         if backend is None:
             args = model._inference_options()
             args.pop("categorical_indices", None)
-            backend = TabInference(model.task, **args)
+            backend = table_inference(model.task, **args)
         profile = _execution(model, backend)
         if profile.get("offload") is not None:
             options["offload"] = profile["offload"]

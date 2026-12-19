@@ -49,8 +49,10 @@ _MODULES = {
     ),
     "training": ("FineTuneResult", "training_batches"),
     "tab_tensor": ("TabTensor",),
+    "streaming": ("ContextSample",),
     "selection": (
-        "QueryContextSelector", "NearestContext",
+        "QueryContextSelector", "NearestContext", "ContextIndex", "RetrievalContext",
+        "FittedQueryContext",
         "ContextSelector", "IndexContext", "RandomContext", "StratifiedContext", "RecentContext",
     ),
     "catalog": ("list_models", "model_info", "register_model"),
