@@ -42,9 +42,11 @@ def _rows(X, positions):
     return X[positions]
 
 
-def _positions(values, n):
+def _positions(values, X):
+    n = len(X)
     ix = np.asarray(values)
     if ix.dtype.kind == "b" and ix.shape == (n,):
+        _check_rows(X, values)
         ix = np.flatnonzero(ix)
     if (
         ix.ndim != 1
@@ -62,7 +64,7 @@ def _folds(X, y, classification, cv, groups, seed, allow_partial):
     n = len(X)
     if groups is not None:
         _check_rows(X, groups)
-        groups = np.asarray(groups)
+        groups = np.asarray(groups, dtype=object)
         if groups.shape != (n,) or pd.isna(groups).any():
             raise ValueError("Provide one non-missing group per row.")
         group_ids = pd.factorize(groups)[0]
@@ -80,7 +82,7 @@ def _folds(X, y, classification, cv, groups, seed, allow_partial):
     folds = []
     classes = np.unique(y) if classification else None
     for fold, (train, test) in enumerate(cv):
-        tr, te = _positions(train, n), _positions(test, n)
+        tr, te = _positions(train, X), _positions(test, X)
         if np.intersect1d(tr, te).size or (ids[te] >= 0).any():
             raise ValueError(
                 "Train and validation must be disjoint and validation folds cannot overlap."
@@ -116,8 +118,30 @@ def _targets(X, y, classification):
     return values.astype(float)
 
 
+def _estimator_ids(template):
+    """Include estimators inside pipelines and lists of ensemble members."""
+    pending = [template]
+    seen = set()
+    while pending:
+        value = pending.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, (tuple, list)):
+            pending.extend(value)
+        elif not isinstance(value, type) and hasattr(value, "get_params"):
+            if callable(getattr(value, "fit", None)):
+                yield id(value)
+            pending.extend(value.get_params(deep=False).values())
+
+
 def _fit(template, X, y, categorical_columns):
     model = clone(template)
+    # FrozenEstimator returns itself from clone and ignores fit, even in a pipeline.
+    if not set(_estimator_ids(template)).isdisjoint(_estimator_ids(model)):
+        raise ValueError("Each fold needs a fresh clone of every estimator.")
     kwargs = {}
     if categorical_columns is not None and has_fit_parameter(
         model, "categorical_columns"
@@ -131,6 +155,12 @@ def _class_order(fitted, classes):
     if len(order) != len(fitted.classes_) or (order < 0).any():
         raise ValueError("Fitted classes must match all training labels.")
     return order
+
+
+def _ordered_probabilities(fitted, X, classes, order):
+    if not np.array_equal(fitted.classes_[order], classes):
+        raise ValueError("The fitted class order changed. Refit the estimator.")
+    return fitted.predict_proba(X)[:, order]
 
 
 def _cross_fit(model, X, y, classes, folds, columns, embeddings):
@@ -163,6 +193,9 @@ def _cross_fit(model, X, y, classes, folds, columns, embeddings):
                 )
             if vectors.shape[1] != block.shape[1]:
                 raise ValueError("Embedding width changed across folds.")
+            dtype = np.result_type(vectors.dtype, block.dtype)
+            if dtype != vectors.dtype:
+                vectors = vectors.astype(dtype)
             vectors[test] = block
         del fitted
     return pred, vectors
@@ -265,7 +298,8 @@ class _OOFEnsemble(_CrossFitted):
             labels = pd.Index(classes).get_indexer(y)
             matrix = outputs[np.arange(len(y)), :, labels]
         else:
-            matrix = outputs - y[:, None]
+            with np.errstate(over="ignore"):
+                matrix = outputs - y[:, None]
             if not np.isfinite(matrix).all():
                 raise ValueError("Regression residuals must fit in float64.")
         result = _optimize(matrix, classification, prior, strength)
@@ -291,7 +325,9 @@ class OOFClassifierEnsemble(ClassifierMixin, _OOFEnsemble):
 
     def predict_proba(self, X):
         check_is_fitted(self, "ensemble_")
-        return self.ensemble_.predict_proba(X)[:, self.class_order_]
+        return _ordered_probabilities(
+            self.ensemble_, X, self.classes_, self.class_order_
+        )
 
     def predict(self, X):
         p = self.predict_proba(X)

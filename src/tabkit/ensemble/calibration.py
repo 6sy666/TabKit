@@ -10,19 +10,25 @@ from sklearn.utils.validation import check_is_fitted
 from ..task import class_probabilities
 from ._validation import _check_rows
 from .fitted import FittedClassifierEnsemble
-from .oof import _class_order, _CrossFitted, _targets, oof_predict
+from .oof import (
+    _class_order,
+    _CrossFitted,
+    _ordered_probabilities,
+    _targets,
+    oof_predict,
+)
 
 
 def _log_probs(probabilities, classes):
     if isinstance(probabilities, pd.DataFrame):
         columns = probabilities.columns
-        if (
-            not columns.is_unique
-            or len(columns) != len(classes)
-            or not columns.isin(classes).all()
-        ):
+        if not columns.is_unique or len(columns) != len(classes):
             raise ValueError("Probability columns must match classes.")
-        probabilities = probabilities.loc[:, list(classes)]
+        # Boolean labels would be interpreted as a mask by .loc.
+        order = columns.get_indexer(classes)
+        if (order < 0).any():
+            raise ValueError("Probability columns must match classes.")
+        probabilities = probabilities.iloc[:, order]
     p = class_probabilities(probabilities, len(classes))
     return np.log(np.maximum(p, np.finfo(float).eps))
 
@@ -144,9 +150,12 @@ class CalibratedClassifier(ClassifierMixin, _CrossFitted):
 
     def predict_proba(self, X):
         check_is_fitted(self, "estimator_")
-        return self.calibrator_.transform(
-            self.fitted_.predict_proba(X)[:, self.class_order_]
-        )
+        if not np.array_equal(self.calibrator_.classes_, self.classes_):
+            raise ValueError(
+                "The calibrated class order changed. Refit the classifier."
+            )
+        prob = _ordered_probabilities(self.fitted_, X, self.classes_, self.class_order_)
+        return self.calibrator_.transform(prob)
 
     def predict(self, X):
         p = self.predict_proba(X)

@@ -32,6 +32,13 @@ transformations inside the estimator or pipeline. The optional
 `categorical_columns` argument goes to models that declare it in `fit`.
 Configure other models' categorical encoders independently.
 
+Every fold needs fresh estimators. A normal fitted sklearn template is cloned
+without its learned state. Frozen estimators that survive cloning are rejected,
+including inside pipelines. Custom clone and fit methods must discard any
+previously learned state. Keep all data-dependent preprocessing inside the
+fold. After fitting, leave member models and class labels unchanged. Refit
+the entire wrapper when changing a member.
+
 - `predictions` follows the input row order. Classification produces one column
   per label in `classes` order. Regression produces a vector and `classes=None`.
 - The original estimator stays untouched. `refit=True` returns a separate
@@ -112,6 +119,10 @@ or an iterable of positional training and validation pairs can replace the
 integer. Groups must be disjoint within each split. All training folds must
 include every class. Split seeds control the folds only. Set each member's
 own seed for reproducible predictions.
+
+For a DataFrame, indexed labels, group IDs and Boolean Series masks must
+match its index in order. Integer split arrays always refer to positions.
+Use the same group or time constraints for any inner model selection.
 
 Validation folds must cover each row once. Only `oof_predict` accepts
 `allow_partial=True`, for example with a time-series splitter. Uncovered

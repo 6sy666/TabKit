@@ -342,3 +342,177 @@ def test_fold_prediction_ignores_its_own_targets():
     mask = a.fold_ids == 1
     np.testing.assert_array_equal(a.predictions[mask], b.predictions[mask])
     assert not np.allclose(a.predictions[~mask], b.predictions[~mask])
+
+
+@pytest.mark.parametrize("pipeline", [False, True])
+def test_frozen_estimator_cannot_supply_in_sample_predictions(pipeline):
+    from sklearn.pipeline import make_pipeline
+
+    frozen = pytest.importorskip("sklearn.frozen")
+    X = np.arange(24)[:, None]
+    y = np.arange(24) % 2
+    tree = DecisionTreeClassifier().fit(X, y)
+    member = frozen.FrozenEstimator(tree)
+    if pipeline:
+        member = make_pipeline(member)
+    with pytest.raises(ValueError, match="clone"):
+        tk.oof_predict(member, X, y, cv=3)
+    with pytest.raises(ValueError, match="clone"):
+        tk.CalibratedClassifier(member, cv=3).fit(X, y)
+    with pytest.raises(ValueError, match="clone"):
+        tk.OOFClassifierEnsemble([member], cv=3).fit(X, y)
+    np.testing.assert_array_equal(tree.predict(X), y)
+
+
+def test_fitted_template_is_cloned_without_its_training_rows():
+    X = np.arange(24)[:, None]
+    y = np.arange(24) % 2
+    tree = DecisionTreeClassifier().fit(X, y)
+    result = tk.oof_predict(tree, X, y, cv=KFold(3), refit=True)
+    assert result.estimator is not tree
+    assert (result.predictions.argmax(1) == y).mean() < 1
+    np.testing.assert_array_equal(tree.predict(X), y)
+
+
+@pytest.mark.parametrize("method", ["temperature", "platt"])
+def test_boolean_probability_columns_use_labels_not_masks(method):
+    p = pd.DataFrame([[0.9, 0.1], [0.3, 0.7], [0.1, 0.9]], columns=[True, False])
+    y = [True, False, True]
+    model = tk.ProbabilityCalibrator(method).fit(p, y)
+    np.testing.assert_array_equal(model.classes_, [True, False])
+    np.testing.assert_allclose(
+        model.transform(p.iloc[:, ::-1]), model.transform(p.to_numpy())
+    )
+
+
+def test_misaligned_boolean_split_is_rejected():
+    X = pd.DataFrame({"x": range(6)}, index=range(10, 16))
+    mask = (X.x < 3).iloc[::-1]
+    with pytest.raises(ValueError, match="index"):
+        tk.oof_predict(DummyRegressor(), X, X.x, cv=[(mask, ~mask), (~mask, mask)])
+
+
+def test_group_missing_value_cannot_become_a_string():
+    X = np.arange(6)[:, None]
+    groups = ["a", "b", np.nan, "a", "b", "c"]
+    with pytest.raises(ValueError, match="group"):
+        tk.oof_predict(DummyRegressor(), X, X[:, 0], cv=2, groups=groups)
+
+
+def test_mutated_class_order_cannot_silently_relabel_predictions():
+    X, y = load_iris(return_X_y=True)
+    for model in (
+        tk.CalibratedClassifier(DummyClassifier(), cv=3),
+        tk.OOFClassifierEnsemble([DummyClassifier()], cv=3),
+    ):
+        model.fit(X, y)
+        model.classes_ = model.classes_[::-1]
+        with pytest.raises(ValueError, match="class order"):
+            model.predict(X)
+
+
+@pytest.mark.parametrize("bad", [True, 0.5, "cv"])
+def test_invalid_fold_count(bad):
+    X = np.arange(8)[:, None]
+    with pytest.raises((TypeError, ValueError)):
+        tk.oof_predict(DummyRegressor(), X, X[:, 0], cv=bad)
+
+
+@pytest.mark.parametrize("option", ["allow_partial", "refit", "return_embeddings"])
+def test_oof_flags_must_be_boolean(option):
+    X = np.arange(8)[:, None]
+    with pytest.raises(TypeError, match="booleans"):
+        tk.oof_predict(DummyRegressor(), X, X[:, 0], **{option: "False"})
+
+
+def test_invalid_targets_and_unrecognized_task():
+    X = np.arange(8)[:, None]
+    with pytest.raises(ValueError, match="task"):
+        tk.oof_predict(BaseEstimator(), X, X[:, 0])
+    with pytest.raises(ValueError, match="one regression"):
+        tk.oof_predict(DummyRegressor(), X, np.ones((8, 2)))
+    with pytest.raises(ValueError, match="identities"):
+        tk.oof_predict(DummyClassifier(), X, [0, "0", 1, "1"] * 2)
+
+
+def test_reject_missing_fitted_label():
+    class DroppedClass(DummyClassifier):
+        def fit(self, X, y):
+            return super().fit(X, np.zeros_like(y))
+
+    X = np.arange(12)[:, None]
+    with pytest.raises(ValueError, match="training labels"):
+        tk.oof_predict(DroppedClass(), X, X[:, 0] % 2, cv=2)
+
+
+@pytest.mark.parametrize("width", [0, None])
+def test_bad_embedding_width(width):
+    class BadEmbedding(DummyRegressor):
+        def get_embeddings(self, X):
+            return np.ones((len(X), len(X) if width is None else width))
+
+    X = np.arange(7)[:, None]
+    with pytest.raises(ValueError, match="[Ee]mbedding"):
+        tk.oof_predict(BadEmbedding(), X, X[:, 0], cv=3, return_embeddings=True)
+
+
+def test_embedding_precision_can_increase_across_folds():
+    class Embedding(DummyRegressor):
+        def get_embeddings(self, X):
+            if X[0, 0] == 0:
+                return X.astype(np.float32)
+            return X.astype(float) + 1e-10
+
+    X = np.arange(8)[:, None]
+    r = tk.oof_predict(Embedding(), X, X[:, 0], cv=KFold(2), return_embeddings=True)
+    np.testing.assert_array_equal(r.embeddings[4:], X[4:] + 1e-10)
+
+
+def test_calibration_rejects_invalid_method_and_classes():
+    p = [[0.8, 0.2], [0.3, 0.7]]
+    with pytest.raises(ValueError, match="method"):
+        tk.ProbabilityCalibrator("other").fit(p, [0, 1])
+    for classes in ([0, 0], [0, None], [[0, 1]]):
+        with pytest.raises(ValueError, match="distinct"):
+            tk.ProbabilityCalibrator().fit(p, [0, 1], classes=classes)
+
+
+def test_calibration_failure_clears_previous_fit(monkeypatch):
+    from types import SimpleNamespace
+
+    p = [[0.8, 0.2], [0.3, 0.7]]
+    model = tk.ProbabilityCalibrator().fit(p, [0, 1])
+    failed = SimpleNamespace(success=False, message="did not converge")
+    monkeypatch.setattr("tabkit.ensemble.calibration.minimize", lambda *a, **kw: failed)
+    with pytest.raises(RuntimeError, match="converge"):
+        model.fit(p, [0, 1])
+    with pytest.raises(NotFittedError):
+        model.transform(p)
+
+
+def test_regression_rejects_overflowing_residuals():
+    limit = np.finfo(float).max
+    member = DummyRegressor(strategy="constant", constant=limit)
+    with pytest.raises(ValueError, match="residual"), np.errstate(over="raise"):
+        tk.OOFRegressorEnsemble([member], cv=2).fit(
+            np.arange(8)[:, None], np.full(8, -limit)
+        )
+
+
+@pytest.mark.parametrize("seed", [0, 13, 99])
+def test_grouped_pipeline_agrees_with_cross_val_predict(seed):
+    from sklearn.model_selection import GroupKFold
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame(rng.normal(size=(60, 4)), index=rng.permutation(60))
+    y = np.tile(["red", "green", "blue"], 20)
+    groups = np.repeat(np.arange(10), 6)
+    model = make_pipeline(StandardScaler(), LogisticRegression())
+    expected = cross_val_predict(
+        model, X, y, cv=GroupKFold(5), groups=groups, method="predict_proba"
+    )
+    result = tk.oof_predict(model, X, y, cv=5, groups=groups)
+    np.testing.assert_allclose(result.predictions, expected)
+    np.testing.assert_array_equal(result.classes, np.unique(y))
