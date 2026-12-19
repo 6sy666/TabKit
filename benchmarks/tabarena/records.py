@@ -112,7 +112,7 @@ def describe_run(args, ctx, scope, model, count, default_limit, time_limits):
     return env
 
 
-def resume_scores(out, environment, experiment_yaml, time_limits):
+def resume_scores(out, environment, experiment_yaml, time_limits, splits):
     """Resume scored splits only when their experiment and budgets match."""
     previous = read_run(out)
     current = json.loads(json.dumps(environment))
@@ -123,30 +123,32 @@ def resume_scores(out, environment, experiment_yaml, time_limits):
         raise ValueError(f"Cannot resume {out}: the default experiment changed")
 
     # A job can finish before scores.csv is updated. Check its budget on resume too.
-    completed = set()
+    completed = {}
     for path in (out / "raw" / "data").glob("*/*/*/results.pkl"):
         task = pd.read_pickle(path, compression="gzip")["task_metadata"]
-        if (task["repeat"], task["fold"]) != (0, 0):
-            continue
-        if task["name"] in completed:
-            raise ValueError(f"Cannot resume {out}: duplicate result for {task['name']}")
-        completed.add(task["name"])
+        key = (task["name"], task["repeat"], task["fold"])
+        if key not in splits or key in completed:
+            raise ValueError(f"Cannot resume {out}: unexpected or duplicate result for {key}")
+        completed[key] = task.get("split_idx")
     previous_limits = previous["dataset_time_limit_overrides_s"]
     default_limit = environment["default_dataset_time_limit_s"]
-    for name in completed:
+    for name, _, _ in completed:
         if previous_limits.get(name, default_limit) != time_limits.get(name, default_limit):
             raise ValueError(f"Cannot resume {out}: budget changed for completed dataset {name}")
     scores_path = out / "scores.csv"
     if not scores_path.is_file():
         return []
     scores = pd.read_csv(scores_path, float_precision="round_trip")
-    names = set(scores["dataset"])
-    if (not names <= set(environment["datasets"]) or scores["dataset"].duplicated().any()
-            or not ((scores["repeat"] == 0) & (scores["fold"] == 0)).all()):
+    keys = list(scores[["dataset", "repeat", "fold"]].itertuples(index=False, name=None))
+    unique = set(keys)
+    if len(unique) != len(keys) or not unique <= splits.keys():
         raise ValueError(f"Cannot resume {out}: invalid or duplicate split keys")
-    missing = names - completed
-    if missing:
+    if missing := unique - completed.keys():
         raise ValueError(f"Cannot resume {out}: missing results for {sorted(missing)}")
+    if environment["subset"] == "full" and (
+        "split" not in scores or scores["split"].tolist() != [completed[key] for key in keys]
+    ):
+        raise ValueError(f"Cannot resume {out}: split indices disagree with saved results")
     return scores.to_dict("records")
 
 
@@ -183,10 +185,11 @@ def score_row(result, identity, task, split, sizes, run):
         children = method["info"].get("children_info", {}).values()
         plan = next((child["batch_plan"] for child in children if "batch_plan" in child), None)
         row["num_cpus"] = method["fit_kwargs_extra"]["num_cpus"]
+    if beyond or run["subset"] == "full":
+        row["split"] = result["task_metadata"]["split_idx"]
     if beyond:
         row.update(
-            dataset_name=task.dataset_name, task_type=task.task_type,
-            split=result["task_metadata"]["split_idx"], n_val=train_rows,
+            dataset_name=task.dataset_name, task_type=task.task_type, n_val=train_rows,
             validation_regime=protocol.get("regime"),
             num_bag_folds_fitted=protocol["num_bag_folds_fitted"],
             num_bag_sets_fitted=protocol["num_bag_sets_fitted"],

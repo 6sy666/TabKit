@@ -30,6 +30,7 @@ BEYONDARENA_DATASETS = (
     "parkinsons_biomedical_voice_measurements",
     "ghanas_indigenous_intel",
 )
+TABARENA_SUBSETS = ("lite", "full", "all")
 BEYONDARENA_SUBSETS = {
     "lite": ("core2k", "lite"),
     "quickstart": ("core2k", "lite", "tiny", "!high-dim"),
@@ -40,11 +41,12 @@ BEYONDARENA_SUBSETS = {
 
 def task_subset(arena, subset, filters):
     if arena == "tabarena":
-        if subset != "lite" or filters:
-            raise ValueError(
-                "TabArena v0.1 supports only lite here. Use --arena beyondarena for other subsets."
-            )
-        return TaskSubset(split_indices="lite")
+        if subset not in TABARENA_SUBSETS or filters:
+            raise ValueError("TabArena v0.1 supports lite and full (alias all) without --filter.")
+        # The unfiltered v0.1 metadata supplies the repeat count for each dataset.
+        return TaskSubset(split_indices="lite") if subset == "lite" else TaskSubset()
+    if subset not in BEYONDARENA_SUBSETS:
+        raise ValueError(f"Unknown BeyondArena subset {subset!r}. Choose from {list(BEYONDARENA_SUBSETS)}.")
     # Explicit lists avoid the implicit historical 'core' applied to bare predicates.
     return TaskSubset(subset=[*BEYONDARENA_SUBSETS[subset], *filters])
 

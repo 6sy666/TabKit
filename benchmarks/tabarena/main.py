@@ -1,4 +1,4 @@
-"""Run TabArena v0.1 Lite or BeyondArena through the official benchmark contexts."""
+"""Run TabArena v0.1 Lite, Full or BeyondArena through the official benchmark contexts."""
 
 import argparse
 import gc
@@ -26,6 +26,7 @@ from benchmarks.tabarena.suites import (
     BEYONDARENA_DATASETS,
     BEYONDARENA_SUBSETS,
     DEFAULT_DATASETS,
+    TABARENA_SUBSETS,
     build_jobs,
     dataset_listing,
     make_cache_config,
@@ -47,7 +48,11 @@ def dataset_time_limit(value):
 def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arena", choices=("tabarena", "beyondarena"), default="tabarena")
-    parser.add_argument("--subset", choices=BEYONDARENA_SUBSETS, default="lite")
+    parser.add_argument(
+        "--subset", choices=sorted(set(TABARENA_SUBSETS) | BEYONDARENA_SUBSETS.keys()), default="lite",
+        help="TabArena: lite (r0f0) or full (all repeats and folds, alias all). "
+             "BeyondArena: lite, quickstart, core2k or all. Default: lite.",
+    )
     parser.add_argument("--filter", action="append", default=[], help="Additional BeyondArena predicate")
     parser.add_argument("--list-datasets", action="store_true", help="List tasks without fetching data")
     parser.add_argument("--list-official-adapters", nargs="*", metavar="MODEL")
@@ -76,7 +81,7 @@ def argument_parser():
     parser.add_argument("--strict-attention", action="store_true", help="Reject registered attention fallback")
     parser.add_argument("--dataset-time-limit", type=dataset_time_limit, action="append", default=[],
                         metavar="DATASET=SECONDS")
-    recovery = parser.add_argument_group("TabArena-Lite recovery")
+    recovery = parser.add_argument_group("TabArena recovery")
     recovery.add_argument("--resume", action="store_true", help="Reuse matching completed splits")
     recovery.add_argument("--continue-on-error", action="store_true", help="Log fit timeouts or CUDA OOM and continue")
     recovery.add_argument("--defer-datasets", nargs="+", default=[], help="Leave datasets for a subsequent resume")
@@ -87,9 +92,11 @@ def argument_parser():
 def select_tasks(args):
     beyond = args.arena == "beyondarena"
     if beyond and (args.no_cv or args.resume or args.continue_on_error or args.defer_datasets):
-        raise ValueError("BeyondArena requires official validation. No-CV and recovery apply to TabArena Lite only.")
+        raise ValueError("BeyondArena requires official validation. No-CV and recovery apply to TabArena only.")
     if args.strict_attention and args.backend != "native":
         raise ValueError("--strict-attention requires --backend native")
+    if not beyond and args.subset == "all":
+        args.subset = "full"
     scope = task_subset(args.arena, args.subset, args.filter)
     cache = None
     if not args.list_datasets:
@@ -114,7 +121,7 @@ def run_jobs(ctx, jobs, splits, run, yamls, args):
     resuming = args.resume and out.exists()
     out.mkdir(parents=True, exist_ok=resuming)
     limits = run["dataset_time_limit_overrides_s"]
-    rows = resume_scores(out, run, yamls["experiments.yaml"], limits) if resuming else []
+    rows = resume_scores(out, run, yamls["experiments.yaml"], limits, splits) if resuming else []
     completed = {(row["dataset"], row["repeat"], row["fold"]) for row in rows}
     for filename, content in yamls.items():
         (out / filename).write_text(content)
@@ -153,6 +160,7 @@ def run_jobs(ctx, jobs, splits, run, yamls, args):
             if native:
                 record_diagnostics(out, row, trace, result)
             rows.append(row)
+            completed.add(key)
             write_scores(out, run, rows)
             print(row, flush=True)
             del result
@@ -163,11 +171,13 @@ def run_jobs(ctx, jobs, splits, run, yamls, args):
         failures.append(failure)
         with (out / "skipped_splits.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(failure) + "\n")
-        print(f"Skipping {dataset} after {failure['reason']}", flush=True)
+        print(f"Skipping {dataset} r{job.task.repeat}f{job.task.fold} after {failure['reason']}", flush=True)
     if args.resume or args.defer_datasets or args.continue_on_error:
-        pending = set(args.datasets) - {row["dataset"] for row in rows}
+        remaining = sorted(splits.keys() - completed)
+        pending = {name for name, _, _ in remaining}
         write_json(out / "run_status.json", dict(
             backend=args.backend, completed=len(rows), total=len(jobs),
+            pending_splits=[dict(dataset=d, repeat=r, fold=f) for d, r, f in remaining],
             deferred=sorted(set(args.defer_datasets) & pending), failed=failures, pending=sorted(pending),
         ))
         if failures:

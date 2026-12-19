@@ -97,15 +97,15 @@ def _leaderboard(context, data):
 
 
 def _summarize_pair(context, data, directory, model):
-    paired = pd.read_csv(directory / f"{model}-paired.csv", float_precision="round_trip").set_index(
-        "dataset", verify_integrity=True
-    )
+    paired = pd.read_csv(directory / f"{model}-paired.csv", float_precision="round_trip")
+    if paired.duplicated("dataset").any() or not paired[["repeat", "fold"]].eq(0).all().all():
+        raise ValueError(f"{model}: the pinned snapshot accepts only TabArena-Lite r0f0 pairs")
+    paired = paired.set_index("dataset")
     method = f"{PUBLISHED_NAMES.get(model, model)} (default)"
     target = data.method.eq(method)
     if (
         set(paired.index) != set(data.dataset)
         or set(paired.index) != set(data.loc[target, "dataset"])
-        or not paired[["repeat", "fold"]].eq(0).all().all()
     ):
         raise ValueError(f"{model}: paired output and snapshot must cover the same 51 r0f0 splits")
 
@@ -172,26 +172,32 @@ def evaluate_snapshot(args):
     ]).to_string(index=False))
 
 
-def comparison_rows(ctx, env, scores):
+def _evaluation_grid(ctx, env):
+    """Keep the whole TabArena scope available to check coverage before scoring."""
+    if env["benchmark"] == "beyondarena":
+        selected = ctx.task_metadata_collection.subset_tasks(
+            subset=env["predicates"], predicates=ctx.subset_predicates, dataset_names=env["datasets"],
+        )
+    else:
+        selected = ctx.task_metadata_collection.subset_tasks(
+            task_subset("tabarena", env["subset"], []), predicates=ctx.subset_predicates
+        )
+    return selected.task_grid()
+
+
+def comparison_rows(ctx, env, scores, *, grid=None):
     """Align with the official task grid before asking the context to calculate the leaderboard."""
     arena = env["benchmark"]
     beyond = arena == "beyondarena"
     protocol = ctx.validation_protocol.key() if beyond else "8-fold-bag-refit"
     if env.get("evaluation_protocol") != protocol:
         raise ValueError(f"Expected a {arena} run with the official validation protocol")
-    if beyond:
-        selected = ctx.task_metadata_collection.subset_tasks(
-            subset=env["predicates"], predicates=ctx.subset_predicates, dataset_names=env["datasets"],
-        )
-    else:
-        selected = ctx.task_metadata_collection.subset_tasks(
-            task_subset("tabarena", "lite", []), predicates=ctx.subset_predicates
-        )
-    grid = selected.task_grid()
+    if grid is None:
+        grid = _evaluation_grid(ctx, env)
     grid = grid[grid.dataset.isin(env["datasets"])]
     # Arena leaderboards call the flattened split number "fold", including repeat offsets.
     keys = ["dataset", "repeat", "fold"]
-    if beyond:
+    if beyond or "split" in scores:
         keys.append("split")
     actual = scores[keys]
     if (
@@ -223,12 +229,17 @@ def evaluate_run(directory, cache_root):
     else:
         ctx = TabArenaContext(cache_config=cache)
     scores = pd.read_csv(directory / "scores.csv", float_precision="round_trip")
-    rows = comparison_rows(ctx, env, scores)
-    if arena == "tabarena" and len(rows) < 51:
-        print(f"TabArena-Lite subset ({len(rows)}/51). Elo requires a complete Lite run.")
-        print(scores[["dataset", "metric", "metric_error", "fit_s_1k", "infer_s_1k"]].to_string(index=False))
+    grid = _evaluation_grid(ctx, env)
+    rows = comparison_rows(ctx, env, scores, grid=grid)
+    if arena == "tabarena" and len(rows) != len(grid):
+        label = "Lite" if env["subset"] == "lite" else "Full"
+        print(f"TabArena-{label} subset ({len(rows)}/{len(grid)}). Elo requires a complete {label} run.")
+        columns = ["dataset", "repeat", "fold", "metric", "metric_error", "fit_s_1k", "infer_s_1k"]
+        print(scores[columns].to_string(index=False))
         return
-    scope = {"subset": "lite", "folds": [0]} if arena == "tabarena" else {}
+    scope = {}
+    if arena == "tabarena" and env["subset"] == "lite":
+        scope = {"subset": "lite", "folds": [0]}
     board = ctx.leaderboard(new_results=rows, only_valid_tasks=True, verbose=False, **scope)
     local = board[board.method == rows.method.iloc[0]]
     if len(local) != 1:

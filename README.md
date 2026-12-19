@@ -248,7 +248,7 @@ Quickstart covers 36 random and four grouped splits. Improvability measures the 
 
 </details>
 
-[Run TabArena-Lite](benchmarks/tabarena/README.md#run-a-benchmark) · [Run BeyondArena Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart) · [Explore TALENT](benchmarks/talent/README.md)
+[Run TabArena-Lite](benchmarks/tabarena/README.md#run-a-benchmark) · [Run TabArena Full](benchmarks/tabarena/README.md#tabarena-full) · [Run BeyondArena Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart) · [Explore TALENT](benchmarks/talent/README.md)
 
 <a id="applications"></a>
 
@@ -294,7 +294,7 @@ We are especially grateful to the teams whose work shaped TabKit's shared compon
 - [modded-nanoTabPFN](https://github.com/borawhocodess/modded-nanotabpfn) inspired our choice of evaluation tasks and the Random Forest baseline for monitoring pretraining.
 - [TabPFN Extensions](https://github.com/PriorLabs/tabpfn-extensions) provided tools for interpretability and unsupervised learning that we adapted across model families.
 - [Lattice](https://github.com/hachure-ai/Lattice) provided methods we adapted for ensemble weighting, permutation importance, and decision threshold selection.
-- [TabArena](https://github.com/autogluon/tabarena) provides the evaluation protocols and leaderboard tools for TabArena-Lite and BeyondArena.
+- [TabArena](https://github.com/autogluon/tabarena) provides the evaluation protocols and leaderboard tools for TabArena v0.1 and BeyondArena.
 - [TALENT](https://github.com/LAMDA-Tabular/TALENT) provides the data loaders, timers, and scoring routines for our fixed-split benchmarks.
 
 ## Related Projects

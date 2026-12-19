@@ -34,11 +34,15 @@ def test_pair_scores_on_matching_splits_and_protocol(tmp_path, protocol):
     (reference / "run.json").write_text(json.dumps(dict(run, evaluation_protocol="other")))
     with pytest.raises(ValueError, match="same evaluation protocol"):
         compare(native, reference)
+    (reference / "run.json").write_text(json.dumps(dict(run, subset="full")))
+    with pytest.raises(ValueError, match="same TabArena subset"):
+        compare(native, reference)
 
 
 @pytest.mark.tabarena_cpu
-def test_lite_records_official_timers_and_resumes_without_rescoring(arena_runner, tmp_path, monkeypatch, capsys):
-    """A real Lite task has integer row counts and a fractional leaderboard denominator."""
+@pytest.mark.parametrize("subset, count, total", [("lite", 1, 51), ("full", 30, 816)])
+def test_tabarena_timers_and_resume(arena_runner, tmp_path, monkeypatch, capsys, subset, count, total):
+    """A real v0.1 task has integer row counts and a fractional leaderboard denominator."""
     import numpy as np
     import yaml
 
@@ -47,12 +51,20 @@ def test_lite_records_official_timers_and_resumes_without_rescoring(arena_runner
     dataset = "blood-transfusion-service-center"
     error = np.float32(0.123456789)
 
+    fail_once = {(1, 1)}
+
     def run_job(self, job, *, expname, **kwargs):
-        split = expname / "data/method/123/0_0"
+        repeat, fold = job.task.repeat, job.task.fold
+        if (repeat, fold) in fail_once:
+            fail_once.remove((repeat, fold))
+            raise arena_runner.TimeLimitExceeded("simulated timeout")
+        split = expname / f"data/method/123/{repeat}_{fold}"
         assert not split.exists(), "a completed split was executed again"
         split.mkdir(parents=True)
         result = {
-            "task_metadata": {"name": dataset, "repeat": 0, "fold": 0},
+            "task_metadata": {
+                "name": dataset, "repeat": repeat, "fold": fold, "split_idx": repeat * 3 + fold,
+            },
             "metric": "roc_auc", "metric_error": error, "metric_error_val": 0.2,
             "time_train_s": 1.25, "time_infer_s": 0.25,
             "method_metadata": {"info": {}, "fit_kwargs_extra": {"num_cpus": 2}},
@@ -68,12 +80,29 @@ def test_lite_records_official_timers_and_resumes_without_rescoring(arena_runner
     out = tmp_path / "scores"
     cache = str(tmp_path / "cache")
     args = ["--datasets", dataset, "--cache-root", cache, "--output", str(out)]
-    arena_runner.main(args)
+    if subset == "full":
+        with pytest.raises(SystemExit, match="1 failed"):
+            arena_runner.main([*args, "--subset", "all", "--continue-on-error"])
+        status = json.loads((out / "run_status.json").read_text())
+        assert status["completed"] == count - 1 and status["pending"] == [dataset]
+        assert status["pending_splits"] == [{"dataset": dataset, "repeat": 1, "fold": 1}]
+        args.extend(["--subset", "full"])
+        with pytest.raises(ValueError, match="Cannot resume"):
+            arena_runner.main([*args, "--resume", "--dataset-time-limit", f"{dataset}=30"])
+        arena_runner.main([*args, "--resume"])
+        assert not json.loads((out / "run_status.json").read_text())["pending_splits"]
+    else:
+        arena_runner.main(args)
     run = json.loads((out / "run.json").read_text())
+    assert run["subset"] == subset and run["num_splits"] == count
     experiment, = yaml.safe_load((out / "experiments.yaml").read_text())["methods"]
     protocol = experiment["validation_protocol"]
     assert (protocol["num_bag_folds"], protocol["num_bag_sets"]) == (8, 1)
-    row = pd.read_csv(out / "scores.csv", float_precision="round_trip").iloc[0]
+    scores = pd.read_csv(out / "scores.csv", float_precision="round_trip")
+    assert len(scores) == count
+    if subset == "full":
+        assert sorted(scores.split) == list(range(count))
+    row = scores.iloc[0]
     assert row.benchmark == run["benchmark"] == "tabarena"
     assert row.evaluation_protocol == "8-fold-bag-refit"
     assert row.n_test == 250 and row.metric_error == float(error)
@@ -83,5 +112,48 @@ def test_lite_records_official_timers_and_resumes_without_rescoring(arena_runner
     with pytest.raises(ValueError, match="Cannot resume"):
         arena_runner.main([*args, "--resume", "--num-estimators", "1"])
     evaluate.main([str(out), "--cache-root", cache])
-    assert "1/51" in capsys.readouterr().out
+    assert f"{count}/{total}" in capsys.readouterr().out
     assert not (out / "leaderboard.csv").exists()
+    if subset == "full":
+        scores.assign(split=scores.fold).to_csv(out / "scores.csv", index=False)
+        with pytest.raises(ValueError, match="split indices"):
+            arena_runner.main([*args, "--resume"])
+
+
+@pytest.mark.tabarena_cpu
+def test_tabarena_full_jobs_and_leaderboard(arena_runner, tmp_path, monkeypatch):
+    """Build the official jobs without fitting and verify every flattened leaderboard fold."""
+    from benchmarks.tabarena import evaluate
+
+    args = arena_runner.argument_parser().parse_args([
+        "--subset", "full", "--all-datasets", "--cache-root", str(tmp_path / "cache"),
+    ])
+    ctx, scope, splits = arena_runner.select_tasks(args)
+    model = arena_runner.benchmark_model(args)
+    jobs, _, limit, limits = arena_runner.build_jobs(ctx, scope, splits, model, args)
+    assert len(args.datasets) == 51 and len(jobs) == 816
+    grid = ctx.task_metadata_collection.task_grid()
+    assert grid.groupby("dataset").size().value_counts().to_dict() == {9: 34, 30: 17}
+    env = arena_runner.describe_run(args, ctx, scope, model, len(jobs), limit, limits)
+    (tmp_path / "run.json").write_text(json.dumps(env))
+    scores = grid[["dataset", "repeat", "fold", "split"]].assign(
+        metric="rmse", metric_error=0.4, metric_error_val=0.5, time_train_s=1.0, time_infer_s=0.1,
+    )
+    scores.to_csv(tmp_path / "scores.csv", index=False)
+
+    def leaderboard(self, *, new_results, only_valid_tasks, verbose, **options):
+        assert only_valid_tasks and not options.get("folds")
+        assert options.get("subset") != "lite"
+        assert set(zip(new_results.dataset, new_results.fold)) == set(zip(grid.dataset, grid.split))
+        return pd.DataFrame([dict(
+            method=new_results.method.iloc[0], elo=1000, median_time_train_s_per_1K=1.0,
+            median_time_infer_s_per_1K=0.1,
+        )])
+
+    monkeypatch.setattr(arena_runner.TabArenaContext, "leaderboard", leaderboard)
+    evaluate.evaluate_run(tmp_path, args.cache_root)
+    assert (tmp_path / "leaderboard.csv").is_file()
+    with pytest.raises(ValueError, match="exactly once"):
+        evaluate.comparison_rows(ctx, env, scores.iloc[:-1])
+    with pytest.raises(ValueError, match="exactly once"):
+        evaluate.comparison_rows(ctx, env, scores.assign(split=scores.fold))

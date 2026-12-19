@@ -39,7 +39,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.13.0'
           python -m pip install --all-releases autogluon.core,autogluon.tabular -e '.[test,kumo]' --group tabarena-benchmark
-      - name: Load the Lite runner and check the CPU integration
+      - name: Check the TabArena and BeyondArena CPU integration
         run: |
           python -m benchmarks.tabarena.main --help
           python -m benchmarks.tabarena.evaluate --help

@@ -1,8 +1,8 @@
-# TabArena-Lite and BeyondArena
+# TabArena and BeyondArena
 
-[TabArena-Lite results](#tabarena-lite-results) · [Quickstart results](#beyondarena-quickstart-results) · [Run TabArena-Lite](#run-a-benchmark) · [Run BeyondArena](#beyondarena) · [Scoring](#compare-and-score) · [Execution options](#execution-options)
+[TabArena-Lite results](#tabarena-lite-results) · [Quickstart results](#beyondarena-quickstart-results) · [Run TabArena-Lite](#run-a-benchmark) · [Run TabArena Full](#tabarena-full) · [Run BeyondArena](#beyondarena) · [Scoring](#compare-and-score) · [Execution options](#execution-options)
 
-Use TabArena-Lite for 51 datasets with a common validation protocol. Choose BeyondArena to include grouped or temporal splits. Both use the same TabKit [inference and timing rules](../README.md#compare-models-under-one-protocol).
+TabArena v0.1 covers 51 datasets. Lite evaluates the first split of each dataset. Full evaluates all 816 outer splits. BeyondArena includes grouped and temporal splits. Both suites use the same TabKit [inference and timing rules](../README.md#compare-models-under-one-protocol).
 
 ## TabArena-Lite results
 
@@ -91,7 +91,7 @@ python -m benchmarks.tabarena.main --model Kumo-Small \
     --cache-root "$CACHE_ROOT" --output results/kumo-example
 ```
 
-For a full comparison, run TabKit (`native`) and the upstream adapter (`official`) sequentially on the same GPU. Install the adapter's dependencies in its environment and match checkpoint revisions. Use `--all-datasets` for all supported Lite splits, up to 51 at `r0f0`.
+To compare implementations on Lite, run TabKit (`native`) and the upstream adapter (`official`) sequentially on the same GPU. Install the adapter's dependencies in its environment and match checkpoint revisions. Use `--all-datasets` for all supported Lite splits, up to 51 at `r0f0`.
 
 ```bash
 python -m benchmarks.tabarena.main --model Kumo-Small --backend native \
@@ -99,6 +99,34 @@ python -m benchmarks.tabarena.main --model Kumo-Small --backend native \
 python -m benchmarks.tabarena.main --model Kumo-Small --backend official \
     --all-datasets --cache-root "$CACHE_ROOT" --output results/kumo-upstream
 ```
+
+### TabArena Full
+
+Use `--subset full` for all repeats and folds of each selected dataset. Add `--all-datasets` to run every dataset supported by the model. With no dataset selection, the runner uses the same four examples as Lite. The alias `--subset all` also selects Full for TabArena. Omitting `--subset` keeps Lite as the default.
+
+| TabArena v0.1 | Datasets | Outer splits | Per dataset |
+|---|---:|---:|---|
+| `lite` | 51 | 51 | One split, `r0f0` |
+| `full` | 51 | 816 | Three folds per repeat, with three repeats on 34 datasets and ten on 17 datasets |
+
+Each outer split uses eight validation folds and a refit on the full training partition. The first command previews split counts without fetching datasets. The second runs the benchmark. The third scores the run against the installed TabArena baselines.
+
+```bash
+CACHE_ROOT="$HOME/.cache/tabarena"
+python -m benchmarks.tabarena.main --subset full --model Kumo-Small --list-datasets
+python -m benchmarks.tabarena.main --subset full --model Kumo-Small --backend native \
+    --all-datasets --cache-root "$CACHE_ROOT" --output results/kumo-full-native --resume
+python -m benchmarks.tabarena.evaluate results/kumo-full-native --cache-root "$CACHE_ROOT"
+```
+
+For an upstream comparison, repeat the run with `--backend official` and a fresh output path such as `results/kumo-full-upstream`. Score each run separately and pair the split-level results.
+
+```bash
+python -m benchmarks.tabarena.compare results/kumo-full-native results/kumo-full-upstream \
+    --output results/kumo-full-paired.csv
+```
+
+Full records the original `repeat` and `fold` in `scores.csv` alongside TabArena's flattened `split` index. For example, `r1f0` maps to leaderboard fold 3. The evaluator checks every selected split against the official task metadata. Full Elo requires all 816 splits. A run restricted to specific datasets reports per-split errors and timings.
 
 ### Run controls
 
@@ -108,10 +136,10 @@ python -m benchmarks.tabarena.main --model Kumo-Small --backend official \
 | Match validation | The default runs eight validation folds, refits on all training rows and predicts the test rows. `--no-cv` fits once. Use it on both sides and report separately. |
 | Match compute | Keep CPU allocation, BLAS thread limits, warmup, process boundaries and initial compilation cache state the same. `num_cpus=None` delegates allocation to the framework. |
 | Match storage | Use the same disk for AutoGluon temporary models. Set `TMPDIR` before starting Python or override the model location with `TABARENA_MODEL_ARTIFACTS_BASE_PATH`. |
-| Resume Lite | Repeat the command with `--resume`, matching settings and budgets. Remove `--defer-datasets` to include postponed tables. |
+| Resume Lite or Full | Repeat the command with `--resume`. Keep settings and completed split budgets unchanged. The runner skips completed dataset, repeat and fold combinations. Remove `--defer-datasets` to include postponed tables. |
 | Record failures | `--continue-on-error` continues after timeouts or CUDA memory errors and returns a nonzero status if any split fails. |
 
-Keep a separate directory for each run. Check [scores and parameters](../README.md#read-the-results) and TabKit's `batch_sizes.jsonl` for actual batches and `torch_num_threads`.
+Keep a separate directory for each run. With recovery enabled, `run_status.json` lists pending splits and `skipped_splits.jsonl` records individual failures. Check [scores and parameters](../README.md#read-the-results) and TabKit's `batch_sizes.jsonl` for actual batches and `torch_num_threads`.
 
 ## BeyondArena
 
@@ -175,7 +203,7 @@ The first run downloads Data Foundry tasks as needed. Text tasks use the officia
 
 ## Compare and score
 
-**Score one run.** The evaluator reads the protocol from `run.json`, checks the splits and calls the installed suite's `context.leaderboard`. It may download baselines. TabArena-Lite Elo requires all 51 splits. For a partial run, compare split errors and times.
+**Score one run.** The evaluator reads the protocol from `run.json`, checks the splits and calls the installed suite's `context.leaderboard`. It may download baselines. TabArena Elo requires all 51 Lite splits or all 816 Full splits. Compare errors and times for partial runs.
 
 ```bash
 python -m benchmarks.tabarena.evaluate results/kumo-native --cache-root "$CACHE_ROOT"
@@ -190,9 +218,9 @@ python -m benchmarks.tabarena.evaluate --model Kumo-Small --results results \
     --pages "$PAGES_SQLITE" --leaderboard "$LEADERBOARD_CSV"
 ```
 
-[compare.py](compare.py) checks that the arena, protocol, splits, metrics and row counts match. It writes errors, differences and timings by split. Report any `--exclude-dataset` exclusions.
+[compare.py](compare.py) checks that the arena, TabArena subset, protocol, splits, metrics and row counts match. It writes errors, differences and timings by split. Report any `--exclude-dataset` exclusions.
 
-[evaluate.py](evaluate.py) requires all 51 pairs for fixed Lite scoring. It writes `lite-summary.json` with the snapshot, method count, Elo and timings. See the [PR results template](../../.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md).
+[evaluate.py](evaluate.py) uses the pinned snapshot only for Lite and requires all 51 `r0f0` pairs. It writes `lite-summary.json` with the snapshot, method count, Elo and timings. See the [PR results template](../../.github/PULL_REQUEST_TEMPLATE/tabarena-lite.md).
 
 ## Execution options
 
@@ -256,4 +284,4 @@ done
 
 ## CPU integration tests
 
-Use the [benchmark installation command](#run-a-benchmark) with `-e '.[test,kumo]'` and run `python -m pytest -q -m tabarena_cpu`. The [CPU suite](../../.github/workflows/tabarena.yml) exercises the adapter, timing records, resumption and split matching. See the [model catalog](../../docs/models.md#checkpoint-notes) for weights and the [integration guide](../../docs/native-model-adaptation.md#run-paired-tabarena-lite-evaluations) for benchmark reporting.
+Use the [benchmark installation command](#run-a-benchmark) with `-e '.[test,kumo]'` and run `python -m pytest -q -m tabarena_cpu`. The [CPU suite](../../.github/workflows/tabarena.yml) exercises the adapter, timing records, resumption and split matching for Lite and Full. See the [model catalog](../../docs/models.md#checkpoint-notes) for weights and the [integration guide](../../docs/native-model-adaptation.md#run-paired-tabarena-lite-evaluations) for benchmark reporting.

@@ -14,14 +14,17 @@ def compare(native_dir, reference_dir, *, exclude_datasets=()):
     arena = native["benchmark"]
     if arena not in {"tabarena", "beyondarena"} or reference["benchmark"] != arena:
         raise ValueError("Paired runs must use the same arena")
+    if arena == "tabarena" and native.get("subset", "lite") != reference.get("subset", "lite"):
+        raise ValueError("Paired runs must use the same TabArena subset")
     protocol = native["evaluation_protocol"]
     if not protocol or reference["evaluation_protocol"] != protocol:
         raise ValueError("Paired runs must use the same evaluation protocol")
 
     splits = ["dataset", "repeat", "fold"]
-    if arena == "beyondarena":
-        splits.append("split")
-    keys = [*splits, "metric", "n_train", "n_test"]
+    keys = splits.copy()
+    if arena == "beyondarena" or native.get("subset") == "full":
+        keys.append("split")
+    keys.extend(["metric", "n_train", "n_test"])
     metrics = ["metric_error", "fit_s_1k", "infer_s_1k"]
     if protocol != "no-cv":
         metrics.append("metric_error_val")
