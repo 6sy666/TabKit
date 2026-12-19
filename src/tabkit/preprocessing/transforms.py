@@ -121,9 +121,10 @@ class SklearnNumericalTransform(nn.Module):
     def forward(self, x):
         if not self.width or not x.size(0):
             return x
-        if torch.is_grad_enabled() and x.requires_grad:
-            filled = torch.where(torch.isfinite(x), x, x.new_tensor(self.fill))
-            return self.pipeline.transform_tensor(filled.double()).to(x)
+        if x.device.type != "cpu" or (torch.is_grad_enabled() and x.requires_grad):
+            values = x.double()
+            filled = torch.where(values.isfinite(), values, values.new_tensor(self.fill))
+            return self.pipeline.transform_tensor(filled).to(x)
         a = x.detach().cpu().double().numpy()
         out = self.pipeline.transform(np.where(np.isfinite(a), a, self.fill))
         return torch.as_tensor(out, device=x.device, dtype=x.dtype)
@@ -249,9 +250,9 @@ class ArrayNumericalView:
         self.X_transformed_ = features if tensor_input else features.numpy()
 
     def transform_tensor(self, query):
-        # Built-in torch views follow the query. Custom and sklearn views are
-        # fitted on the host and retain their original execution contract.
-        if isinstance(self.transformer, NumericalTransform):
+        # Replay built-in views on the query device, including sklearn statistics
+        # fitted on the host. Custom views retain their host execution contract.
+        if isinstance(self.transformer, (NumericalTransform, SklearnNumericalTransform)):
             return self.transformer(query.double())
         return self.transformer(query.to(device="cpu", dtype=torch.float64)).to(query.device)
 

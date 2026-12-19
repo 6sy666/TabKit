@@ -276,3 +276,61 @@ def test_shared_cuda_wide_norms_and_strided_rotary():
     actual = apply_rotary(q, tables, sequence_dim=-2, interleaved=True, backend="triton")
     expected = apply_rotary(q, tables, sequence_dim=-2, interleaved=True)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0, check_stride=True)
+
+
+@pytest.mark.parametrize("bias", [False, True])
+def test_shared_multihead_matches_pytorch_masks_cache_and_backward(bias):
+    from tabkit.nn import TabMultiheadAttention
+    from tabkit.nn.kv_cache import KVCacheEntry
+
+    layer = TabMultiheadAttention(16, 2, dropout=0.3, bias=bias).eval()
+    reference = torch.nn.MultiheadAttention(16, 2, bias=bias, batch_first=True)
+    reference.load_state_dict(layer.state_dict(), strict=True)
+    query = torch.randn(2, 3, 4, 16, requires_grad=True)
+    support = torch.randn(2, 3, 7, 16, requires_grad=True)
+    pad = torch.zeros(2, 3, 7, dtype=torch.bool)
+    pad[1, :, -1] = True
+    mask = torch.zeros(4, 7, dtype=torch.bool)
+    mask[0, 2] = True
+    expected = reference(
+        query.flatten(0, 1),
+        support.flatten(0, 1),
+        support.flatten(0, 1),
+        key_padding_mask=pad.flatten(0, 1),
+        attn_mask=mask,
+        need_weights=False,
+    )[0].reshape_as(query)
+    actual, key, value = layer(
+        query, support, support, key_padding_mask=pad, attn_mask=mask, need_kv=True
+    )
+    torch.testing.assert_close(actual, expected)
+    replay = layer(
+        query,
+        cached_kv=KVCacheEntry(key, value),
+        key_padding_mask=pad,
+        attn_mask=mask.expand(2, 3, 2, 4, 7),
+    )
+    torch.testing.assert_close(replay, expected)
+    torch.testing.assert_close(
+        torch.autograd.grad(replay.sum(), (query, support)),
+        torch.autograd.grad(expected.sum(), (query, support)),
+    )
+    with pytest.raises(ValueError, match="attn_mask"):
+        layer(query, support, support, attn_mask=mask.T)
+    with pytest.raises(ValueError, match="key_padding_mask"):
+        layer(query, support, support, key_padding_mask=pad[0])
+
+
+@pytest.mark.parametrize("family", ["kumo", "tabfm"])
+def test_projected_attention_hook_controls_the_residual(family):
+    block = import_module(f"tabkit.models.{family}.layers").Block(16, 2, site=f"{family}.icl.rows")
+    # Kumo initializes the output projection to zero.
+    torch.nn.init.normal_(block.attn.out_lin.weight)
+    rows = torch.randn(2, 5, 16)
+    kv = block.projections(rows[:, :3])
+    query = rows[:, 3:]
+    expected = query + block.mlp(query)
+    assert not torch.allclose(block(query, kv), expected)
+    with block.attn.register_forward_hook(lambda m, args, out: torch.zeros_like(out)):
+        torch.testing.assert_close(block(query, kv), expected)
+    torch.testing.assert_close(block(query, kv), block(rows, kv)[:, 3:])

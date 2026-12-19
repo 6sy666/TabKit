@@ -214,6 +214,60 @@ class _Column:
         return result
 
 
+def _concat_column(tables, name):
+    """Concatenate aligned columns, remapping only dictionary entries on the host."""
+    columns = [t._by_name[name] for t in tables]
+    first = columns[0]
+    if any(
+        col.kind != first.kind
+        or col.values.dtype != first.values.dtype
+        or (col.vocabulary is None) != (first.vocabulary is None)
+        for col in columns[1:]
+    ):
+        raise ValueError(f"Incompatible storage for column {name!r}")
+
+    dtype, vocabulary = first.dtype, first.vocabulary
+    if vocabulary is None:
+        if any(col.dtype != dtype for col in columns[1:]):
+            raise ValueError(f"Incompatible dtype for column {name!r}")
+        values = torch.cat([col.values for col in columns])
+    else:
+        # Unordered categoricals can declare different labels in each chunk.
+        # Ordered categories need one shared order, even if a chunk omits levels.
+        if isinstance(dtype, pd.CategoricalDtype) and not dtype.ordered:
+            if not all(
+                isinstance(c.dtype, pd.CategoricalDtype) and not c.dtype.ordered for c in columns
+            ):
+                raise ValueError(f"Incompatible category order for column {name!r}")
+            levels = dtype.categories.append([c.dtype.categories for c in columns[1:]]).unique()
+            dtype = pd.CategoricalDtype(levels)
+        elif any(col.dtype != dtype for col in columns[1:]):
+            raise ValueError(f"Incompatible dtype for column {name!r}")
+        vocabulary = vocabulary.append([c.vocabulary for c in columns[1:]]).unique()
+        values = torch.cat(
+            [
+                col.values
+                if col.vocabulary.equals(vocabulary)
+                else t.category_codes(name, vocabulary)
+                for t, col in zip(tables, columns, strict=True)
+            ]
+        )
+
+    missing = nulls = None
+    if any(col.missing is not None for col in columns):
+        missing = torch.cat([col.null_mask() for col in columns])
+    if any(col.object_nulls is not None for col in columns):
+        nulls = np.concatenate(
+            [
+                col.object_nulls
+                if col.object_nulls is not None
+                else np.zeros(len(col.values), dtype=np.uint8)
+                for col in columns
+            ]
+        )
+    return _Column(first.kind, values, dtype, vocabulary, missing, nulls)
+
+
 @dataclass(frozen=True)
 class TabTensor:
     """One named table with device-resident values and host-side column metadata.
@@ -422,6 +476,40 @@ class TabTensor:
         return dict(zip(self.columns, self._data, strict=True))
 
     @classmethod
+    def concat_rows(cls, tables):
+        """Join support chunks on their device, preserving row indices and local category labels.
+
+        Chunks must use the same column order, storage types and device. Combine
+        labeled rows before splitting off queries or fitting a support vocabulary.
+        """
+        tables = tuple(tables)
+        if not tables or not all(isinstance(t, cls) for t in tables):
+            raise TypeError("Expected a non-empty sequence of TabTensor instances")
+        first = tables[0]
+        if any(t.columns != first.columns or t.device != first.device for t in tables[1:]):
+            raise ValueError("Row chunks require matching columns and device")
+        if any(t.support_rows not in (None, len(t)) for t in tables):
+            raise ValueError("Concatenate support rows before adding queries")
+        if len(tables) == 1:
+            return first
+        index = first.index.append([t.index for t in tables[1:]])
+        support = len(index) if any(t.support_rows is not None for t in tables) else None
+        if all(t._encoded is not None for t in tables):
+            types = first.types
+            if any(
+                t._encoded.dtype != first._encoded.dtype or t.types != types for t in tables[1:]
+            ):
+                raise ValueError("Row chunks require matching dtypes and column types")
+            joined = cls.from_tensor(
+                torch.cat([t._encoded for t in tables]),
+                columns=first.columns,
+                categorical_columns=first.category_columns,
+            )
+            return replace(joined, index=index, support_rows=support)
+        data = tuple(_concat_column(tables, name) for name in first.columns)
+        return cls(first.columns, data, index, support)
+
+    @classmethod
     def concat_columns(cls, tables):
         """Join disjoint column blocks for the same rows without copying tensor data."""
         first, *rest = tables
@@ -443,8 +531,36 @@ class TabTensor:
         if not names or len(set(names)) != len(names) or set(names) - set(self.columns):
             raise ValueError("Expected distinct existing columns")
         return replace(
-            self, columns=names, _data=tuple(self._by_name[k] for k in names), _encoded=None
+            self, columns=names, _data=tuple(self._by_name[k] for k in names),
+            _encoded=self._column_view(names),
         )
+
+    def _column_view(self, names):
+        """Keep consecutive columns as a matrix view, including strided inputs."""
+        if self._encoded is not None and names:
+            start = self.columns.index(names[0])
+            if self.columns[start : start + len(names)] == names:
+                return self._encoded[:, start : start + len(names)]
+        return None
+
+    def recent_rows(self, name, size):
+        """Sort numeric or datetime rows on device and return the most recent positions."""
+        if type(size) is not int or size < 1:
+            raise ValueError("Expected a positive number of recent rows")
+        col = self._by_name[name]
+        if col.kind in ("numerical", "datetime") and col.values.dtype not in (
+            torch.uint16,
+            torch.uint32,
+            torch.uint64,
+        ):
+            if col.null_mask().any():
+                raise ValueError("Time column contains missing values")
+            return col.values.argsort(stable=True)[-size:].cpu().numpy()
+        # Label ordering differs from the order of the local dictionary codes.
+        times = self.series(name)
+        if times.isna().any():
+            raise ValueError("Time column contains missing values")
+        return np.argsort(times.to_numpy(), kind="stable")[-size:]
 
     def __getitem__(self, rows):
         """Select rows by position while retaining the fitted category vocabulary."""
@@ -470,6 +586,9 @@ class TabTensor:
             support = int(np.count_nonzero(positions < support))
             if np.any(positions[:support] >= self.support_rows):
                 raise ValueError("Support rows must precede query rows")
+        if isinstance(rows, np.ndarray) and self.device.type != "cpu":
+            # Transfer the index once for all columns and their null masks.
+            rows = torch.as_tensor(np.ascontiguousarray(rows), device=self.device)
         if self._encoded is not None:
             return replace(
                 type(self).from_tensor(
@@ -638,13 +757,19 @@ class TabTensor:
         if _conversions.get() is not None:
             for source in {self._by_name[name].values.dtype for name in names} - {dtype}:
                 self._record_conversion(f"{source}->{dtype}")
-        if (
-            self._encoded is not None
-            and names == self.columns
-            and self.is_numerical
-            and not offsets
-        ):
-            return self._encoded.to(dtype=dtype)
+        if self._encoded is not None and not offsets and names:
+            if names == self.columns and self.is_numerical:
+                return self._encoded.to(dtype=dtype)
+            for name in names:
+                if self._by_name[name].kind != "numerical":
+                    raise ValueError(f"Expected a numerical column for {name!r}")
+            block = self._column_view(names)
+            if block is not None:
+                return block.to(dtype=dtype)
+            from .preprocessing.column_ops import gather_columns
+
+            positions = {name: i for i, name in enumerate(self.columns)}
+            return gather_columns(self._encoded, [positions[name] for name in names], dtype)
         parts = []
         for name in names:
             col = self._by_name[name]
@@ -717,14 +842,16 @@ class TabTensor:
             name for name, flag in zip(names, torch.stack(flags).tolist(), strict=True) if flag
         )
 
-    def remove_unused_categories(self):
+    def remove_unused_categories(self, *, preserve_ordered=False):
         """Rebuild a sliced support table's vocabularies without decoding whole columns."""
+        if self._encoded is not None:
+            return self
         data = []
         for name, col in zip(self.columns, self._data, strict=True):
             if col.vocabulary is not None:
                 levels = self.category_levels(name, observed=True)
                 dtype = col.dtype
-                if isinstance(dtype, pd.CategoricalDtype):
+                if isinstance(dtype, pd.CategoricalDtype) and not (preserve_ordered and dtype.ordered):
                     levels = dtype.categories[dtype.categories.isin(levels)]
                     dtype = pd.CategoricalDtype(levels, ordered=dtype.ordered)
                 col = replace(

@@ -1,15 +1,10 @@
 """Dual-stream column encoding, attention-residual row pooling and sparse MoE ICL."""
 
-from dataclasses import fields
-
 import numpy as np
 import torch
-from torch import nn
 
 from ...tab_tensor import TabTensor
 from ...preprocessing.sklearn import TransformToNumerical
-from ...modeling_utils import TabModel
-from ...postprocessing import QuantileToDistribution
 from .._tabicl_shared.modeling import TabICLFamilyBackbone, TabICLTaskHeadMixin
 from .._tabicl_shared.network import TabICLNetwork
 from .._tabicl_shared.processing import TabICLContext
@@ -19,57 +14,33 @@ from .configuration_tabldm import TabLDMConfig
 
 
 class TabLDMNetwork(TabICLNetwork):
-    def __init__(self, config):
-        nn.Module.__init__(self)
-        for field in fields(config):
-            setattr(self, field.name, getattr(config, field.name))
-        width = config.embed_dim
-        shared = dict(
-            dropout=config.dropout,
-            activation=config.activation,
-            norm_first=config.norm_first,
-            recompute=config.recompute,
-        )
-        self.col_embedder = DualStreamColumns(
-            embed_dim=width,
-            num_blocks=config.col_num_blocks,
-            nhead=config.col_nhead,
-            dim_feedforward=width * config.ff_factor,
-            num_inds=config.col_num_inds,
-            feature_group=config.col_feature_group,
-            feature_group_size=config.col_feature_group_size,
+    def build_column_encoder(self, config):
+        return DualStreamColumns(
             global_dilation=config.global_dilation,
             global_max_span=config.global_max_span,
-            target_aware=config.col_target_aware,
-            max_classes=config.max_classes,
-            reserve_cls_tokens=config.row_num_cls,
-            ssmax=config.col_ssmax,
-            affine=config.col_affine,
-            bias_free_ln=config.bias_free_ln,
-            zero_init=config.zero_init,
-            **shared,
+            **self.column_options(config),
         )
-        self.row_interactor = TabLDMRowEncoder(config)
-        self.icl_predictor = TabLDMICLDecoder(config)
-        if config.max_classes == 0:
-            self.quantile_dist = QuantileToDistribution(
-                num_quantiles=config.num_quantiles
-            )
-        self._cache = None
+
+    def build_row_encoder(self, config):
+        return TabLDMRowEncoder(config)
+
+    def build_icl_predictor(self, config):
+        return TabLDMICLDecoder(config)
+
+    def attention_blocks(self):
+        rows = self.row_interactor
+        return (
+            self.col_embedder.tf_col.blocks,
+            (*rows.encoder_prefix.layers, rows.final_block),
+            self.icl_predictor.tf_icl.layers,
+        )
 
 
 class TabLDMBackbone(TabICLFamilyBackbone):
     config_class = TabLDMConfig
+    network_class = TabLDMNetwork
     icl_layer_path = "network.icl_predictor.tf_icl.layers"
     attention_readouts = {}
-
-    def __init__(self, config):
-        TabModel.__init__(self, config)
-        self.network = TabLDMNetwork(config.network_config())
-        rows = self.network.row_interactor
-        self._configure_layers(
-            (*rows.encoder_prefix.layers, rows.final_block), self.network.icl_predictor.tf_icl.layers
-        )
 
     @classmethod
     def from_native_checkpoint(cls, path, **options):

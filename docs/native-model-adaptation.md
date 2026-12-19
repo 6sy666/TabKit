@@ -85,7 +85,7 @@ Pick one Python class prefix per family. For example, the registry uses `Kumo` t
 
 1. Add the prefix, tasks and aliases to the [registry](../src/tabkit/models/registry.py). For a single size with both tasks, see `Architecture.standard` and [LightPFN-2](../src/tabkit/models/lightpfn_2).
 2. Declare defaults in [profiles.json](../src/tabkit/inference/profiles.json). Add dependencies and data files to [pyproject.toml](../pyproject.toml). Verify resources in an installed package.
-3. Keep the forward pass independent of upstream SDKs. Share code across generations in [a shared module](../src/tabkit/models/_lightpfn_shared/modeling.py) and follow the [attribution checklist](../CONTRIBUTING.md#licensing-and-attribution).
+3. Keep the forward pass independent of upstream SDKs. Closely related generations can reuse [a family module](../src/tabkit/models/_lightpfn_shared/modeling.py) when their computation matches. Follow the [attribution checklist](../CONTRIBUTING.md#licensing-and-attribution).
 
 ## Forward contract
 
@@ -102,6 +102,10 @@ The public tensor interface is [`forward_tables`](pytorch.md#run-a-single-member
 
 ## Reuse shared components
 
+Keep the architecture readable in the model directory. Define projections, normalization, attention, feed-forward layers and task heads as named PyTorch modules. Call each submodule directly so hooks and replacements run. Keep the order of these operations in the family’s `forward`. A short local implementation is appropriate when combining two architectures would require model-specific switches in a shared layer.
+
+Choose the smallest component that matches the computation. A variant can reuse a complete block, specialize a projection or implement a new attention pattern using the same [backend interface](../src/tabkit/nn/attention.py). Test the changed component in isolation and compare joint prediction with cached replay when the model supports both.
+
 | Area | Integration point |
 |---|---|
 | Column encoding | [Group features](../src/tabkit/nn/embeddings.py), [induced attention](../src/tabkit/nn/set_transformer.py) and [TabICL-style label conditioning](../src/tabkit/models/_tabicl_shared/columns.py). |
@@ -116,10 +120,40 @@ The public tensor interface is [`forward_tables`](pytorch.md#run-a-single-member
 
 The estimator exposes [fitted table transforms](processing.md#reuse-fitted-inputs) automatically. Cached numerical heads also inherit member replay. For a custom fixed layout, implement `prepare_members(query)` on the fitted state. Yield `(values, column_order, categorical_mask)` in execution order, with one two-dimensional tensor per member and `None` for an unused mask. Pass `PreparedQuery.values` directly to the same forward and decoding paths. Check that replay matches raw prediction and that edits preserve gradients where supported.
 
+### Customize a model variant
+
+Use the [model implementation map](architecture.md#model-implementations) to find the component. For example, this small TabPFN-2.6 network uses SiLU in each feed-forward block. Other networks keep their original activation. This example uses internal model classes for architecture development.
+
+```python
+from torch import nn
+from tabkit.models._tabpfn_shared.v2_block import TabPFNBlock
+from tabkit.models.tabpfn_v2_6.network import TabPFNV2p6, TabPFNV2p6Config
+
+
+class SiLUBlock(TabPFNBlock):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.mlp[1] = nn.SiLU()
+
+
+class SiLUModel(TabPFNV2p6):
+    block_class = SiLUBlock
+
+
+config = TabPFNV2p6Config(max_num_classes=3, emsize=48, nlayers=2, num_thinking_rows=2)
+model = SiLUModel.from_config(config)
+```
+
+For a TabICL variant, set `network_class` on the backbone and override the relevant stage builder on the network. If the block layout changes, return the column, row and ICL blocks from `attention_blocks()` in execution order. [TabLDM](../src/tabkit/models/tabldm/modeling_tabldm.py) shows how to keep backend configuration and context handling intact.
+
+For packed projections or fused inference, a kernel may read individual weight slices directly. Attach hooks to the enclosing attention or embedding module and check both joint and cached calls. See the [module replacement tests](../tests/test_tab_runtime.py).
+
 ### Attention and KV formats
 
 Keep the family's projections, positional encoding and visibility rules. Mark replaceable sites with `AttentionSite` and use the [dispatcher](../src/tabkit/nn/attention.py) and [KV codecs](../src/tabkit/nn/kv_cache.py). Declare `attention_groups`, `fp8_attention_groups`, `kv_cache_dtypes` and constraints separately.
 
+- [`TabMultiheadAttention`](../src/tabkit/nn/multihead.py) supports packed PyTorch QKV weights and `[..., rows, width]` inputs. Set `need_kv=True` to return `(output, key, value)` and replay the support with `cached_kv=KVCacheEntry(key, value)`. [TabICL](../src/tabkit/models/_tabicl_shared/layers/blocks.py) specializes the projection while keeping this attention pattern.
+- For a different order of operations, write the family’s own `forward`. [Lattice](../src/tabkit/models/lattice/layers/attention.py) and [Orion-MSP](../src/tabkit/models/orionmsp/layers/attention.py) use `split_heads`, `merge_heads` and `attention_mask` from `tabkit.nn.multihead` and call `sdpa_with_flattened_batch` directly.
 - For row attention use `ICLRowConfigMixin` and `ICLRowAttention.from_config`. Quantize K/V once and share the resulting values between support encoding and cached prediction. Preserve scales with `prepare_context_kv` when reading only some heads.
 - Register new backends with `tk.register_attention_backend`. Declare directly readable `kv_formats` and optionally `preferred_kv_format` for explicit `auto`.
 - For FP8, choose `FP8ICLConfigMixin` or the compute-only `FP8AttentionConfigMixin`. Bind via `ICLRowAttention.from_config` or `configure_attention_layer` and `attend_context_heads`. For per-head tuples use `calibrated_kv` and `replay`. Calibrate on normalized and scaled support queries. On prediction pass `calibration_rows=0` and reuse saved scales.

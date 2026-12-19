@@ -119,7 +119,21 @@ Check `independent_queries` before splitting a request. EXAONE-Tabular, Nori, Or
 
 ## Attention compute and KV storage
 
-`attention_backend` selects the computation. `kv_cache_dtype` selects how to store keys and values. Omit both for family defaults. Target the `icl` group to change only the layers that attend to support rows.
+`attention_backend` selects the computation. `kv_cache_dtype` selects how to store keys and values. Omit both for family defaults. A string such as `"chunked_sdpa"` changes the ICL stack only. Pass a dictionary to select backends for individual groups. Unspecified groups keep their defaults.
+
+For example, use the [Kumo estimator above](#inspect-a-request) to split ICL queries into chunks while keeping the row encoder on SDPA. Calling `set_params` clears the fitted context, so fit the estimator again before prediction.
+
+```python
+print(tk.model_info("Kumo-Small")["native"]["attention_backends_by_group"])
+reg.set_params(
+    attention_backend={"row_embedding": "sdpa", "icl": "chunked_sdpa"},
+    query_chunk_size=4,
+)
+reg.fit(X.iloc[:-10], y.iloc[:-10])
+with tk.record_inference() as trace:
+    predictions = reg.predict(X.iloc[-10:])
+print(trace.attention.decisions("predict"))
+```
 
 The CUDA example uses the [Wine split](inference.md) and the Seldon extra. Its short context illustrates how to detect a fallback. Use a large support set to measure FP8 speed.
 

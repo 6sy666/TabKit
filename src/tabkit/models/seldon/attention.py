@@ -226,7 +226,7 @@ class MultiheadAttention(nn.MultiheadAttention):
         """Merge the heads and apply the out-projection: ``(..., tgt_len, E)``."""
         attn_output = attn_output.transpose(-3, -2).contiguous()
         attn_output = attn_output.view(*attn_output.shape[:-2], self.embed_dim)
-        return F.linear(attn_output, self.out_proj.weight, self.out_proj.bias)
+        return self.out_proj(attn_output)
 
 
 class MultiheadAttentionBlock(nn.Module):

@@ -1,224 +1,50 @@
 # Adapted from Lexsi-Labs/TabTune 0.1.18 (MIT). See ../LICENSE and ../NOTICE.
 from __future__ import annotations
 
-from functools import partial
-
 import torch
-from torch import Tensor
+from torch import nn
 from torch.nn import functional as F
 
-from ....nn.attention import sdpa_with_flattened_batch as _shared_sdpa
-from ....nn.rotary import RotaryEmbedding
-
-sdpa_with_flattened_batch = partial(
-    _shared_sdpa, backend="sdpa", site="orionmsp.attention"
-)
+from ....nn.attention import sdpa_with_flattened_batch
+from ....nn.multihead import attention_mask, merge_heads, split_heads
 
 
-def multi_head_attention_forward(
-    query: Tensor,
-    key: Tensor,
-    value: Tensor,
-    num_heads: int,
-    in_proj_weight: Tensor,
-    in_proj_bias: Tensor,
-    dropout_p: float,
-    out_proj_weight: Tensor,
-    out_proj_bias: Tensor,
-    training: bool = True,
-    key_padding_mask: Tensor | None = None,
-    attn_mask: Tensor | int | None = None,
-    rope: RotaryEmbedding | None = None,
-) -> Tensor:
-    """Multi-head attention with support for rotary position embeddings
-    as well as specialized processing when attn_mask is an integer.
+class MultiheadAttention(nn.MultiheadAttention):
+    """Orion-MSP projects the support and query outputs in separate calls."""
 
-    Parameters
-    ----------
-    query : Tensor
-        Query tensor of shape (..., tgt_len, embed_dim)
+    def __init__(self, embed_dim, num_heads, dropout=0.0):
+        super().__init__(embed_dim, num_heads, dropout, batch_first=True)
 
-    key : Tensor
-        Key tensor of shape (..., src_len, embed_dim)
-
-    value : Tensor
-        Value tensor of shape (..., src_len, embed_dim)
-
-    num_heads : int
-        Number of attention heads
-
-    in_proj_weight : Tensor
-        Combined weight matrix for Q, K, V input projections
-
-    in_proj_bias : Tensor
-        Combined bias vector for input projections
-
-    dropout_p : float
-        Dropout probability applied to attention weights
-
-    out_proj_weight : Tensor
-        Output projection weight matrix
-
-    out_proj_bias : Tensor
-        Output projection bias vector
-
-    training : bool, default=True
-        Whether the model is in training mode (affects dropout)
-
-    key_padding_mask : Optional[Tensor], default=None
-        Mask of shape (..., src_len) that identifies padding elements
-        in the key sequence to be ignored:
-            - For binary masks: True values indicate positions to ignore
-            - For float masks: Values are directly added to attention scores
-
-    attn_mask : Optional[Tensor | int], default=None
-        Controls attention pattern in two possible ways:
-        1. When provided as Tensor: Traditional mask preventing attention to certain positions
-            - Shape: (tgt_len, src_len) or (..., num_heads, tgt_len, src_len)
-        2. When provided as integer: Creates a split attention pattern where:
-            - The first `attn_mask` tokens perform self-attention only (attend to themselves)
-            - The remaining tokens attend only to the first `attn_mask` tokens
-
-    rope : Optional[RotaryEmbedding]
-        Rotary positional encoding
-
-    Returns
-    -------
-    Tensor
-        Attention output tensor of shape (..., tgt_len, embed_dim)
-    """
-
-    if isinstance(attn_mask, int):
-        assert key_padding_mask is None, (
-            "key_padding_mask is not supported with attn_mask as int"
-        )
-        assert rope is None, (
-            "Rotary position embedding is not supported with attn_mask as int"
-        )
-
-    # Extract shape information, supporting arbitrary batch dimensions
-    *batch_shape, tgt_len, embed_dim = query.shape
-    src_len = key.shape[-2]
-
-    head_dim = embed_dim // num_heads
-    assert head_dim * num_heads == embed_dim, (
-        f"embed_dim {embed_dim} not divisible by num_heads {num_heads}"
-    )
-    assert key.shape == value.shape, (
-        f"key shape {key.shape} does not match value shape {value.shape}"
-    )
-
-    # Joint projection of query, key, value
-    q, k, v = F._in_projection_packed(query, key, value, in_proj_weight, in_proj_bias)
-
-    # Reshape for multi-head attention
-    q = q.view(*batch_shape, tgt_len, num_heads, head_dim).transpose(
-        -3, -2
-    )  # (batch_shape, nh, tgt_len, hs)
-    k = k.view(*batch_shape, src_len, num_heads, head_dim).transpose(
-        -3, -2
-    )  # (batch_shape, nh, src_len, hs)
-    v = v.view(*batch_shape, src_len, num_heads, head_dim).transpose(
-        -3, -2
-    )  # (batch_shape, nh, src_len, hs)
-
-    # Apply rotary position embeddings if provided
-    if rope is not None:
-        q = rope.rotate_queries_or_keys(q)
-        k = rope.rotate_queries_or_keys(k)
-
-    # Disable dropout during evaluation
-    if not training:
-        dropout_p = 0.0
-
-    if isinstance(attn_mask, int):
-        cut_pos = attn_mask  # For better readability
-
-        # Pre-allocate output tensor to avoid concatenation
-        attn_output = torch.empty(
-            *batch_shape, tgt_len, embed_dim, device=query.device, dtype=query.dtype
-        )
-
-        # Process left segment (self-attention within first cut_pos tokens)
-        q_left = q[..., :cut_pos, :]  # (batch_shape, nh, cut_pos, hs)
-        k_left = k[..., :cut_pos, :]
-        v_left = v[..., :cut_pos, :]
-
-        attn_left = sdpa_with_flattened_batch(
-            q_left, k_left, v_left, dropout_p=dropout_p
-        )
-        attn_left = (
-            attn_left.transpose(-3, -2)
-            .contiguous()
-            .view(*batch_shape, cut_pos, embed_dim)
-        )
-        attn_output[..., :cut_pos, :] = F.linear(
-            attn_left, out_proj_weight, out_proj_bias
-        )
-
-        # Process right segment (tokens after cut_pos attending to tokens before cut_pos)
-        if cut_pos < tgt_len:
-            q_right = q[..., cut_pos:, :]  # (batch_shape, nh, tgt_len - cut_pos, hs)
-            attn_right = sdpa_with_flattened_batch(
-                q_right, k_left, v_left, dropout_p=dropout_p
-            )
-            attn_right = (
-                attn_right.transpose(-3, -2)
-                .contiguous()
-                .view(*batch_shape, tgt_len - cut_pos, embed_dim)
-            )
-            attn_output[..., cut_pos:, :] = F.linear(
-                attn_right, out_proj_weight, out_proj_bias
-            )
-    else:
-        # Process attention mask
-        correct_2d_shape = (tgt_len, src_len)
-        correct_nd_shape = (*batch_shape, num_heads, tgt_len, src_len)
-        if attn_mask is not None:
-            if attn_mask.dim() == 2:
-                if attn_mask.shape != correct_2d_shape:
-                    raise ValueError(
-                        f"2D attn_mask should have shape {correct_2d_shape}, but got {attn_mask.shape}"
-                    )
-                attn_mask = attn_mask.expand(*batch_shape, num_heads, tgt_len, src_len)
-            elif attn_mask.dim() == len(correct_nd_shape):
-                if attn_mask.shape != correct_nd_shape:
-                    raise ValueError(
-                        f"{len(correct_nd_shape)}D attn_mask should have shape {correct_nd_shape}, "
-                        f"but got {attn_mask.shape}"
-                    )
-            else:
-                raise ValueError(
-                    f"attn_mask must be 2D or {len(correct_nd_shape)}D, got {attn_mask.dim()}D"
+    def forward(self, query, key, value, key_padding_mask=None, attn_mask=None, rope=None):
+        q, k, v = F._in_projection_packed(query, key, value, self.in_proj_weight, self.in_proj_bias)
+        q, k, v = (split_heads(x, self.num_heads) for x in (q, k, v))
+        dropout = self.dropout if self.training else 0.0
+        if isinstance(attn_mask, int):
+            if key_padding_mask is not None or rope is not None:
+                raise ValueError("Integer attn_mask requires unpadded inputs without RoPE")
+            # Both segments see only the labeled prefix. Keep the two SDPA calls
+            # separate to preserve the release's projection and dropout order.
+            k, v = k[..., :attn_mask, :], v[..., :attn_mask, :]
+            output = torch.empty_like(query, memory_format=torch.contiguous_format)
+            for rows in (slice(0, attn_mask), slice(attn_mask, query.size(-2))):
+                if rows.start == rows.stop:
+                    continue
+                heads = sdpa_with_flattened_batch(
+                    q[..., rows, :],
+                    k,
+                    v,
+                    dropout_p=dropout,
+                    backend="sdpa",
+                    site="orionmsp.attention",
                 )
+                output[..., rows, :] = self.out_proj(merge_heads(heads))
+            return output
 
-        # Process key padding mask
-        if key_padding_mask is not None:
-            if key_padding_mask.shape != (*batch_shape, src_len):
-                raise ValueError(
-                    f"key_padding_mask should have shape {(*batch_shape, src_len)}, but got {key_padding_mask.shape}"
-                )
-            key_padding_mask = key_padding_mask.view(
-                *batch_shape, 1, 1, src_len
-            ).expand(*batch_shape, num_heads, tgt_len, src_len)
-
-            if attn_mask is None:
-                attn_mask = key_padding_mask
-            else:
-                attn_mask = attn_mask + key_padding_mask
-
-        attn_output = sdpa_with_flattened_batch(
-            q, k, v, attn_mask, dropout_p
-        )  # (..., nh, tgt_len, hs)
-
-        # Reshape and project output
-        attn_output = (
-            attn_output.transpose(-3, -2)
-            .contiguous()
-            .view(*batch_shape, tgt_len, embed_dim)
+        if rope is not None:
+            q = rope.rotate_queries_or_keys(q)
+            k = rope.rotate_queries_or_keys(k)
+        mask = attention_mask(query, self.num_heads, k.size(-2), attn_mask, key_padding_mask)
+        heads = sdpa_with_flattened_batch(
+            q, k, v, mask, dropout, backend="sdpa", site="orionmsp.attention"
         )
-        attn_output = F.linear(
-            attn_output, out_proj_weight, out_proj_bias
-        )  # (batch_shape, tgt_len, E)
-
-    return attn_output
+        return self.out_proj(merge_heads(heads))

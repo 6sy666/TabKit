@@ -162,6 +162,8 @@ def scalar_encoders(count, width, hidden):
 class StackedTabDPTNetwork(nn.Module):
     """Shared row transformer for Turbo and 1.3. Each release supplies its target encoders."""
 
+    block_class = TransformerEncoderLayer
+
     def __init__(self, config, defaults):
         super().__init__()
         checkpoint = config.network.get("cfg", defaults)
@@ -187,7 +189,7 @@ class StackedTabDPTNetwork(nn.Module):
         width = model["y_encoder_dim"]
         hidden = model["ff_dim"]
         self.transformer_encoder = nn.ModuleList(
-            TransformerEncoderLayer(
+            self.block_class(
                 embed_dim=self.ninp,
                 num_heads=model["nhead"],
                 ff_dim=hidden,

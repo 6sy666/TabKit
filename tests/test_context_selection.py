@@ -44,7 +44,11 @@ def test_one_pass_sampling_preserves_alignment_and_is_chunk_independent(policy, 
     assert result.input_rows == len(X)
     assert len(result.indices) == 13 and np.all(np.diff(result.indices) > 0)
     np.testing.assert_array_equal(result.indices, policy.sample_stream(chunks(151), seed=123).indices)
-    np.testing.assert_array_equal(result.X, X[result.indices])
+    selected = result.X
+    if kind == "tabtensor":
+        assert isinstance(selected, tk.TabTensor)
+        selected, _ = selected.dense()
+    np.testing.assert_array_equal(selected, X[result.indices])
     np.testing.assert_array_equal(result.y, labels[result.indices])
     if isinstance(policy, tk.StratifiedContext):
         np.testing.assert_array_equal(np.unique(result.y, return_counts=True)[1], [8, 4, 1])
@@ -190,8 +194,9 @@ def test_ensemble_rejects_ambiguous_policies(tiny_classifier):
             clone(tiny_classifier).set_params(**options).fit(np.ones((6, 2)), [1, 2] * 3)
 
 
+@pytest.mark.parametrize("tensor", [True, False])
 @pytest.mark.parametrize("task", ["classification", "regression"])
-def test_fit_stream_shares_one_pass_and_reports_original_positions(tiny_weights, task):
+def test_fit_stream_shares_one_pass_and_reports_original_positions(tiny_weights, task, tensor, monkeypatch):
     x = pd.DataFrame(np.random.default_rng(5).normal(size=(150, 4)), columns=list("abcd"))
     cls = task == "classification"
     y = np.array(["a"] * 100 + ["b"] * 49 + ["z"]) if cls else x.a.to_numpy()
@@ -200,8 +205,14 @@ def test_fit_stream_shares_one_pass_and_reports_original_positions(tiny_weights,
         "Kumo-Small", task=task, weights=tiny_weights, device="cpu",
         context_selector=policy(25), num_contexts=2, num_estimators=1, seed=11,
     )
-    chunks = ((x[i:i+17], y[i:i+17]) for i in range(0, len(x), 17))
-    assert model.fit_stream(chunks) is model
+    def chunks():
+        for i in range(0, len(x), 17):
+            part = x.iloc[i:i+17]
+            yield (tk.TabTensor.from_pandas(part) if tensor else part), y[i:i+17]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tk.TabTensor, "to_pandas", lambda *_: pytest.fail("decoded stream"))
+        assert model.fit_stream(chunks()) is model
     info = model.inference_info()
     assert info["streamed"] and info["input_rows"] == 150 and info["context_rows"] == (25, 25)
     predictions = []

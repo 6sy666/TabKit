@@ -17,6 +17,7 @@ from .inference import stage_config
 class TabICLFamilyBackbone(TabModel):
     """Each generation supplies its checkpoint configuration and shared network options."""
 
+    network_class = TabICLNetwork
     supports_input_grad = True
     default_cache_mode = None
     icl_layer_path = "network.icl_predictor.tf_icl.blocks"
@@ -24,15 +25,12 @@ class TabICLFamilyBackbone(TabModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.network = TabICLNetwork(config.network_config())
+        self.network = self.network_class(config.network_config())
         configure_operators(self.network, config)
+        self._configure_layers(*self.network.attention_blocks())
 
-        self._configure_layers(
-            self.network.row_interactor.tf_row.blocks, self.network.icl_predictor.tf_icl.blocks
-        )
-
-    def _configure_layers(self, row_blocks, icl_blocks):
-        for block in self.network.col_embedder.tf_col.blocks:
+    def _configure_layers(self, column_blocks, row_blocks, icl_blocks):
+        for block in column_blocks:
             configure_attention_layer(block.multihead_attn1.attn, self.config, "row_embedding", "columns.rows")
             configure_attention_layer(
                 block.multihead_attn2.attn, self.config, "row_embedding", "columns.inducing_points"

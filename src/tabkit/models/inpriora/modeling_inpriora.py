@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Dict, Optional, Union
 
 import torch
-import torch.nn.functional as F
 from safetensors.torch import load_file
 from torch import Tensor, nn
 
@@ -17,6 +16,7 @@ from ...context import PreparedContext, icl_cache_mode
 from ...modeling_outputs import FeatureSite
 from ...modeling_utils import SupportSetPredictionMixin, TabModel
 from ...nn.attention import configure_attention_layer, group_setting
+from ...nn.embeddings import InputDtypeLinear
 from ...nn.readout import hierarchical_probabilities
 from ...nn._backends import configure_operators
 from .configuration_inpriora import InprioraArchitecture, InprioraConfig
@@ -87,7 +87,7 @@ class InprioraNetwork(nn.Module):
             hidden_width=config.icl_feedforward,
             max_classes=int(config.native_classes or 0),
         )
-        self.fusion_gate = nn.Linear(2 * config.embed_dim, config.embed_dim)
+        self.fusion_gate = InputDtypeLinear(2 * config.embed_dim, config.embed_dim)
         nn.init.zeros_(self.fusion_gate.weight)
         nn.init.zeros_(self.fusion_gate.bias)
 
@@ -119,13 +119,7 @@ class InprioraNetwork(nn.Module):
             (self.config.row_cls_tokens, self.config.embed_dim),
         )
         delta = refined - base
-        gate = torch.tanh(
-            F.linear(
-                torch.cat((base, delta), dim=-1),
-                self.fusion_gate.weight.to(base),
-                self.fusion_gate.bias.to(base),
-            )
-        )
+        gate = torch.tanh(self.fusion_gate(torch.cat((base, delta), dim=-1)))
         return (refined - gate * delta).flatten(-2)
 
     def build_cache(

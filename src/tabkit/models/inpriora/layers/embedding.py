@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from ....nn.embeddings import InputDtypeLinear
 from .ops import ieee_matmul
 
 GROUP_SIZE = 3
@@ -202,7 +203,7 @@ class ValueEmbedding(nn.Module):
         self.missing = nn.Parameter(torch.empty(group_size, embed_dim))
         nn.init.trunc_normal_(self.missing, std=0.02)
         if rank_encoding:
-            self.rank_linear = nn.Linear(
+            self.rank_linear = InputDtypeLinear(
                 group_size * 2 * RANK_FREQUENCIES,
                 embed_dim,
                 bias=False,
@@ -268,9 +269,8 @@ class ValueEmbedding(nn.Module):
                         ~rank_valid.unsqueeze(-1),
                         0.0,
                     )
-                rank_projection = F.linear(
-                    rank_features.flatten(start_dim=-2),
-                    self.rank_linear.weight.float(),
+                rank_projection = self.rank_linear(
+                    rank_features.flatten(start_dim=-2)
                 ).to(values.dtype)
 
         observed = self.output(encoded.to(values.dtype).flatten(start_dim=-2))

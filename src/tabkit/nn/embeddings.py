@@ -56,6 +56,25 @@ def mixed_radix_digits(
     ]
 
 
+class ScaledBiasLinear(nn.Linear):
+    """Project an already pooled group with the bias of the original per-slot sum."""
+
+    def __init__(self, in_features, out_features, *, bias_scale):
+        super().__init__(in_features, out_features)
+        self.bias_scale = bias_scale
+
+    def forward(self, x):
+        return F.linear(x, self.weight, self.bias * self.bias_scale)
+
+
+class InputDtypeLinear(nn.Linear):
+    """Use the input's precision for an affine projection without changing stored parameters."""
+
+    def forward(self, x):
+        bias = None if self.bias is None else self.bias.to(x)
+        return F.linear(x, self.weight.to(x), bias)
+
+
 class OneHotAndLinear(nn.Linear):
     """Project class indices using a one-hot input and checkpoint linear weights."""
 

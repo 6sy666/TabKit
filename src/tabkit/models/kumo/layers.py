@@ -14,6 +14,7 @@ from math import prod
 import torch
 from torch import nn
 
+from ...compilation import compile_region
 from ...fit_offload import FitBuffer, offloading_fit
 from ...modeling_outputs import record_query_layer
 from ...nn.attention import (
@@ -24,7 +25,6 @@ from ...nn.attention import (
 from ...nn.kv_cache import context_projections, map_projection, prepare_context_kv
 from ...nn.fourier import FourierCellEmbedding
 from ...nn.rmsnorm import AutocastRMSNorm
-from ...nn.transformer import ProjectedTransformerBlock
 from .attention import Attention, QueryScaling, Rotary
 from ...batching import chunk_memory_limit
 
@@ -81,7 +81,7 @@ class CellEmbedding(FourierCellEmbedding):
         return cells + missing_embedding
 
 
-class Block(ProjectedTransformerBlock):
+class Block(nn.Module):
     def __init__(
         self,
         width,
@@ -106,17 +106,29 @@ class Block(ProjectedTransformerBlock):
         nn.init.zeros_(self.mlp[-1].weight)
         nn.init.zeros_(self.mlp[-1].bias)
 
+    @compile_region
+    def projections(self, rows):
+        return self.attn.key_value(self.key_value_norm(rows))
+
     def query_projection(self, rows, length):
         return self.attn.sdpa.scale_query(
             self.attn.query(self.query_norm(rows)), length
         )
 
-    def attend(self, query, kv, mask, query_scale):
+    @compile_region
+    def feed_forward(self, rows):
+        return self.mlp(rows)
+
+    def forward(
+        self, rows, kv, mask=None, *, out=None, projected_query=None, query_scale=None
+    ):
         if mask is not None:
             raise ValueError("Kumo uses unmasked support attention")
-        return self.attn.out_lin(
-            self.attn.sdpa(query, *kv, query_scale=query_scale).flatten(-2)
-        )
+        if projected_query is None:
+            projected_query = self.query_projection(rows, kv[0].shape[-3])
+        update = self.attn(projected_query, kv, query_scale=query_scale)
+        rows = torch.add(rows, update, out=out)
+        return torch.add(rows, self.feed_forward(rows), out=out)
 
 
 class ColumnBlock(nn.Module):

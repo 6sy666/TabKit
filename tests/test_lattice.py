@@ -381,3 +381,24 @@ def test_official_adaptive_cache_reloads_on_cpu():
     for original, loaded in zip(cache.tensors(), restored.tensors(), strict=True):
         assert original.is_cuda and loaded.is_cpu
         torch.testing.assert_close(loaded, original.cpu(), rtol=0, atol=0)
+
+
+def test_lattice_gate_preserves_scores_and_replay_of_normalized_keys():
+    from tabkit.models.lattice.layers.gated_attention import GatedMultiheadAttention
+    from tabkit.nn import RotaryEmbedding
+    from tabkit.nn.kv_cache import KVCacheEntry
+
+    layer = GatedMultiheadAttention(16, 2, qk_norm=True, ssmax=True).eval()
+    rope = RotaryEmbedding(8)
+    query = torch.randn(3, 4, 16)
+    context = torch.randn(3, 7, 16)
+    expected, scores = layer(query, context, context, rope=rope, need_weights=True)
+    output, key, value = layer(query, context, context, rope=rope, need_kv=True)
+    torch.testing.assert_close(output, expected)
+    torch.testing.assert_close(layer(query, cached_kv=KVCacheEntry(key, value), rope=rope), output)
+    # A researcher can replace the gate with a parameter-free module.
+    layer.attn_gate = torch.nn.Identity()
+    gated, new_scores = layer(query, context, context, rope=rope, need_weights=True)
+    torch.testing.assert_close(new_scores, scores)
+    reference = (scores.softmax(-1) @ value).transpose(1, 2).reshape_as(query)
+    torch.testing.assert_close(gated, layer.out_proj(reference * query.sigmoid()))

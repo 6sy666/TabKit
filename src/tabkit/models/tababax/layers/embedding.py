@@ -16,9 +16,9 @@ import math
 from collections.abc import Callable
 
 import torch
-import torch.nn.functional as F
 from torch import Tensor, nn
 
+from ....nn.embeddings import ScaledBiasLinear
 from ....nn.set_transformer import CachedSetTransformer
 from ..._tabicl_shared.layers.embedding import ColEmbedding as TabICLColEmbedding
 from .inference import InferenceManager
@@ -45,9 +45,8 @@ class FourierFeatureEmbedding(nn.Module):
         self.frequencies = nn.Parameter(torch.empty(group_size, num_frequencies))
 
         # Each scalar becomes [sin, cos] × 16 = 32 dimensions.
-        self.projection = nn.Linear(
-            2 * num_frequencies,
-            embed_dim,
+        self.projection = ScaledBiasLinear(
+            2 * num_frequencies, embed_dim, bias_scale=math.sqrt(group_size)
         )
 
         nn.init.normal_(self.frequencies)
@@ -92,11 +91,7 @@ class FourierFeatureEmbedding(nn.Module):
         magnitude = math.sqrt(self.group_size)
         fourier = fourier.sum(dim=-2) / magnitude
 
-        out = F.linear(
-            fourier.to(src.dtype),
-            self.projection.weight,
-            self.projection.bias * magnitude,
-        )
+        out = self.projection(fourier.to(src.dtype))
 
         # Preserve SkippableLinear's original behavior.
         return out.masked_fill(

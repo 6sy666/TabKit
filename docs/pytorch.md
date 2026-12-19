@@ -116,6 +116,10 @@ table = tk.TabTensor.from_columns(
 mask = table.missing_mask()  # Boolean [rows, columns] on the same device
 ```
 
+Use `tk.TabTensor.concat_rows(chunks)` to join labeled chunks with matching columns, storage types and device. It aligns local category codes by label and preserves indices, missing masks and gradients. Join chunks before splitting off query rows. To select a bounded support set from a larger stream, use [`fit_stream`](inference.md#sample-a-stream).
+
+For a table built with `from_tensor`, selecting consecutive columns keeps a view of the original matrix. `table.numeric_values(names)` can also gather reordered or repeated numerical columns on the same device.
+
 Both `fit` and `predict` accept `TabTensor`. Check `tk.model_info(name)["native"]["tensor_input"]` for the default input path.
 
 | Value | Meaning |

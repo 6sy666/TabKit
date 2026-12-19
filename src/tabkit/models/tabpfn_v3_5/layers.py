@@ -14,6 +14,7 @@ from torch import nn
 from typing_extensions import override
 
 from ...compilation import compile_region
+from ...nn.embeddings import InputDtypeLinear
 from ...nn.layernorm import LayerNorm
 from .._tabpfn_shared.layers import (
     MLP,
@@ -144,7 +145,7 @@ class FourierPlusMetadataFeatureGroupEmbedder(nn.Module):
         # tensor the caller passes.
         self.input_width = value_width + group_size
         self.metadata_width = value_width + group_size * 2 * ecdf_num_frequencies
-        self.metadata_linear = nn.Linear(
+        self.metadata_linear = InputDtypeLinear(
             self.metadata_width, embed_dim, bias=False, **kw
         )
         self.layernorm = LayerNorm(embed_dim, elementwise_affine=True, **kw)
@@ -194,9 +195,7 @@ class FourierPlusMetadataFeatureGroupEmbedder(nn.Module):
         # inputs.
         compute = _at_least_fp32(dt)
         with torch.autocast(device_type=x_grouped_G.device.type, enabled=False):
-            metadata_out = F.linear(
-                metadata_G.to(compute), self.metadata_linear.weight.to(compute)
-            )  # (..., E)
+            metadata_out = self.metadata_linear(metadata_G.to(compute))  # (..., E)
         return self.layernorm((fourier_out.to(compute) + metadata_out).to(dt))
 
 

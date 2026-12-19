@@ -505,3 +505,33 @@ def test_released_weights(name, prefix, task, suffix, tmp_path):
         ctx.predict(table.x_query)
     with pytest.raises(RuntimeError, match="changed"):
         ctx.prefetch()
+
+
+@pytest.mark.parametrize(
+    "name,path",
+    [
+        ("Causilo", "feature_embedding.projection"),
+        ("TabAbax", "col_embedder.in_linear.projection"),
+        ("Inpriora", "column_stage.value_embedding.rank_linear"),
+        ("Inpriora", "fusion_gate"),
+        ("Seldon-Mini", "icl_predictor.tf_icl.blocks.0.attn.out_proj"),
+        ("TabPFN-3.5", "x_embed.metadata_linear"),
+    ],
+)
+@torch.no_grad()
+def test_projection_can_be_wrapped_without_exposing_weights(name, path):
+    head = tk.AutoModelForTabClassification.from_name(
+        name, interface="native", **small_config(name)
+    ).eval()
+    x = torch.randn(1, 19, 5)
+    y = torch.arange(16)[None] % 3
+    expected = head.forward_tables(x, y)
+
+    projection = head.network.get_submodule(path)
+    wrapper = torch.nn.Sequential(projection)
+    head.network.set_submodule(path, wrapper)
+    calls = []
+    with wrapper.register_forward_hook(lambda *args: calls.append(1)):
+        actual = head.forward_tables(x, y)
+    assert calls
+    torch.testing.assert_close(actual, expected)

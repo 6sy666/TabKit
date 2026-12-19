@@ -167,6 +167,7 @@ class ThinkingCache(KVCache):
 class ThinkingBackbone(TabPFNV2Network):
     """Each release supplies its own normalization and checkpoint configuration."""
 
+    block_class = TabPFNBlock
     config_class: type[ThinkingConfig]
     norm_layer: Callable[..., nn.Module]
 
@@ -232,7 +233,7 @@ class ThinkingBackbone(TabPFNV2Network):
             embedding_size=config.emsize,
         )
         self.blocks = nn.ModuleList(
-            TabPFNBlock(
+            self.block_class(
                 norm=type(self).norm_layer,
                 emsize=config.emsize,
                 nhead=config.nhead,

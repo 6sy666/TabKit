@@ -1,6 +1,6 @@
 # Adapted from TabICL v2 (https://github.com/soda-inria/tabicl).
-# Copyright (c) 2025 Soda team @ Inria. BSD 3-Clause License; see NOTICE and
-# src/lattice/_model/LICENSE.
+# Copyright (c) 2025 Soda team @ Inria. BSD 3-Clause License.
+# See ../NOTICE and LICENSE.
 
 from __future__ import annotations
 from contextlib import contextmanager

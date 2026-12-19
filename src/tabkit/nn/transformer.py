@@ -95,3 +95,11 @@ def encoder_feed_forward(block, x):
     """Feed-forward part of a PyTorch TransformerEncoderLayer, preserving dropout order."""
     x = block.linear2(block.dropout(block.activation(block.linear1(x))))
     return block.dropout2(x)
+
+
+def zero_residual_projections(attention, feed_forward):
+    """Start each residual branch at zero, retaining the native parameter layout."""
+    for layer in (attention, feed_forward):
+        nn.init.zeros_(layer.weight)
+        if layer.bias is not None:
+            nn.init.zeros_(layer.bias)

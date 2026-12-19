@@ -69,6 +69,10 @@ class Attention(PackedAttention):
         nn.init.zeros_(self.out_lin.weight)
         nn.init.zeros_(self.out_lin.bias)
 
+    def forward(self, query, kv, *, query_scale=None):
+        attended = self.sdpa(query, *kv, query_scale=query_scale)
+        return self.out_lin(attended.flatten(-2))
+
 
 class KumoAttention(nn.Module):
     site = "kumo.icl.rows"

@@ -23,7 +23,7 @@ from ...nn.fourier import FourierCellEmbedding
 from ...nn.kv_cache import context_projections, prepare_context_kv
 from ...nn.rmsnorm import AutocastRMSNorm, RMSNorm
 from ...nn.rotary import apply_rotary, rotary_tables
-from ...nn.transformer import PackedAttention, ProjectedTransformerBlock
+from ...nn.transformer import PackedAttention
 
 
 class TabFMNorm(AutocastRMSNorm):
@@ -104,8 +104,21 @@ class Attention(PackedAttention):
             return self.key_transform(k), v
         return super().key_value(rows)
 
+    def forward(self, query, kv, mask, *, backend, site, chunk, query_scale=None):
+        output = attend_table(
+            backend,
+            query,
+            *kv,
+            site=site,
+            chunk_size=chunk,
+            scale=1.0,
+            mask=mask,
+            query_scale=query_scale,
+        )
+        return self.out_lin(output.flatten(-2))
 
-class Block(ProjectedTransformerBlock):
+
+class Block(nn.Module):
     def __init__(self, width, heads, *, rotary=None, backend="sdpa", chunk=256, site):
         super().__init__()
         self.query_norm = self.key_value_norm = norm(width)
@@ -113,6 +126,10 @@ class Block(ProjectedTransformerBlock):
         self.post_attn_norm = norm(width)
         self.mlp = nn.Sequential(norm(width), SwiGLU(width), norm(width))
         self.backend, self.chunk, self.site = backend, chunk, site
+
+    @compile_region
+    def projections(self, rows):
+        return self.attn.key_value(self.key_value_norm(rows))
 
     def calibrated_queries(self, rows, support_rows, threshold):
         return calibrated_queries(
@@ -126,34 +143,29 @@ class Block(ProjectedTransformerBlock):
             project=lambda: self.attn.query(self.query_norm(rows)),
         )
 
-    def forward(self, x, kv, mask=None, **kwargs):
+    def forward(self, x, kv, mask=None, *, out=None, projected_query=None, query_scale=None):
         batch = torch.broadcast_shapes(x.shape[:-2], kv[0].shape[:-3])
         if x.numel() == 0 or math.prod(batch) == 0:
             return x.expand(*batch, *x.shape[-2:])
-        return super().forward(x, kv, mask, **kwargs)
-
-    def attend(self, q, kv, mask, query_scale):
-        k, v = kv
-        output = attend_table(
-            self.backend,
-            q,
-            k,
-            v,
+        if projected_query is None:
+            projected_query = self.attn.query(self.query_norm(x))
+        update = self.attn(
+            projected_query,
+            kv,
+            mask,
+            backend=self.backend,
             site=self.site,
-            chunk_size=self.chunk,
-            scale=1.0,
-            mask=mask,
+            chunk=self.chunk,
             query_scale=query_scale,
-        ).flatten(-2)
-        return self.post_attn_norm(self.attn.out_lin(output))
+        )
+        x = torch.add(x, self.post_attn_norm(update), out=out)
+        return torch.add(x, self.feed_forward(x), out=out)
 
     @compile_region
     def feed_forward(self, x):
         if getattr(self, "release_numerics", False) and x.numel() // x.size(-1) > 8192:
             flat = x.reshape(-1, x.size(-1))
-            return torch.cat([self.mlp(part) for part in flat.split(8192)]).view_as(
-                x
-            )
+            return torch.cat([self.mlp(part) for part in flat.split(8192)]).view_as(x)
         return self.mlp(x)
 
 

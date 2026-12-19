@@ -249,3 +249,105 @@ def test_typed_columns_align_dictionaries_and_nullable_values_on_device(monkeypa
     torch.testing.assert_close(x.grad, torch.full_like(x, 2))
     with pytest.raises(ValueError, match="vocabulary"):
         tk.TabTensor.from_columns({"c": torch.tensor([1])}, vocabularies={"c": ["a"]})
+
+
+def test_streaming_typed_chunks_align_labels_without_decoding(monkeypatch):
+    frame = pd.DataFrame(
+        {
+            "cat": pd.Categorical(["a", "b", None, "b", "c", "a", "a", "d", "c"] * 4),
+            "text": ["x", None, "y", np.nan] * 9,
+            "time": pd.date_range("2026-10-24", periods=36, freq="h", tz="Europe/Paris"),
+            "id": pd.array([2**55 + i if i % 7 else None for i in range(36)], dtype="Int64"),
+        },
+        index=np.arange(36) % 4,
+    )
+    y = np.arange(len(frame)) % 3
+
+    def chunks():
+        for i in range(0, len(frame), 5):
+            part = frame.iloc[i : i + 5].copy()
+            part["cat"] = part.cat.cat.remove_unused_categories()
+            if i % 2:
+                part["cat"] = part.cat.cat.reorder_categories(part.cat.cat.categories[::-1])
+            yield tk.TabTensor.from_pandas(part, device=DEVICE), y[i : i + 5]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tk.TabTensor, "to_pandas", lambda *_: pytest.fail("decoded stream"))
+        patch.setattr(tk.TabTensor, "series", lambda *_: pytest.fail("decoded column"))
+        result = tk.StratifiedContext(19, seed=7).sample_stream(chunks())
+        table = result.X
+        assert table.device.type == DEVICE.type
+        picked = tk.RecentContext(3, time_column="time").fit(table, result.y)
+        np.testing.assert_array_equal(picked.select(), [16, 17, 18])
+    expected = frame.iloc[result.indices].copy()
+    expected["cat"] = expected.cat.cat.remove_unused_categories()
+    pd.testing.assert_frame_equal(table.to_pandas(), expected, check_categorical=False)
+    np.testing.assert_array_equal(result.y, y[result.indices])
+
+
+def test_tensor_row_concat_masks_gradients_and_dense_views():
+    x = torch.randn(4, 5, device=DEVICE, requires_grad=True)
+    a, b = x[:2], x[2:]
+    dense = tk.TabTensor.concat_rows([tk.TabTensor.from_tensor(t) for t in (a, b)])
+    view = dense.select_columns([1, 2, 3]).numeric_values([2, 3])
+    assert view.untyped_storage().data_ptr() == dense.dense()[0].untyped_storage().data_ptr()
+    sample = tk.RandomContext(2, seed=9).sample_stream([(dense, np.arange(4))])
+    assert sample.X.device == x.device and not sample.X.requires_grad
+    repeats = dense.numeric_values([4, 0, 4], dtype=torch.float64)
+    torch.testing.assert_close(repeats, x[:, [4, 0, 4]].double())
+    (view.sum() + repeats.sum()).backward()
+    torch.testing.assert_close(x.grad, x.new_tensor([1, 0, 1, 1, 2]).expand_as(x))
+
+    left = tk.TabTensor.from_columns({"x": a[:, 0]})
+    mask = torch.tensor([True, False], device=x.device)
+    right = tk.TabTensor.from_columns({"x": b[:, 0]}, missing_masks={"x": mask})
+    mixed = tk.TabTensor.concat_rows((left, right))
+    torch.testing.assert_close(mixed.missing_mask().flatten(), mask.new_tensor([0, 0, 1, 0]))
+    with pytest.raises(ValueError, match="missing"):
+        tk.RecentContext(2, time_column="x").fit(mixed, [0, 1, 0, 1])
+    with pytest.raises(ValueError, match="columns"):
+        tk.TabTensor.concat_rows([left, right.rename_columns(["other"])])
+    joint = tk.TabTensor.from_pandas(pd.DataFrame({"x": [1, 2]}), support_rows=1)
+    with pytest.raises(ValueError, match="queries"):
+        tk.TabTensor.concat_rows([joint, joint])
+
+
+@pytest.mark.parametrize("method", ["identity", "robust", "power", "rank_gaussian"])
+def test_sklearn_tensor_replay_preserves_query_device_and_imputation(method, monkeypatch):
+    from tabkit.preprocessing.transforms import ArrayNumericalView
+
+    policy = tk.PreprocessingConfig(transforms=(method,), backend="sklearn")
+    support = torch.randn(
+        1024, 3, device=DEVICE, generator=torch.Generator(device=DEVICE).manual_seed(3)
+    )
+    support[::23, 0] = torch.nan
+    support[:, 1] = (support[:, 1] > 0).float()
+    view = ArrayNumericalView(support, method, policy, seed=1)
+    query = support[:12].clone()
+    query[2, 1] = torch.inf
+    expected = view.transform(query.cpu().numpy())
+    with monkeypatch.context() as patch:
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("Query returned to the host")
+
+        patch.setattr(torch.Tensor, "cpu", forbidden)
+        patch.setattr(torch.Tensor, "numpy", forbidden)
+        if query.is_cuda:
+            with torch.no_grad():
+                result = view.transform_tensor(query)
+        query.requires_grad_()
+        training = view.transform_tensor(query)
+        training.sum().backward()
+    if query.is_cuda:
+        torch.testing.assert_close(result, training.detach())
+    assert training.device == query.device and query.grad.isfinite().all()
+    np.testing.assert_allclose(training.detach().cpu().numpy(), expected, atol=1e-6)
+
+
+def test_recent_tensor_rows_preserve_integer_precision_and_ties(monkeypatch):
+    times = torch.tensor([3, 1, 4, 3, 1], device=DEVICE) + 2**56
+    table = tk.TabTensor.from_columns({"time": times})
+    monkeypatch.setattr(tk.TabTensor, "series", lambda *_: pytest.fail("decoded clock column"))
+    selected = tk.RecentContext(3, time_column="time").fit(table, [0, 1, 0, 1, 0])
+    np.testing.assert_array_equal(selected.select(), [0, 3, 2])

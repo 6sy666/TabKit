@@ -114,10 +114,12 @@ class QASSMaxMLP(nn.Module):
 
 
 def create_ssmax_layer(
-    ssmax_type: str, num_heads: int, embed_dim: int, *, query_aware=QASSMaxMLP
+    ssmax_type: str | bool, num_heads: int, embed_dim: int, *, query_aware=QASSMaxMLP
 ):
     """Factory function to create SSMax layer based on type."""
 
+    if isinstance(ssmax_type, bool):
+        ssmax_type = "qassmax-mlp-elementwise" if ssmax_type else "none"
     if ssmax_type == "none":
         return None
     elif ssmax_type == "ssmax":

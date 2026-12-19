@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import fields
-from typing import Optional
 
 import torch
 from torch import nn
@@ -235,35 +234,26 @@ class TabICLNetwork(TabICLNetworkBase):
     """
 
     def __init__(self, config: TabICLArchitecture):
-        from .layers.embedding import ColEmbedding
-        from .layers.encoders import Encoder
-        from .layers.inference import InferenceManager
-        from .layers.interaction import RowInteraction
-        from .readout import TabICLReadout
-
         super().__init__()
-        icl_dim = (
-            config.embed_dim * config.row_num_cls
-        )  # CLS tokens are concatenated for ICL
-
-        # Determine task type
-        if config.max_classes == 0:  # Regression
-            if config.num_quantiles <= 0:
-                raise ValueError(
-                    "For regression (max_classes=0), num_quantiles must be greater than 0."
-                )
-            out_dim = config.num_quantiles
-            self.quantile_dist = QuantileToDistribution(
-                num_quantiles=config.num_quantiles
-            )
-        else:  # Classification
-            out_dim = config.max_classes
-
         # Published dimensions are also read on fitted networks and by batch planners.
         for field in fields(config):
             setattr(self, field.name, getattr(config, field.name))
 
-        block = dict(
+        if config.max_classes == 0:
+            if config.num_quantiles <= 0:
+                raise ValueError(
+                    "For regression (max_classes=0), num_quantiles must be greater than 0."
+                )
+            self.quantile_dist = QuantileToDistribution(num_quantiles=config.num_quantiles)
+
+        self.col_embedder = self.build_column_encoder(config)
+        self.row_interactor = self.build_row_encoder(config)
+        self.icl_predictor = self.build_icl_predictor(config)
+        self._cache: TabICLCache | None = None
+
+    @staticmethod
+    def block_options(config):
+        return dict(
             dropout=config.dropout,
             activation=config.activation,
             norm_first=config.norm_first,
@@ -271,7 +261,9 @@ class TabICLNetwork(TabICLNetworkBase):
             zero_init=config.zero_init,
             recompute=config.recompute,
         )
-        self.col_embedder = ColEmbedding(
+
+    def column_options(self, config):
+        return dict(
             embed_dim=config.embed_dim,
             num_blocks=config.col_num_blocks,
             nhead=config.col_nhead,
@@ -284,10 +276,18 @@ class TabICLNetwork(TabICLNetworkBase):
             max_classes=config.max_classes,
             reserve_cls_tokens=config.row_num_cls,
             ssmax=config.col_ssmax,
-            **block,
+            **self.block_options(config),
         )
 
-        self.row_interactor = RowInteraction(
+    def build_column_encoder(self, config):
+        from .layers.embedding import ColEmbedding
+
+        return ColEmbedding(**self.column_options(config))
+
+    def build_row_encoder(self, config):
+        from .layers.interaction import RowInteraction
+
+        return RowInteraction(
             embed_dim=config.embed_dim,
             num_blocks=config.row_num_blocks,
             nhead=config.row_nhead,
@@ -295,19 +295,25 @@ class TabICLNetwork(TabICLNetworkBase):
             num_cls=config.row_num_cls,
             rope_base=config.row_rope_base,
             rope_interleaved=config.row_rope_interleaved,
-            **block,
+            **self.block_options(config),
         )
 
+    def build_icl_predictor(self, config):
+        from .layers.encoders import Encoder
+        from .layers.inference import InferenceManager
+        from .readout import TabICLReadout
+
+        icl_dim = config.embed_dim * config.row_num_cls
+        out_dim = config.max_classes or config.num_quantiles
         icl = Encoder(
             d_model=icl_dim,
             num_blocks=config.icl_num_blocks,
             nhead=config.icl_nhead,
             dim_feedforward=icl_dim * config.ff_factor,
             ssmax=config.icl_ssmax,
-            **block,
+            **self.block_options(config),
         )
-
-        self.icl_predictor = TabICLReadout(
+        return TabICLReadout(
             encoder=icl,
             max_classes=config.max_classes,
             out_dim=out_dim,
@@ -319,8 +325,13 @@ class TabICLNetwork(TabICLNetworkBase):
             inference_config=InferenceConfig,
         )
 
-        # KV cache for efficient inference
-        self._cache: Optional[TabICLCache] = None
+    def attention_blocks(self):
+        """Column, row and ICL blocks in order for per-stage backend configuration."""
+        return (
+            self.col_embedder.tf_col.blocks,
+            self.row_interactor.tf_row.blocks,
+            self.icl_predictor.tf_icl.blocks,
+        )
 
     def encode_rows(
         self,

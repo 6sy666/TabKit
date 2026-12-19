@@ -6,6 +6,8 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from ....nn.embeddings import ScaledBiasLinear
+
 
 class FeatureEmbedding(nn.Module):
     """Combine learned sinusoidal features with explicit missing-value embeddings."""
@@ -15,7 +17,7 @@ class FeatureEmbedding(nn.Module):
         self.group_size = group_size
         self.frequencies = nn.Parameter(nn.init.normal_(torch.empty(group_size, frequencies), std=0.02))
         self.missing = nn.Parameter(nn.init.normal_(torch.empty(group_size, width), std=0.02))
-        self.projection = nn.Linear(2 * frequencies, width)
+        self.projection = ScaledBiasLinear(2 * frequencies, width, bias_scale=group_size)
 
     def forward(self, table: Tensor) -> Tensor:
         """Map (..., rows, features) to (..., rows, groups, width).
@@ -36,9 +38,7 @@ class FeatureEmbedding(nn.Module):
         # first so we never materialize (..., groups, group_size, width).
         # Each original projection contributed its bias, including missing and
         # padded features, so retain group_size copies of that bias.
-        signal = F.linear(
-            waves.sum(-2), self.projection.weight, self.projection.bias * self.group_size
-        )
+        signal = self.projection(waves.sum(-2))
         del waves
         # Both buffers are newly allocated here; reuse them for scaling and
         # combination instead of keeping extra full feature grids alive.

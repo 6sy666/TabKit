@@ -111,6 +111,8 @@ views = tk.NumericalViews(policy, num_members=4, seed=0).fit(support)
 third, second = views.transform(query, members=(2, 1))
 ```
 
+With `backend="sklearn"`, `NumericalViews` fits statistics on the CPU. CUDA queries replay those statistics in PyTorch on the query device. Use `backend="torch"` to fit the built-in views on the device too.
+
 Treat shared results as read-only. Repeated built-in views share tensors within a call. Custom transforms fit separately by default. Set `share_custom=True` only if sharing is safe. Retrieve one fitted module with `views.for_member(i)`.
 
 Register custom transforms with `tk.register_numerical_transform(name, factory)`. The factory receives a training tensor and keyword arguments `config` and `seed`. Return a `torch.nn.Module` that transforms query tensors. Use `register_buffer` for fitted statistics. See [examples in the tests](../tests/test_processing_config.py).

@@ -156,11 +156,11 @@ class RecentContext(ContextSelector):
     def __call__(self, X, y, *, task, seed):
         if self.time_column is None:
             return np.arange(max(0, len(X) - self.size), len(X))
-        from .preprocessing.columns import column_series
-
         if self.time_column not in X.columns:
             raise ValueError(f"Unknown time column {self.time_column!r}")
-        times = column_series(X, self.time_column)
+        if not isinstance(X, pd.DataFrame):
+            return X.recent_rows(self.time_column, self.size)
+        times = X[self.time_column]
         if times.isna().any():
             raise ValueError("Time column contains missing values")
         return np.argsort(times.to_numpy(), kind="stable")[-self.size :]

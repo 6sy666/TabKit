@@ -97,6 +97,8 @@ Each `RandomContext(k)` retains up to `k` candidates. Each `StratifiedContext(k)
 
 To sample without fitting a model, call `sample = tk.RandomContext(2048, seed=42).sample_stream(chunks)`. The result exposes `X`, `y`, `indices` and `input_rows`.
 
+With `TabTensor` chunks, `sample.X` stays a `TabTensor` on the input device. Local category dictionaries can differ between chunks. Keep column storage types and the device consistent. Sampling detaches selected rows so the stream can release earlier chunks. Labels, row positions and dictionary metadata use the CPU. A model can still require a [host conversion](pytorch.md#table-tensors-and-representations) after sampling.
+
 ### Choose support per query
 
 Use `predict_with_context` on a model without a fixed `context_selector`. Each distinct ordered set of neighbors gets a temporary fit. The original fit stays available. Set `return_indices=True` to inspect the selection.

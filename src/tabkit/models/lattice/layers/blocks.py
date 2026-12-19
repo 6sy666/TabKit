@@ -1,188 +1,20 @@
 # Adapted from TabICL v2 (https://github.com/soda-inria/tabicl).
-# Copyright (c) 2025 Soda team @ Inria. BSD 3-Clause License; see NOTICE and
-# src/lattice/_model/LICENSE.
+# Copyright (c) 2025 Soda team @ Inria. BSD 3-Clause License.
+# See ../NOTICE and LICENSE.
 
 from __future__ import annotations
 from typing import Optional, Tuple, Union
 
 import torch
 from torch import nn, Tensor
-import torch.nn.functional as F
 
 from ....compilation import compile_region
-from ....nn.ssmax import create_ssmax_layer
-from ....nn.swiglu import silu_mul
-from ....nn.rotary import RotaryEmbedding
-from .attention import multi_head_attention_forward
-from .norms import attach_qk_norm
 from ....nn.kv_cache import KVCacheEntry
+from ....nn.rotary import RotaryEmbedding
 from ....nn.set_transformer import CachedInducedSelfAttentionBlock
-
-
-class MultiheadAttention(nn.MultiheadAttention):
-    """Enhanced multi-head attention with RoPE, scalable softmax, and KV caching.
-
-    Parameters
-    ----------
-    embed_dim : int
-        Model dimension (total size of each attention head combined).
-
-    num_heads : int
-        Number of attention heads.
-
-    dropout : float, default=0.0
-        Dropout probability applied to attention weights.
-
-    ssmax : bool or str, default=False
-        Type of scalable softmax to use.
-        If True, equivalent to "qassmax-mlp-elementwise".
-        If False, equivalent to "none".
-        If a string, uses the specified scalable softmax type.
-        Options include:
-
-        - "none": No scaling applied.
-        - "ssmax": :math:`q_{\\text{scaled}} = q \\cdot (s \\cdot \\log n)` where
-          :math:`s` is a learnable per-head parameter.
-        - "ssmax-mlp": Uses MLP to compute scaling factors based on sequence length.
-        - "ssmax-mlp-elementwise": Elementwise scaling per head dimension using MLP.
-        - "qassmax-mlp": Query-aware scaling:
-          :math:`\\text{scale} = \\text{base\\_mlp}(\\log n) \\cdot (1 + \\tanh(\\text{query\\_mlp}(q)))`.
-        - "qassmax-mlp-elementwise": Elementwise query-aware scaling.
-
-    Notes
-    -----
-    The implementation always uses ``batch_first=True``, so input tensors have
-    shape (..., seq_len, embed_dim).
-
-    References
-    ----------
-    .. [1] Su et al., "RoFormer: Enhanced Transformer with Rotary Position Embedding"
-           https://arxiv.org/abs/2104.09864
-
-    .. [2] Liu et al., "Scalable-Softmax Is Superior for Attention"
-           https://arxiv.org/abs/2501.19399
-    """
-
-    def __init__(
-        self, embed_dim: int, num_heads: int, dropout: float = 0.0, ssmax: Union[bool, str] = False, qk_norm: bool = False
-    ):
-        super().__init__(embed_dim, num_heads, dropout, batch_first=True)
-        if isinstance(ssmax, bool):
-            ssmax = "qassmax-mlp-elementwise" if ssmax else "none"
-        self.ssmax_layer = create_ssmax_layer(ssmax_type=ssmax, num_heads=num_heads, embed_dim=embed_dim)
-        self.qk_norm = qk_norm
-        attach_qk_norm(self, qk_norm, head_dim=embed_dim // num_heads)
-
-    def forward(
-        self,
-        query: Tensor,
-        key: Optional[Tensor] = None,
-        value: Optional[Tensor] = None,
-        cached_kv: Optional[KVCacheEntry] = None,
-        key_padding_mask: Optional[Tensor] = None,
-        attn_mask: Optional[Tensor | int] = None,
-        rope: Optional[RotaryEmbedding] = None,
-        need_kv: bool = False,
-        need_weights: bool = False,
-    ) -> Union[Tensor, Tuple[Tensor, ...]]:
-        """Compute multi-head attention.
-
-        Parameters
-        ----------
-        query : Tensor
-            Query tensor of shape (..., tgt_len, embed_dim).
-
-        key : Optional[Tensor], default=None
-            Key tensor of shape (..., src_len, embed_dim).
-            Required when ``cached_kv`` is None.
-
-        value : Optional[Tensor], default=None
-            Value tensor of shape (..., src_len, embed_dim).
-            Required when ``cached_kv`` is None.
-
-        cached_kv : Optional[KVCacheEntry], default=None
-            Pre-computed key and value projections for caching. When provided,
-            key and value parameters are ignored.
-
-        key_padding_mask : Optional[Tensor], default=None
-            Mask of shape (..., src_len) that identifies padding elements
-            in the key sequence to be ignored:
-
-            - For binary masks: True values indicate positions to ignore.
-            - For float masks: Values are directly added to attention scores.
-
-        attn_mask : Optional[Tensor], default=None
-            Attention mask of shape (tgt_len, src_len) or
-            (..., num_heads, tgt_len, src_len).
-
-        rope : Optional[RotaryEmbedding]
-            Rotary positional encoding.
-
-        need_kv : bool, default=False
-            If True and ``cached_kv`` is None, also returns the computed K and V
-            projections along with the attention output. Useful for caching K/V
-            for subsequent calls.
-
-        need_weights : bool, default=False
-            If True, also returns the pre-softmax attention scores of shape
-            (..., num_heads, tgt_len, src_len). Incompatible with ``cached_kv``
-            and dropout.
-
-        Returns
-        -------
-        Union[Tensor, Tuple[Tensor, ...]]
-            If ``need_kv`` is False or ``cached_kv`` is provided:
-                Attention output of shape (..., tgt_len, embed_dim).
-            If ``need_kv`` is True and ``cached_kv`` is None:
-                Tuple of (attn_output, k, v) where:
-
-                - attn_output: shape (..., tgt_len, embed_dim)
-                - k: shape (..., num_heads, src_len, head_dim)
-                - v: shape (..., num_heads, src_len, head_dim)
-            If ``need_weights`` is True (and ``need_kv`` is False):
-                Tuple of (attn_output, scores) where scores has shape
-                (..., num_heads, tgt_len, src_len).
-        """
-
-        key_padding_mask = F._canonical_mask(
-            mask=key_padding_mask,
-            mask_name="key_padding_mask",
-            other_type=F._none_or_dtype(attn_mask),
-            other_name="src_mask",
-            target_type=query.dtype,
-        )
-
-        attn_mask = F._canonical_mask(
-            mask=attn_mask,
-            mask_name="attn_mask",
-            other_type=None,
-            other_name="",
-            target_type=query.dtype,
-            check_other=False,
-        )
-
-        return multi_head_attention_forward(
-            query,
-            self.num_heads,
-            self.in_proj_weight,
-            self.in_proj_bias,
-            self.dropout,
-            self.out_proj.weight,
-            self.out_proj.bias,
-            key=key,
-            value=value,
-            cached_kv=cached_kv,
-            training=self.training,
-            key_padding_mask=key_padding_mask,
-            attn_mask=attn_mask,
-            rope=rope,
-            ssmax_layer=self.ssmax_layer,
-            readout=self,
-            q_norm=self.q_norm,
-            k_norm=self.k_norm,
-            need_kv=need_kv,
-            need_weights=need_weights,
-        )
+from ....nn.swiglu import silu_mul
+from ....nn.transformer import zero_residual_projections
+from .attention import MultiheadAttention
 
 
 class SwiGLU(nn.Module):
@@ -317,14 +149,8 @@ class MultiheadAttentionBlock(nn.TransformerEncoderLayer):
 
     def init_weights(self):
         """Initialize projection layers to zero for stable training."""
-        nn.init.zeros_(self.attn.out_proj.weight)
-        nn.init.zeros_(self.attn.out_proj.bias)
-        if self.ffn_impl == "swiglu":
-            nn.init.zeros_(self.ffn.w_down.weight)
-            nn.init.zeros_(self.ffn.w_down.bias)
-        else:
-            nn.init.zeros_(self.linear2.weight)
-            nn.init.zeros_(self.linear2.bias)
+        output = self.ffn.w_down if self.ffn_impl == "swiglu" else self.linear2
+        zero_residual_projections(self.attn.out_proj, output)
 
     def forward(
         self,
@@ -513,8 +339,7 @@ class MultiheadAttentionBlock(nn.TransformerEncoderLayer):
     def _ff_block(self, x: Tensor) -> Tensor:
         if self.ffn_impl == "swiglu":
             return self.ffn(x)
-        x = self.linear2(self.dropout(self.activation(self.linear1(x))))
-        return self.dropout2(x)
+        return super()._ff_block(x)
 
 
 class InducedSelfAttentionBlock(CachedInducedSelfAttentionBlock):

@@ -23,8 +23,9 @@ class ContextSample:
 
 def _take(X, rows):
     if isinstance(X, TabTensor):
-        # Chunk-local category codes may differ. Decode only retained rows.
-        return X[rows].remove_unused_categories().to_pandas()
+        # Do not retain the full chunk through an autograd graph.
+        with torch.no_grad():
+            return X[rows].remove_unused_categories(preserve_ordered=True)
     if isinstance(X, pd.DataFrame):
         part = X.iloc[rows].copy()
         for name in part.select_dtypes(include="category"):
@@ -39,6 +40,8 @@ def _take(X, rows):
 def _concat(parts):
     if len(parts) == 1:
         return parts[0]
+    if isinstance(parts[0], TabTensor):
+        return TabTensor.concat_rows(parts)
     if isinstance(parts[0], pd.DataFrame):
         frame = pd.concat(parts)
         for name in parts[0].select_dtypes(include="category"):

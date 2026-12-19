@@ -16,9 +16,10 @@ from .layers.transformer import CrossAxisSummaryTransformer
 
 
 class _CASTNetwork(nn.Module):
-    """Assemble feature, label, and cross-axis summary modules for classification."""
+    """Assemble feature, label, and cross-axis summary modules."""
 
     supports_query_chunk_cache = True
+    label_encoder_class = LabelEncoder
 
     def __init__(
         self,
@@ -26,20 +27,10 @@ class _CASTNetwork(nn.Module):
         *,
         device: torch.device | str | None = None,
         dtype: torch.dtype | None = None,
-    ) -> None:
-        super().__init__()
-        self._initialize(config, device=device, dtype=dtype)
-
-    def _initialize(
-        self,
-        config: EXAONETabularConfig,
-        *,
-        device: torch.device | str | None,
-        dtype: torch.dtype | None,
-        initial_head_scale: float = 0.43,
         output_width: int | None = None,
         decoder_hidden_width: int | None = None,
     ) -> None:
+        super().__init__()
         if not isinstance(config, EXAONETabularConfig):
             raise TypeError("config must be a EXAONETabularConfig")
         if dtype is not None and (
@@ -52,10 +43,10 @@ class _CASTNetwork(nn.Module):
         self.feature_encoder = FeatureEncoder(
             config.columns_per_group, config.width, bias=False
         )
-        self.label_encoder = LabelEncoder(config.width, bias=True)
+        self.label_encoder = self.label_encoder_class(config.width, bias=True)
         self.transformer = CrossAxisSummaryTransformer(
             config,
-            initial_head_scale=initial_head_scale,
+            initial_head_scale=0.43,
             output_width=output_width,
             decoder_hidden_width=decoder_hidden_width,
             device=resolved_device,
@@ -342,7 +333,9 @@ class _CASTNetwork(nn.Module):
 
 
 class _QuantileNetwork(_CASTNetwork):
-    """Classification-core model with a direct quantile regression readout."""
+    """Cross-axis summary model with a direct quantile regression readout."""
+
+    label_encoder_class = RegressionLabelEncoder
 
     def __init__(
         self,
@@ -357,8 +350,7 @@ class _QuantileNetwork(_CASTNetwork):
             raise ValueError("fs_cfg is unavailable for regression")
         if not isinstance(regression, RegressionConfig):
             raise TypeError("regression must be a RegressionConfig")
-        nn.Module.__init__(self)
-        self._initialize(
+        super().__init__(
             config,
             output_width=regression.quantile_count,
             decoder_hidden_width=regression.decoder_hidden_width,
@@ -366,10 +358,6 @@ class _QuantileNetwork(_CASTNetwork):
             dtype=dtype,
         )
         parameter = next(self.parameters())
-        self.label_encoder = RegressionLabelEncoder(config.width, bias=True).to(
-            device=parameter.device,
-            dtype=parameter.dtype,
-        )
         levels = torch.linspace(
             1 / (regression.quantile_count + 1),
             regression.quantile_count / (regression.quantile_count + 1),

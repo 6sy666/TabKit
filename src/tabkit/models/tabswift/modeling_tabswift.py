@@ -14,6 +14,7 @@ from ...nn.attention import (
 )
 from ...nn.kv_cache import KVCacheEntry, prepare_context_kv
 from ...nn.readout import MLPReadout, hierarchical_probabilities
+from ...nn.transformer import zero_residual_projections
 from .configuration_tabswift import TabSwiftConfig
 
 
@@ -117,9 +118,7 @@ class GatedBlock(nn.TransformerEncoderLayer):
         )
         del self.self_attn
         self.attn = GatedAttention(width, config)
-        for layer in (self.attn.out_proj, self.linear2):
-            nn.init.zeros_(layer.weight)
-            nn.init.zeros_(layer.bias)
+        zero_residual_projections(self.attn.out_proj, self.linear2)
 
     def forward(
         self, x, support_length, *, cached_kv=None, store=None, cache_mode="kv"
