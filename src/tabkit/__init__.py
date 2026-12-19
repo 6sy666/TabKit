@@ -47,7 +47,8 @@ _MODULES = {
     "trainer_optimizer": ("list_optimizers", "register_optimizer"),
     "optimization": ("MuonAdamW", "get_scheduler"),
     "prior": (
-        "AutoPrior", "GaussianPrior", "KumoPrior", "OnlinePrior", "PriorConfig",
+        "AutoPrior", "GaussianPrior", "KumoPrior", "MixturePrior", "OnlinePrior",
+        "PriorConfig", "PriorStep", "list_prior_steps", "register_prior_step",
         "TabICLV2Prior", "list_priors", "register_prior",
     ),
     "training": ("FineTuneResult", "training_batches"),

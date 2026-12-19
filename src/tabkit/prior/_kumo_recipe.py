@@ -100,7 +100,52 @@ def make_prior(
         softmax_argmax_prob: Probability of a softmax-converter call using
             bounded-bias argmax.
     """
-    schema_sampler = SchemaSampler(
+    schema_sampler = _schema(task_type)
+    root_sampler = _roots()
+    fixed_activation, node_activation = _activations()
+    matrix_sampler = _matrices(fixed_activation)
+    functions = _functions(matrix_sampler, node_activation)
+    random_fn = MixtureFunction(
+        [
+            *functions,
+            RandomProduct(MixtureFunction(functions)),
+        ]
+    )
+    parent_merger = MixtureParentMerger(
+        [
+            ConcatParentMerger(),
+            ReduceParentMerger(Choice("sum", "prod", "amax", "logsumexp")),
+        ]
+    )
+    numerical_converter = DistributionalMixtureConverter()
+    categorical_converter = _categories(root_sampler, random_fn, softmax_argmax_prob)
+    transforms = _transforms(
+        task_type, functions, matrix_sampler, node_activation,
+        correlated_block_prob=correlated_block_prob,
+        relabel_prob=relabel_prob,
+        coarsen_prob=coarsen_prob,
+        high_cardinality_prob=high_cardinality_prob,
+        y_heavy_tail_prob=y_heavy_tail_prob,
+        near_empty_missingness_prob=near_empty_missingness_prob,
+        structured_missingness_prob=structured_missingness_prob,
+        mcar_missingness_prob=mcar_missingness_prob,
+        latent_driver_missingness_prob=latent_driver_missingness_prob,
+    )
+    return SCMPrior(
+        schema_sampler=schema_sampler,
+        dag_sampler=RandomCauchyDAGSampler(num_nodes=LogUniformInt(2, 32)),
+        latent_channels=Correlated(LogUniformInt(1, 32)),
+        root_sampler=root_sampler,
+        random_fn=random_fn,
+        parent_merger=parent_merger,
+        numerical_converter=numerical_converter,
+        categorical_converter=categorical_converter,
+        transforms=transforms,
+    )
+
+
+def _schema(task_type):
+    return SchemaSampler(
         task_type=task_type,
         num_columns=UniformInt(2, 100),
         cat_ratio=Uniform(-0.5, 1.2),
@@ -109,9 +154,10 @@ def make_prior(
         independent_cat_ratio=Uniform(-0.1, 1.1),
         max_correlated_cardinality=9,
     )
-    dag_sampler = RandomCauchyDAGSampler(num_nodes=LogUniformInt(2, 32))
-    latent_channels = Correlated(LogUniformInt(1, 32))
-    root_sampler = MixtureRootSampler(
+
+
+def _roots():
+    return MixtureRootSampler(
         samplers=[
             (NormalRootSampler(mean=0.0, std=1.0), 0.25),
             (UniformRootSampler(low=-1.0, high=1.0), 0.25),
@@ -129,6 +175,9 @@ def make_prior(
             ),
         ],
     )
+
+
+def _activations():
     fixed_activation = MixtureActivation(
         activations=[
             CallableActivation(function)
@@ -174,8 +223,11 @@ def make_prior(
         ),
         scale=Correlated(LogUniform(1.0, 10.0)),
     )
+    return fixed_activation, node_activation
 
-    matrix_sampler = MixtureMatrixSampler(
+
+def _matrices(fixed_activation):
+    return MixtureMatrixSampler(
         samplers=[
             GaussianMatrixSampler(),
             PowerLawMatrixSampler(),
@@ -232,7 +284,9 @@ def make_prior(
         key="matrix_type",
     )
 
-    functions = [
+
+def _functions(matrix_sampler, node_activation):
+    return [
         RandomLinear(matrix_sampler=deepcopy(matrix_sampler)),
         RandomNN(
             num_layers=Correlated(LogUniformInt(1, 3)),
@@ -262,20 +316,10 @@ def make_prior(
             num_features=256,
         ),
     ]
-    random_fn = MixtureFunction(
-        [
-            *functions,
-            RandomProduct(MixtureFunction(functions)),
-        ]
-    )
-    parent_merger = MixtureParentMerger(
-        [
-            ConcatParentMerger(),
-            ReduceParentMerger(Choice("sum", "prod", "amax", "logsumexp")),
-        ]
-    )
-    numerical_converter = DistributionalMixtureConverter()
-    categorical_converter = MixtureConverter(
+
+
+def _categories(root_sampler, random_fn, softmax_argmax_prob):
+    return MixtureConverter(
         converters=[
             NearestNeighborConverter(
                 p=Correlated(LogUniform(0.5, 4.0), key="NeighborDiscretizer.p"),
@@ -313,7 +357,15 @@ def make_prior(
             ),
         ],
     )
-    transforms = (
+
+
+def _transforms(
+    task_type, functions, matrix_sampler, node_activation, *,
+    correlated_block_prob, relabel_prob, coarsen_prob, high_cardinality_prob,
+    y_heavy_tail_prob, near_empty_missingness_prob, structured_missingness_prob,
+    mcar_missingness_prob, latent_driver_missingness_prob,
+):
+    return (
         pt.Choice(
             pt.CorrelateColumns(),
             pt.Identity(),
@@ -388,15 +440,4 @@ def make_prior(
                 1 - latent_driver_missingness_prob,
             ),
         ),
-    )
-    return SCMPrior(
-        schema_sampler=schema_sampler,
-        dag_sampler=dag_sampler,
-        latent_channels=latent_channels,
-        root_sampler=root_sampler,
-        random_fn=random_fn,
-        parent_merger=parent_merger,
-        numerical_converter=numerical_converter,
-        categorical_converter=categorical_converter,
-        transforms=transforms,
     )

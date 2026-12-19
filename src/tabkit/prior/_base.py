@@ -2,10 +2,11 @@
 
 from dataclasses import dataclass, replace
 
-from torch.utils.data import IterableDataset
+from torch.utils.data import IterableDataset, get_worker_info
 
 from ..batch import TabEpisode
 from ..task import TabTask
+from .steps import apply_steps
 
 
 def bounds(value):
@@ -21,12 +22,24 @@ class OnlinePrior(IterableDataset[TabEpisode | TabTask]):
     group_size: int
     seed: int = 0
     raw: bool = False
+    steps: tuple[str | dict, ...] = ()
+    max_attempts: int = 100
 
     is_infinite = True
+
+    @property
+    def worker_seed(self):
+        worker = get_worker_info()
+        return self.seed + (worker.id if worker else 0)
 
     def __iter__(self):
         """Yield raw generated tasks or apply the recommended processor once."""
         tasks = self.raw_tasks()
+        if self.steps:
+            tasks = apply_steps(
+                tasks, self.steps, seed=self.worker_seed, group_size=self.group_size,
+                max_attempts=self.max_attempts,
+            )
         if self.raw:
             return tasks
         processor = self.default_processor()
@@ -47,6 +60,11 @@ class OnlinePrior(IterableDataset[TabEpisode | TabTask]):
         return replace(self, seed=self.seed + rank * 100_003)
 
     def __post_init__(self):
+        if not isinstance(self.steps, (list, tuple)):
+            raise TypeError("steps must be a sequence of prior steps")
+        self.steps = tuple(self.steps)
+        if type(self.max_attempts) is not int or self.max_attempts < 1:
+            raise ValueError("max_attempts must be a positive integer")
         if type(self.raw) is not bool:
             raise TypeError("raw must be a boolean")
         if self.task not in ("classification", "regression"):

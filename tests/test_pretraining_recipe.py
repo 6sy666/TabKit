@@ -42,7 +42,7 @@ def test_registered_prior_roundtrip(monkeypatch, tmp_path):
         tk.register_prior("bad", object)
 
 
-@pytest.mark.parametrize("name", ["gaussian", "tabiclv2", "kumo"])
+@pytest.mark.parametrize("name", ["gaussian", "tabiclv2", "kumo", "mixture"])
 def test_recipe_budget_and_roundtrip(name, tmp_path):
     recipe = tk.PretrainingRecipe.load(RECIPES / f"{name}.json")
     assert recipe.training.max_steps == 300 and recipe.tables_per_step == 8

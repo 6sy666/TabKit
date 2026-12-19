@@ -165,7 +165,7 @@ print(history.validation_steps, history.validation)
 
 `tk.AutoPrior.from_name("kumo", num_classes=2, seed=43)` builds the engine directly. `prior_config.json` stores the name and constructor arguments. A fresh iterator replays the seed. Give validation its own seed. For parallel CPU sampling, use `torch.utils.data.DataLoader(source, batch_size=None, num_workers=2)` and keep the worker count fixed.
 
-The three built-in priors default to encoded `TabEpisode` objects. With `raw=True`, each returns a `TabTask` after the generator's own sampling, distribution transforms, filtering and split. Kumo retains synthetic missingness and categorical values. TabICLv2 retains the upstream graph prior's numerical encoding and feature permutations. The [processor](#choose-the-processor-loss-and-decoder) handles subsequent support-fitted transforms. To replay the default encoding, pass `processing_class=source.default_processor()` as above.
+Use [prior steps and mixtures](priors.md) to combine generators, add missing values or filter tasks before encoding. The built-in priors default to encoded `TabEpisode` objects. With `raw=True`, each returns a `TabTask` after the generator's own sampling, distribution transforms, filtering and split. Kumo retains synthetic missingness and categorical values. TabICLv2 retains the upstream graph prior's numerical encoding and feature permutations. The [processor](#choose-the-processor-loss-and-decoder) handles subsequent support-fitted transforms. To replay the default encoding, pass `processing_class=source.default_processor()` as above.
 
 ### Register a generator
 

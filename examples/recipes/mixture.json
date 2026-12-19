@@ -1,0 +1,33 @@
+{
+  "prior": {
+    "name": "mixture",
+    "options": {
+      "task": "classification",
+      "sources": [
+        {"name": "kumo", "options": {"num_classes": 2}},
+        {"name": "tabiclv2", "options": {"max_classes": 2}}
+      ],
+      "weights": [0.5, 0.5],
+      "steps": ["shuffle_columns"],
+      "num_rows": 64,
+      "num_columns": 8,
+      "support_fraction": 0.75,
+      "group_size": 4,
+      "seed": 43
+    }
+  },
+  "training": {
+    "max_steps": 300,
+    "batch_size": 8,
+    "optim": "adamw",
+    "learning_rate": 0.003,
+    "weight_decay": 0.01,
+    "max_grad_norm": 1.0,
+    "lr_scheduler_type": "constant",
+    "eval_steps": 60
+  },
+  "seed": 42,
+  "validation_tables": 8,
+  "eval_seed": 11,
+  "eval_suite": "local"
+}

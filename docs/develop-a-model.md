@@ -239,7 +239,7 @@ python -m examples.pretrain --model kumo --prior kumo --steps 100 --batch-size 8
 python -m examples.pretrain --model tabicl --prior kumo --task regression --steps 20
 ```
 
-`--model` selects the network. `--prior` selects the distribution of training tasks independently. All three priors generate new tables on the local CPU, with no network access or precomputed data dump. Use [KumoPrior with Trainer](trainer.md#use-an-online-prior) for a custom training run.
+`--model` selects the network. `--prior` selects the distribution of training tasks independently. The built-in priors generate tables on the local CPU. You can also [mix generators and configure task filters](priors.md#mix-generators). Use [KumoPrior with Trainer](trainer.md#use-an-online-prior) for a custom training run.
 
 `tk.KumoPrior` adapts [NVIDIA's Kumo recipe](https://github.com/NVIDIA/structured-data-models/tree/5560e8ab8274ec941e16c68030109e5e531457f4/train/kumo/tabular). The following parameters accept fixed values or `(low, high)` pairs.
 
@@ -265,7 +265,7 @@ python -m examples.pretrain --model tabicl --prior tabiclv2 --steps 20 --batch-s
 python -m examples.pretrain --model tabicl --prior tabiclv2 --task regression --steps 20
 ```
 
-`tk.TabICLV2Prior` calls [TabICL 2.2.1's PriorDataset](https://github.com/soda-inria/tabicl/tree/v2.2.1/src/tabicl/prior) with `prior_type="graph_scm"` on CPU. It uses the graph and dataset predictability filters from the upstream [classification](https://github.com/soda-inria/tabicl/blob/v2.2.1/scripts/train_v2_clf_stage1.sh) and [regression](https://github.com/soda-inria/tabicl/blob/v2.2.1/scripts/train_v2_reg_stage1.sh) scripts. The optional extra includes XGBoost because the upstream prior module imports it. Native TabICLv2 inference needs only the separate `tabiclv2` model extra.
+`tk.TabICLV2Prior` calls [TabICL 2.2.1's PriorDataset](https://github.com/soda-inria/tabicl/tree/v2.2.1/src/tabicl/prior) with `prior_type="graph_scm"` on CPU. It uses the graph and dataset predictability filters from the upstream [classification](https://github.com/soda-inria/tabicl/blob/v2.2.1/scripts/train_v2_clf_stage1.sh) and [regression](https://github.com/soda-inria/tabicl/blob/v2.2.1/scripts/train_v2_reg_stage1.sh) scripts. The optional extra includes XGBoost because the upstream prior module imports it. Native TabICLv2 inference needs only the separate `tabiclv2` model extra. For [replay across Python processes](priors.md#mix-generators), set `PYTHONHASHSEED=0` before launching training and resuming.
 
 | Parameter | Stage 1 defaults | Pretraining example |
 |---|---|---|

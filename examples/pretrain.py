@@ -61,6 +61,7 @@ class _ParallelPrior(torch.utils.data.IterableDataset):
     prior: tk.OnlinePrior
     batch_size: int
     workers: int
+    plugins: tuple[str, ...] = ()
     rank: int = 0
     world_size: int = 1
     is_infinite = True
@@ -71,6 +72,9 @@ class _ParallelPrior(torch.utils.data.IterableDataset):
     def __iter__(self):
         worker = torch.utils.data.get_worker_info()
         if worker is not None:
+            # Spawned workers have their own prior and step registries.
+            for plugin in self.plugins:
+                tk.load_plugin(plugin)
             shard = self.rank + worker.id * self.world_size
             return iter(self.prior.for_rank(shard, self.workers * self.world_size))
         batches = torch.utils.data.DataLoader(
@@ -105,7 +109,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--recipe", type=Path, help="JSON recipe. Explicit CLI settings override it"
     )
-    parser.add_argument("--prior", help="Registered generator, e.g. gaussian, kumo or tabiclv2")
+    parser.add_argument("--prior", help="Registered generator, including mixture")
     parser.add_argument("--task", choices=["classification", "regression"])
     parser.add_argument("--steps", type=int)
     parser.add_argument("--batch-size", type=int, help="Tables per device and microbatch")
@@ -140,6 +144,17 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def _prior_for_task(config, task):
+    """Apply a CLI task override to each source, including nested mixtures."""
+    options = {**config.options, "task": task}
+    if config.name == "mixture":
+        options["sources"] = tuple(_prior_for_task(c, task) for c in options["sources"])
+    elif task == "regression" and config.name in ("kumo", "tabiclv2"):
+        options.pop("num_classes", None)
+        options.pop("max_classes", None)
+    return tk.PriorConfig(config.name, options)
+
+
 def resolve_recipe(args, world_size=1):
     """Apply CLI overrides to a portable recipe after registration and device setup."""
     recipe_path = args.recipe
@@ -150,18 +165,16 @@ def resolve_recipe(args, world_size=1):
     name = args.prior or base.prior.name
     prior = base.prior
     if name != prior.name:
-        if name in ("kumo", "tabiclv2", "gaussian"):
+        if name in ("kumo", "tabiclv2", "gaussian", "mixture"):
             prior = tk.PretrainingRecipe.load(folder / f"{name}.json").prior
         else:
             prior = tk.PriorConfig(name)
     if recipe_path and args.batch_size is None:
         base = base.for_world_size(world_size)
-    options = prior.options.copy()
-    task = args.task or options.get("task", "classification")
-    options["task"] = task
-    if task == "regression" and name in ("kumo", "tabiclv2"):
-        options.pop("num_classes", None)
-        options.pop("max_classes", None)
+    task = args.task or prior.options.get("task", "classification")
+    if args.task:
+        prior = _prior_for_task(prior, task)
+    options = {**prior.options, "task": task}
     if args.seed is not None:
         options["seed"] = args.seed + 1
     settings = asdict(base.training)
@@ -258,7 +271,7 @@ def run_pretraining(args, device):
     stream, validation = recipe.datasets()
     workers = args.workers or 0
     if workers:
-        stream = _ParallelPrior(stream, settings.batch_size, workers)
+        stream = _ParallelPrior(stream, settings.batch_size, workers, tuple(args.plugin))
     count = sum(p.numel() for p in head.parameters())
     metadata = {
         "model": args.model,

@@ -43,6 +43,12 @@ python -m examples.pretrain --recipe examples/recipes/gaussian.json --steps 5 --
 python -m examples.similarity --recipe examples/recipes/gaussian.json --steps 5 --no-trackio
 ```
 
+To [mix Kumo and TabICLv2 tasks](../docs/priors.md#mix-generators), install `.[kumo-prior,tabiclv2-prior]` and run the [mixture recipe](recipes/mixture.json).
+
+```bash
+PYTHONHASHSEED=0 python -m examples.pretrain --recipe examples/recipes/mixture.json --steps 5 --no-trackio
+```
+
 To [evaluate on subsampled TabArena tables](../docs/develop-a-model.md#compare-against-random-forest) with online training data, install `.[pretrain]` and pass `--eval-suite tabarena` with either `--prior kumo` or [`--prior tabiclv2`](../docs/develop-a-model.md#use-the-tabiclv2-data-engine). Pass `--task regression` to train a regressor. The [model development guide](../docs/develop-a-model.md) also covers TabPFNv2 and TabICLv2.
 
 ## Compare preprocessing and pooling

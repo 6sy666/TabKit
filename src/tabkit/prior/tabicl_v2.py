@@ -8,7 +8,6 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
-from torch.utils.data import get_worker_info
 
 from ..task import TabTask
 from ._base import OnlinePrior, bounds
@@ -47,7 +46,8 @@ class TabICLV2Prior(OnlinePrior):
             missing="preserve", target_min_scale=1e-6,
         )
 
-    def raw_tasks(self) -> Iterator[TabTask]:
+    def build_generator(self):
+        """Build a fresh TabICL PriorDataset. Overrides must provide get_batch()."""
         # Importing the upstream package also installs a global warning filter.
         with _preserve_rng():
             try:
@@ -59,7 +59,7 @@ class TabICLV2Prior(OnlinePrior):
             rows, max_rows = bounds(self.num_rows)
             columns, max_columns = bounds(self.num_columns)
             low, high = bounds(self.support_fraction)
-            dataset = PriorDataset(
+            return PriorDataset(
                 prior_type="graph_scm",
                 config=PriorConfig(
                     filter_unpredictable_graphs=self.filter_unpredictable_graphs,
@@ -80,8 +80,9 @@ class TabICLV2Prior(OnlinePrior):
                 device="cpu",
                 n_jobs=1,
             )
-        worker = get_worker_info()
-        return _tasks(dataset, self.seed + (worker.id if worker else 0))
+
+    def raw_tasks(self) -> Iterator[TabTask]:
+        return _tasks(self.build_generator(), self.worker_seed)
 
 
 def _rng_state():

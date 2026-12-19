@@ -7,9 +7,15 @@ from pathlib import Path
 from ._base import OnlinePrior
 from .gaussian import GaussianPrior
 from .kumo import KumoPrior
+from .mixture import MixturePrior, source_configs
 from .tabicl_v2 import TabICLV2Prior
 
-_PRIORS = {"gaussian": GaussianPrior, "kumo": KumoPrior, "tabiclv2": TabICLV2Prior}
+_PRIORS = {
+    "gaussian": GaussianPrior,
+    "kumo": KumoPrior,
+    "tabiclv2": TabICLV2Prior,
+    "mixture": MixturePrior,
+}
 
 
 def list_priors() -> tuple[str, ...]:
@@ -35,11 +41,15 @@ class PriorConfig:
     options: dict = field(default_factory=dict)
 
     def __post_init__(self):
-        # JSON has no tuple type. Only layout ranges use tuples in the built-ins.
+        # Restore tuples and nested configs after a JSON round trip.
         options = dict(self.options)
-        for key in ("num_rows", "num_columns", "support_fraction", "num_classes"):
+        for key in ("num_rows", "num_columns", "support_fraction", "num_classes", "steps"):
             if isinstance(options.get(key), list):
                 options[key] = tuple(options[key])
+        if self.name == "mixture":
+            options["sources"] = source_configs(options.get("sources"))
+            if options.get("weights") is not None:
+                options["weights"] = tuple(options["weights"])
         object.__setattr__(self, "options", options)
 
     def save_pretrained(self, directory):

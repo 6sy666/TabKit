@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from random import Random
 
 import torch
-from torch.utils.data import get_worker_info
 
 from ..task import TabTask
 from ._base import OnlinePrior, bounds
@@ -27,8 +26,7 @@ class GaussianPrior(OnlinePrior):
         )
 
     def raw_tasks(self):
-        worker = get_worker_info()
-        seed = self.seed + (worker.id if worker else 0)
+        seed = self.worker_seed
         layout = Random(seed)
         rng = torch.Generator().manual_seed(seed)
         while True:

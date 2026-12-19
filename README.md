@@ -120,7 +120,7 @@ result = trainer.train()
 print(f"Completed {result.steps} updates")
 ```
 
-- **Compare architectures.** Train small versions of TabPFNv2, TabICLv2 and Kumo with [one recipe](docs/develop-a-model.md#compare-architectures-with-one-recipe). Generate tasks online with the [Kumo](docs/develop-a-model.md#use-the-kumo-data-engine) or [TabICLv2](docs/develop-a-model.md#use-the-tabiclv2-data-engine) prior.
+- **Compare architectures.** Train small versions of TabPFNv2, TabICLv2 and Kumo with [one recipe](docs/develop-a-model.md#compare-architectures-with-one-recipe). Generate tasks online with the [Kumo](docs/develop-a-model.md#use-the-kumo-data-engine) or [TabICLv2](docs/develop-a-model.md#use-the-tabiclv2-data-engine) prior, or [mix both and customize the tasks](docs/priors.md).
 - **Track progress.** The [600-step pretraining example](examples/README.md#pretrain-a-model-from-scratch) compares Kumo with a random forest every 120 steps and logs learning curves in Trackio.
 - **Reuse a trained model.** [Save the processor and decoder](docs/trainer.md#save-and-reuse-the-processor) alongside the weights and reload them for prediction.
 

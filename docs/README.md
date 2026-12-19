@@ -12,6 +12,7 @@ Use the [PyTorch interface](pytorch.md) to work directly with a network. [`Train
 |---|---|
 | Adapt pretrained weights to one table | [Fine-tuning](finetuning.md) |
 | Pretrain a new architecture | [Define a network](develop-a-model.md#design-a-network) · [Train an original model](develop-a-model.md#train-an-original-architecture) |
+| Customize synthetic training tables | [Online priors](priors.md) · [Mix generators](priors.md#mix-generators) · [Register a step](priors.md#register-a-step) |
 | Compare architectures on the same training tasks | [Choose a data source](trainer.md#choose-a-data-source) · [Share a pretraining recipe](develop-a-model.md#compare-architectures-with-one-recipe) |
 | Monitor validation metrics and resume training | [Callbacks and early stopping](trainer.md#callbacks-and-early-stopping) · [Checkpoints](trainer.md#save-and-restore-optimization-state) · [Trackio](trainer.md#log-training-with-trackio) |
 | Scale up a training run | [Multi-stage training](trainer.md#train-in-stages) · [Mixed precision and distributed training](trainer.md#mixed-precision-and-distributed-training) |

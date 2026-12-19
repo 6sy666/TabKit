@@ -50,9 +50,24 @@ class KumoPrior(OnlinePrior):
             missing="zero" if self.impute_missing else "preserve", target_min_scale=1e-8,
         )
 
+    def build_generator(self):
+        """Build a fresh SDM SCMPrior. Override to replace individual SCM components."""
+        try:
+            from sdm import Task
+            from sdm.prior import UniformInt
+
+            from ._kumo_recipe import make_prior
+        except ImportError as exc:
+            raise ImportError("Install 'tfmkit[kumo-prior]' to use KumoPrior") from exc
+        prior = make_prior(Task(self.task), **self.prior_options)
+        prior.schema_sampler.num_columns = UniformInt(*bounds(self.num_columns))
+        if self.num_classes is not None:
+            prior.schema_sampler.num_classes = UniformInt(*bounds(self.num_classes))
+        return prior
+
     def raw_tasks(self) -> Iterator[TabTask]:
         try:
             from ._kumo_loader import tasks
         except ImportError as exc:
             raise ImportError("Install 'tfmkit[kumo-prior]' to use KumoPrior") from exc
-        return tasks(self)
+        return tasks(self, self.build_generator())

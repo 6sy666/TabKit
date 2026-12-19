@@ -30,6 +30,7 @@ export const sidebar = [
     items: [
       page('PyTorch interface', 'pytorch'),
       page('Trainer', 'trainer'),
+      page('Online priors', 'priors'),
       page('Pretraining from scratch', 'develop-a-model'),
       page('Fine-tuning', 'finetuning'),
     ],
