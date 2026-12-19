@@ -24,7 +24,7 @@ from sklearn.utils.multiclass import check_classification_targets
 from sklearn.utils.validation import check_is_fitted, has_fit_parameter
 
 from ..task import context_labels
-from ._validation import _check_rows, _normalize_weights, _numbers
+from ._validation import _check_rows, _estimator_kind, _normalize_weights, _numbers
 from .fitted import FittedClassifierEnsemble, FittedRegressorEnsemble
 from .weights import _optimize, _strength
 
@@ -55,6 +55,10 @@ def _positions(values, X):
     if ix.dtype.kind == "b" and ix.shape == (n,):
         _check_rows(X, values)
         ix = np.flatnonzero(ix)
+    elif isinstance(values, (list, tuple)) and any(
+        isinstance(v, (bool, np.bool_)) for v in values
+    ):
+        raise ValueError("Use a full Boolean mask or integer row positions.")
     if (
         ix.ndim != 1
         or ix.dtype.kind not in "iu"
@@ -69,8 +73,13 @@ def _positions(values, X):
 
 def _folds(X, y, classification, cv, groups, seed, allow_partial):
     n = len(X)
+    # Positional features may still have indexed targets, groups or split masks.
+    reference = next(
+        (v for v in (X, y, groups) if isinstance(v, (pd.Series, pd.DataFrame))), X
+    )
+    y = _targets(X, y, classification)
     if groups is not None:
-        _check_rows(X, groups)
+        _check_rows(reference, groups)
         groups = np.asarray(groups, dtype=object)
         if groups.shape != (n,) or pd.isna(groups).any():
             raise ValueError("Provide one non-missing group per row.")
@@ -89,7 +98,7 @@ def _folds(X, y, classification, cv, groups, seed, allow_partial):
     folds = []
     classes = np.unique(y) if classification else None
     for fold, (train, test) in enumerate(cv):
-        tr, te = _positions(train, X), _positions(test, X)
+        tr, te = _positions(train, reference), _positions(test, reference)
         if np.intersect1d(tr, te).size or (ids[te] >= 0).any():
             raise ValueError(
                 "Train and validation must be disjoint and validation folds cannot overlap."
@@ -104,7 +113,7 @@ def _folds(X, y, classification, cv, groups, seed, allow_partial):
         raise ValueError(
             "Validation folds must cover every row once unless allow_partial=True."
         )
-    return classes, ids, folds
+    return y, classes, ids, folds
 
 
 def _targets(X, y, classification):
@@ -152,21 +161,26 @@ def _fresh_clone(template):
     return model
 
 
-def _fit(template, X, y, categorical_columns):
+def _fit(template, X, y, categorical_columns, groups, train=None):
     model = _fresh_clone(template)
     kwargs = {}
     if categorical_columns is not None and has_fit_parameter(
         model, "categorical_columns"
     ):
         kwargs["categorical_columns"] = categorical_columns
-    return model.fit(X, y, **kwargs)
+    if groups is not None and has_fit_parameter(model, "groups"):
+        kwargs["groups"] = deepcopy(groups) if train is None else _rows(groups, train)
+    if train is None:
+        # A full refit can center features in place and corrupt later members.
+        return model.fit(deepcopy(X), y.copy(), **kwargs)
+    return model.fit(_rows(X, train), y[train], **kwargs)
 
 
 def _class_order(fitted, classes):
-    order = pd.Index(fitted.classes_).get_indexer(classes)
-    if len(order) != len(fitted.classes_) or (order < 0).any():
+    positions = {label: i for i, label in enumerate(fitted.classes_)}
+    if len(positions) != len(classes) or not all(c in positions for c in classes):
         raise ValueError("Fitted classes must match all training labels.")
-    return order
+    return np.array([positions[c] for c in classes])
 
 
 def _ordered_probabilities(fitted, X, classes, order):
@@ -175,12 +189,16 @@ def _ordered_probabilities(fitted, X, classes, order):
     return fitted.predict_proba(X)[:, order]
 
 
-def _cross_fit(model, X, y, classes, folds, columns, embeddings):
+def _cross_fit(model, X, y, classes, folds, columns, embeddings, groups):
+    expected = "regressor" if classes is None else "classifier"
+    if _estimator_kind(model) not in (None, expected):
+        task = "regression" if classes is None else "classification"
+        raise TypeError(f"Expected a {task} estimator.")
     shape = (len(X),) if classes is None else (len(X), len(classes))
     pred = np.full(shape, np.nan)
     vectors = None
     for train, test in folds:
-        fitted = _fit(model, _rows(X, train), y[train], columns)
+        fitted = _fit(model, X, y, columns, groups, train)
         query = _rows(X, test)
         if classes is None:
             pred[test] = FittedRegressorEnsemble([fitted]).predict(query)
@@ -247,15 +265,16 @@ def oof_predict(
         raise TypeError("Embedding extraction requires get_embeddings.")
     classification = task == "classification"
     indexed = X if isinstance(X, (pd.Series, pd.DataFrame)) else y
-    index = indexed.index.copy() if isinstance(indexed, (pd.Series, pd.DataFrame)) else None
-    y = _targets(X, y, classification)
-    classes, ids, folds = _folds(
+    index = (
+        indexed.index.copy() if isinstance(indexed, (pd.Series, pd.DataFrame)) else None
+    )
+    y, classes, ids, folds = _folds(
         X, y, classification, cv, groups, random_state, allow_partial
     )
     predictions, vectors = _cross_fit(
-        estimator, X, y, classes, folds, categorical_columns, return_embeddings
+        estimator, X, y, classes, folds, categorical_columns, return_embeddings, groups
     )
-    full = _fit(estimator, X, y, categorical_columns) if refit else None
+    full = _fit(estimator, X, y, categorical_columns, groups) if refit else None
     if refit and classification:
         _class_order(FittedClassifierEnsemble([full]), classes)
     return OOFResult(predictions, ids, classes, full, vectors, index)
@@ -295,18 +314,17 @@ class _OOFEnsemble(_CrossFitted):
         classification = is_classifier(self)
         models = tuple(self.estimators)
         prior = _normalize_weights(self.prior_weights, len(models))
-        y = _targets(X, y, classification)
-        strength = _strength(self.regularization, len(y))
-        classes, ids, folds = _folds(
+        y, classes, ids, folds = _folds(
             X, y, classification, self.cv, groups, self.random_state, False
         )
+        strength = _strength(self.regularization, len(y))
         shape = (len(y), len(models))
         if classification:
             shape += (len(classes),)
         outputs = np.empty(shape)
         for j, model in enumerate(models):
             outputs[:, j] = _cross_fit(
-                model, X, y, classes, folds, categorical_columns, False
+                model, X, y, classes, folds, categorical_columns, False, groups
             )[0]
         if classification:
             labels = pd.Index(classes).get_indexer(y)
@@ -317,7 +335,7 @@ class _OOFEnsemble(_CrossFitted):
             if not np.isfinite(matrix).all():
                 raise ValueError("Regression residuals must fit in float64.")
         result = _optimize(matrix, classification, prior, strength)
-        fitted = tuple(_fit(m, X, y, categorical_columns) for m in models)
+        fitted = tuple(_fit(m, X, y, categorical_columns, groups) for m in models)
         wrapper = (
             FittedClassifierEnsemble if classification else FittedRegressorEnsemble
         )

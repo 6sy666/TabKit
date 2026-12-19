@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 from sklearn.utils.validation import has_fit_parameter
 
+from .ensemble._validation import _estimator_kind
 from .ensemble.oof import _fresh_clone, _rows, _targets
 from .uncertainty._outputs import _index, _outputs
 
@@ -44,9 +45,7 @@ def distill(
     if len(X) != len(actual):
         raise ValueError("Expected one target and teacher output per input row.")
     model = _fresh_clone(student)
-    # Older scikit-learn estimators advertise their task via _estimator_type.
-    tags = getattr(model, "__sklearn_tags__", None)
-    kind = tags().estimator_type if tags else getattr(model, "_estimator_type", None)
+    kind = _estimator_kind(model)
     alpha = float(alpha)
     if labels is None:
         if kind not in (None, "regressor") or not callable(

@@ -16,7 +16,7 @@ from sklearn.utils.validation import check_is_fitted
 
 from ..estimator import TabEstimator
 from ..task import class_probabilities
-from ._validation import _check_rows, _normalize_weights, _numbers
+from ._validation import _check_rows, _normalize_weights, _numbers, _probability_order
 from .adaptive import AdaptivePrediction, _adaptive
 from .disagreement import (
     ClassificationDisagreement,
@@ -127,11 +127,7 @@ class FittedClassifierEnsemble:
             values = model.predict_proba(X)
             _check_rows(X, values)
             if isinstance(values, pd.DataFrame):
-                if not values.columns.is_unique or len(values.columns) != len(labels):
-                    raise ValueError("Expected one probability column per class.")
-                order = values.columns.get_indexer(self.classes_)
-                if (order < 0).any():
-                    raise ValueError("Probability columns must match fitted classes.")
+                order = _probability_order(values.columns, self.classes_)
             prob = class_probabilities(values, len(self.classes_), rows=len(X))
             yield weight, prob[:, order]
 

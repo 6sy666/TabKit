@@ -9,6 +9,23 @@ import numpy as np
 import pandas as pd
 
 
+def _estimator_kind(model):
+    # Older scikit-learn estimators advertise their task via _estimator_type.
+    tags = getattr(model, "__sklearn_tags__", None)
+    return tags().estimator_type if tags else getattr(model, "_estimator_type", None)
+
+
+def _probability_order(columns, classes):
+    if not columns.is_unique or len(columns) != len(classes):
+        raise ValueError("Expected one probability column per class.")
+    # Use exact labels. IntervalIndex.get_indexer also matches interior points.
+    positions = {label: i for i, label in enumerate(columns)}
+    try:
+        return [positions[label] for label in classes]
+    except KeyError as error:
+        raise ValueError("Probability columns must match classes.") from error
+
+
 def _numbers(values, name):
     raw = np.asarray(values)
     if raw.dtype.kind not in "iuf" or not np.isfinite(raw).all():

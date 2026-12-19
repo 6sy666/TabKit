@@ -476,3 +476,44 @@ def test_expanded_list_rows_are_independent():
     X = [[1.0], [2.0]]
     tk.distill(Student(), X, [0, 1], [[0.8, 0.2], [0.1, 0.9]], classes=[0, 1])
     assert X == [[1.0], [2.0]]
+
+
+@pytest.mark.parametrize("classification", [False, True])
+def test_grouped_nested_predictions_survive_reload_and_query_batching(classification):
+    rng = np.random.default_rng(23)
+    X = pd.DataFrame(rng.normal(size=(84, 3)), index=rng.permutation(84))
+    train, query = X.iloc[:72], X.iloc[72:]
+    groups = pd.Series(np.repeat(np.arange(12), 6), index=train.index)
+    if classification:
+        y = pd.Series(np.tile(["red", "blue", "green"], 24), index=train.index)
+        calibrated = tk.CalibratedClassifier(LogisticRegression(), cv=2)
+        teacher = tk.OOFClassifierEnsemble([calibrated, DummyClassifier()], cv=2)
+        student = LogisticRegression()
+        method = "predict_proba"
+    else:
+        y = train[0] + 0.1 * train[1]
+        teacher = tk.OOFRegressorEnsemble([LinearRegression(), DummyRegressor()], cv=2)
+        student = LinearRegression()
+        method = "predict"
+
+    result = tk.oof_predict(teacher, train, y, cv=3, groups=groups, refit=True)
+    held_out = result.fold_ids == 0
+    changed = y.copy()
+    changed.iloc[held_out] = np.roll(y.iloc[held_out], 1)
+    other = tk.oof_predict(teacher, train, changed, cv=3, groups=groups)
+    np.testing.assert_allclose(
+        result.predictions[held_out], other.predictions[held_out]
+    )
+    assert tk.label_quality(y, result).index.equals(train.index)
+    report = tk.uncertainty_report(y, result)
+    assert np.isfinite(list(report.metrics.values())).all()
+
+    fitted = tk.distill(student, train, y, result)
+    for model in (result.estimator, fitted):
+        expected = getattr(model, method)(query)
+        predict = getattr(pickle.loads(pickle.dumps(model)), method)
+        actual = np.concatenate([predict(query.iloc[:5]), predict(query.iloc[5:])])
+        np.testing.assert_allclose(actual, expected, atol=1e-10)
+        np.testing.assert_allclose(
+            predict(query.iloc[::-1]), expected[::-1], atol=1e-10
+        )

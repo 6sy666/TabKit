@@ -120,9 +120,15 @@ integer. Groups must be disjoint within each split. All training folds must
 include every class. Split seeds control the folds only. Set each member's
 own seed for reproducible predictions.
 
-For a DataFrame, indexed labels, group IDs and Boolean Series masks must
-match its index in order. Integer split arrays always refer to positions.
+Features, labels, group IDs and Boolean Series masks must agree in index
+order whenever indexed. Integer split arrays always refer to positions.
 Use the same group or time constraints for any inner model selection.
+When an estimator explicitly accepts `groups` in `fit`, it receives only
+the training groups for that fold and all groups at the final refit.
+This also applies to nested TabKit ensembles and calibrated classifiers.
+Choose an inner fold count that fits the groups left in each training split.
+For pipelines that require special routing, configure and check the inner
+splitter separately. Time constraints still need explicit splitters.
 
 Validation folds must cover each row once. Only `oof_predict` accepts
 `allow_partial=True`, for example with a time-series splitter. Uncovered

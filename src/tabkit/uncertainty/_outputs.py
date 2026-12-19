@@ -3,6 +3,7 @@
 import numpy as np
 import pandas as pd
 
+from ..ensemble._validation import _probability_order
 from ..ensemble.oof import OOFResult
 from ..task import class_probabilities
 from ._validation import label_vector, targets
@@ -58,15 +59,7 @@ def _outputs(y, predictions, classes):
     labels = label_vector(classes, "Classes")
     actual = label_vector(y, "Targets")
     if isinstance(predictions, pd.DataFrame):
-        columns = predictions.columns
-        if not columns.is_unique or len(labels) != len(columns):
-            raise ValueError("Expected one probability column per class.")
-        # Use exact labels. IntervalIndex.get_indexer also matches interior points.
-        positions = {label: i for i, label in enumerate(columns)}
-        try:
-            order = [positions[label] for label in labels]
-        except KeyError as error:
-            raise ValueError("Probability columns must match classes.") from error
+        order = _probability_order(predictions.columns, labels)
         predictions = predictions.iloc[:, order]
     lookup = {label: j for j, label in enumerate(labels)}
     if len(labels) < 2 or len(lookup) != len(labels):
