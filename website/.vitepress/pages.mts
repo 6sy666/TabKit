@@ -54,6 +54,7 @@ export const sidebar = [
       page('Conformal prediction', 'extensions/conformal-prediction'),
       page('Binary decisions', 'extensions/binary-decision-threshold'),
       page('Many-class classification', 'extensions/many-class'),
+      page('Multi-output classification and regression', 'extensions/multioutput'),
       page('Conditional prediction', 'extensions/conditional-prediction'),
       page('Interpretability', 'extensions/interpretability'),
       page('Permutation importance', 'extensions/grouped-permutation-importance'),
