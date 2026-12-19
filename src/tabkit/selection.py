@@ -1,5 +1,8 @@
 """Select support rows by position, before fitting any table transforms."""
 
+# QuantileContext and KMeansContext are inspired by TabTune's context sampling.
+# See docs/extensions/context-tools.md#references for the source revision.
+
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Protocol
@@ -11,6 +14,20 @@ if TYPE_CHECKING:
     from .tab_tensor import TabTensor
 
 
+def _check_support(X, y=None):
+    """Check the original row boundary and index before converting either input."""
+    from .tab_tensor import TabTensor
+
+    if isinstance(X, TabTensor) and X.support_rows not in (None, len(X)):
+        raise ValueError("Pass only support rows. The table contains query rows.")
+    if (
+        isinstance(X, (pd.DataFrame, TabTensor))
+        and isinstance(y, (pd.Series, pd.DataFrame))
+        and not X.index.equals(y.index)
+    ):
+        raise ValueError("The target index must match the support index in order.")
+
+
 class ContextSelector:
     """A reusable fit-time policy. Fit it separately to freeze one positional selection."""
 
@@ -19,6 +36,7 @@ class ContextSelector:
 
         if task not in ("classification", "regression"):
             raise ValueError("Expected classification or regression")
+        _check_support(X, y)
         _, frame = TabSchema.fit(X, preserve_tensor=True)
         if task == "classification":
             _, labels = np.unique(context_labels(y, len(frame)), return_inverse=True)
@@ -39,6 +57,10 @@ def _size(value):
 
 
 def _positions(values, rows=None):
+    if isinstance(values, (tuple, list)) and any(
+        isinstance(i, (bool, np.bool_)) for i in values
+    ):
+        raise ValueError("Context positions must be integers")
     indices = np.asarray(values)
     if (
         indices.ndim != 1
@@ -71,9 +93,7 @@ class IndexContext(ContextSelector):
 
 
 @dataclass(frozen=True)
-class RandomContext(ContextSelector):
-    """Sample without replacement, retaining the input order."""
-
+class _SeededContext(ContextSelector):
     size: int
     seed: int | None = None
 
@@ -81,6 +101,11 @@ class RandomContext(ContextSelector):
         _size(self.size)
         if self.seed is not None and (type(self.seed) is not int or self.seed < 0):
             raise ValueError("Context seed must be a nonnegative integer")
+
+
+@dataclass(frozen=True)
+class RandomContext(_SeededContext):
+    """Sample without replacement, retaining the input order."""
 
     def __call__(self, X, y, *, task, seed):
         if self.size >= len(X):
@@ -115,16 +140,20 @@ def _class_quotas(counts, size, *, require_all):
     return take
 
 
-def stratified_indices(y, size, rng, *, require_all=False):
-    """Proportional allocation with one slot per class when the budget permits."""
+def _strata(y, size, *, require_all):
     _, inverse, counts = np.unique(y, return_inverse=True, return_counts=True)
     take = _class_quotas(counts, size, require_all=require_all)
     # One stable grouping avoids scanning a large table once per class.
     groups = np.split(np.argsort(inverse.ravel(), kind="stable"), counts.cumsum()[:-1])
+    return zip(groups, take, strict=True)
+
+
+def stratified_indices(y, size, rng, *, require_all=False):
+    """Proportional allocation with one slot per class when the budget permits."""
     return np.concatenate(
         [
             rng.choice(group, size=n, replace=False)
-            for group, n in zip(groups, take, strict=True)
+            for group, n in _strata(y, size, require_all=require_all)
             if n
         ]
     )
@@ -141,6 +170,96 @@ class StratifiedContext(RandomContext):
             return np.arange(len(X))
         rng = np.random.default_rng(seed if self.seed is None else self.seed)
         return np.sort(stratified_indices(y, self.size, rng, require_all=True))
+
+
+@dataclass(frozen=True)
+class QuantileContext(_SeededContext):
+    """Sample regression rows proportionally from target quantile bins."""
+
+    bins: int = 10
+
+    def __post_init__(self):
+        super().__post_init__()
+        if type(self.bins) is not int or self.bins < 1:
+            raise ValueError("bins must be a positive integer")
+
+    def __call__(self, X, y, *, task, seed):
+        if task != "regression":
+            raise ValueError("QuantileContext requires regression targets")
+        _check_support(X)
+        if self.size >= len(X):
+            return np.arange(len(X))
+        rng = np.random.default_rng(seed if self.seed is None else self.seed)
+        levels = np.linspace(0, 1, min(self.bins, self.size) + 1)[1:-1]
+        cuts = np.quantile(y, levels, method="inverted_cdf")
+        groups = np.searchsorted(cuts, np.asarray(y).ravel())
+        return np.sort(stratified_indices(groups, self.size, rng))
+
+
+def _cluster_features(X):
+    from scipy.sparse import hstack
+    from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+    from .task import TabSchema
+
+    schema, frame = TabSchema.fit(X)
+    blocks = []
+    numeric = frame.drop(columns=list(schema.categorical))
+    if numeric.shape[1]:
+        values = numeric.to_numpy(dtype=float, na_value=np.nan, copy=True)
+        values[~np.isfinite(values)] = np.nan
+        # Keep medians and variances in range without rounding normal binary values.
+        largest = np.fmax.reduce(np.abs(values), axis=0, initial=0.0)
+        np.ldexp(values, -np.frexp(largest)[1], out=values)
+        values = pd.DataFrame(values)
+        filled = values.fillna(values.median()).fillna(0)
+        blocks.append(StandardScaler().fit_transform(filled))
+    if schema.categorical:
+        codes = np.column_stack([pd.factorize(frame[c])[0] for c in schema.categorical])
+        blocks.append(OneHotEncoder(max_categories=64).fit_transform(codes))
+        return hstack(blocks, format="csr")
+    return blocks[0]
+
+
+def _representatives(features, rows, size, rng):
+    from sklearn.cluster import MiniBatchKMeans
+
+    if size == len(rows):
+        return rows
+    if size == 1:
+        return rng.choice(rows, size=1)
+    model = MiniBatchKMeans(
+        n_clusters=min(size, 512), n_init=1, random_state=int(rng.integers(2**31))
+    )
+    labels = model.fit_predict(features[rows])
+    # A shuffled first occurrence samples uniformly inside each occupied cluster.
+    order = rng.permutation(len(rows))
+    _, first = np.unique(labels[order], return_index=True)
+    keep = np.zeros(len(rows), dtype=bool)
+    keep[first] = True
+    keep[np.flatnonzero(~keep)[: size - len(first)]] = True
+    return rows[order[keep]]
+
+
+@dataclass(frozen=True)
+class KMeansContext(_SeededContext):
+    """Select diverse support rows, reserving proportional quotas for classification."""
+
+    def __call__(self, X, y, *, task, seed):
+        _check_support(X)
+        if self.size >= len(X):
+            return np.arange(len(X))
+        rng = np.random.default_rng(seed if self.seed is None else self.seed)
+        if task == "classification":
+            groups = _strata(y, self.size, require_all=True)
+        else:
+            groups = [(np.arange(len(X)), self.size)]
+        features = _cluster_features(X)
+        selected = [
+            _representatives(features, rows, size, rng)
+            for rows, size in groups
+        ]
+        return np.sort(np.concatenate(selected))
 
 
 @dataclass(frozen=True)
@@ -170,6 +289,8 @@ _SELECTORS = {
     "indices": IndexContext,
     "random": RandomContext,
     "stratified": StratifiedContext,
+    "quantile": QuantileContext,
+    "kmeans": KMeansContext,
     "recent": RecentContext,
 }
 
@@ -205,7 +326,7 @@ def context_selections(value, count, seed):
     if count > 1 and isinstance(selector, (IndexContext, RecentContext)):
         raise ValueError("Multiple contexts require a sampling policy, not fixed rows")
     for i in range(count):
-        if isinstance(selector, RandomContext):
+        if isinstance(selector, _SeededContext):
             base = seed if selector.seed is None else selector.seed
             yield replace(selector, seed=base + i), seed
         else:
@@ -224,15 +345,19 @@ def select_context(selector, frame, y, *, task, seed, family=False):
 
 def _take_rows(frame, positions, *, family=False):
     x = getattr(frame, "iloc", frame)[positions]
-    if not family and len(positions) < len(frame):
-        # Slicing preserves category dictionaries, including labels only seen
-        # on the rows left out. A new user-selected support fits its own.
-        if isinstance(x, pd.DataFrame):
-            x = x.copy(deep=False)
-            for name in x.select_dtypes(include="category"):
-                x[name] = x[name].cat.remove_unused_categories()
-        else:
-            x = x.remove_unused_categories()
+    return x if family else _support_categories(x)
+
+
+def _support_categories(x):
+    # Even a full training fold can retain the validation vocabulary after slicing.
+    from .tab_tensor import TabTensor
+
+    if isinstance(x, TabTensor):
+        return x.remove_unused_categories()
+    if isinstance(x, pd.DataFrame):
+        x = x.copy(deep=False)
+        for name in x.select_dtypes(include="category"):
+            x[name] = x[name].cat.remove_unused_categories()
     return x
 
 

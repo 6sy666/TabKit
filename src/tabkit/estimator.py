@@ -25,7 +25,7 @@ from .hub import HubMixin
 from .postprocessing import validate_output_transform
 from .prepared_query import PreparedQuery
 from .processing_config import ProcessingRecipe, expand_processing
-from .selection import selector_config
+from .selection import _check_support, selector_config
 from .task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
@@ -200,6 +200,8 @@ class TabEstimator(BaseEstimator):
             raise ValueError(
                 f"{type(self).__name__} requires y to be passed, but the target y is None"
             )
+        if self.options.get("context_selector") is not None and stream is None:
+            _check_support(X, y)
         schema, frame = TabSchema.fit(
             X, categorical_columns, preserve_tensor=self._preserve_tensor
         )
