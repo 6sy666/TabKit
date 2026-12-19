@@ -263,6 +263,7 @@ TabKit's [extensions](docs/extensions/README.md) use the same estimator interfac
 | [Unsupervised learning](docs/extensions/unsupervised.md)        | Impute missing values, detect outliers and sample new rows from mixed numerical and categorical data.                                       |
 | [Synthetic data generation](docs/extensions/tabebm.md)          | Generate numerical samples for each class with TabEBM.                                                                                      |
 | [Many-class classification](docs/extensions/many-class.md)      | Split a task that exceeds a model's class limit into smaller classification problems.                                                       |
+| [Out-of-fold learning](docs/extensions/oof.md)                | Collect held-out predictions and embeddings, calibrate probabilities and learn ensemble weights across folds. |
 | [Ensembling](docs/extensions/fitted-ensemble.md)                | Combine fitted models from different families and [learn their weights](docs/extensions/ensemble-weights.md) on validation data.             |
 | [Adaptive inference](docs/extensions/adaptive-ensemble.md)      | Run additional models only on rows where the first models disagree most.                                                                    |
 
