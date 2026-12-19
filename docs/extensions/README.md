@@ -12,6 +12,7 @@ Choose an application below. Each guide includes a runnable example and explains
 | Construct prediction sets or intervals | [Conformal prediction](conformal-prediction.md) | A fitted model and separate calibration rows |
 | Adjust a binary decision threshold | [Binary classification](binary-decision-threshold.md) | A fitted classifier and a fixed cutoff or validation labels |
 | Predict more classes than a model supports | [Many-class classification](many-class.md) | A cloneable classifier with `predict_proba` |
+| Predict several categorical targets or binary labels | [Multi-output classification](multioutput.md) | A classifier and a two-dimensional target table |
 | Predict one column given others | [Conditional prediction](conditional-prediction.md) | A reference table and the names of the observed columns |
 
 ## Interpretation and data generation

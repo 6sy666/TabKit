@@ -160,7 +160,7 @@ Built-in selectors can be saved with a recipe. Supply custom callables in each p
 
 ## Predict multiple targets
 
-Use `MultiOutputRegressor` for several numerical targets. To predict different columns from a reference table, see [conditional prediction](predictions.md#conditional-prediction).
+Use [MultiOutputClassifier](extensions/multioutput.md) for several categorical targets and `MultiOutputRegressor` for numerical targets. To predict different columns from a reference table, see [conditional prediction](predictions.md#conditional-prediction).
 
 ```python
 from sklearn.datasets import make_regression

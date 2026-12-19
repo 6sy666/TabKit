@@ -39,7 +39,7 @@ _MODULES = {
         "OOFResult", "ProbabilityCalibrator", "mix_distributions", "oof_predict",
     ),
     "conditional": ("TabConditionalPredictor",),
-    "multioutput": ("MultiOutputRegressor",),
+    "multioutput": ("MultiOutputClassifier", "MultiOutputRegressor"),
     "weights": ("Checkpoint", "HubWeights"),
     "batch": ("TabBatch", "TabEpisode", "TabDataCollator"),
     "losses": ("TabLoss",),
