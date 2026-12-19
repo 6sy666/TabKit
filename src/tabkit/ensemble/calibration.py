@@ -1,5 +1,9 @@
 """Probability calibration from independent predictions or cross-fitted classifiers."""
 
+# Inspired by temperature tuning in TabPFN and binary Platt scaling in TabFM.
+# Both methods accept held-out probabilities from different model families.
+# See docs/extensions/oof.md#references for upstream revisions.
+
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize

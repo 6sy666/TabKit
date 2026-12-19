@@ -1,5 +1,10 @@
 """Cross-fitted predictions and convex ensembles for single-target estimators."""
 
+# Inspired by out-of-fold prediction and ensemble weighting in Google's TabFM
+# and by out-of-fold embeddings in TabPFN Extensions. The ensembles reuse
+# TabKit's weight solver in weights.py, adapted from Lattice.
+# See docs/extensions/oof.md#references for upstream revisions.
+
 from dataclasses import dataclass
 from numbers import Integral
 

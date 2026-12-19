@@ -129,4 +129,22 @@ Validation folds must cover each row once. Only `oof_predict` accepts
 rows receive `fold_ids == -1` and NaN outputs. Exclude them from downstream
 fits and ensure the splitter respects time order and any required gap.
 
+## References
+
+- **Out-of-fold predictions and embeddings.** Google Research's TabFM computes
+  [classification probabilities](https://github.com/google-research/tabfm/blob/e546c6c5305ca589091d3836947e2a8508b4b0ee/tabfm/src/classifier_and_regressor.py#L3072)
+  and [regression predictions](https://github.com/google-research/tabfm/blob/e546c6c5305ca589091d3836947e2a8508b4b0ee/tabfm/src/classifier_and_regressor.py#L3998)
+  on held-out folds. Prior Labs' [TabPFN Extensions](https://github.com/PriorLabs/tabpfn-extensions/blob/a42dd3e2b26c82c39f9bfed88bc3d5cb2c0e171a/src/tabpfn_extensions/embedding/tabpfn_embedding.py#L30-L41)
+  pairs out-of-fold embeddings with a full-data refit. TabKit exposes these
+  operations through one interface for cloneable estimators.
+- **Probability calibration.** [TabPFN](https://github.com/PriorLabs/TabPFN/blob/711dba400013ee4e4a8f5e850c4399f7191882e8/src/tabpfn/inference_tuning.py#L469)
+  tunes temperature on logits. [TabFM](https://github.com/google-research/tabfm/blob/e546c6c5305ca589091d3836947e2a8508b4b0ee/tabfm/src/classifier_and_regressor.py#L3172-L3217)
+  supports binary Platt scaling. TabKit fits both methods from probabilities,
+  so callers can reuse saved predictions without access to model logits.
+- **Ensemble weighting.** [TabFM](https://github.com/google-research/tabfm/blob/e546c6c5305ca589091d3836947e2a8508b4b0ee/tabfm/src/classifier_and_regressor.py#L2650-L2684)
+  learns weights for its members from out-of-fold predictions using nonnegative
+  least squares. TabKit shares folds across models and reuses its existing
+  [weight solver](ensemble-weights.md), adapted from
+  [Lattice](https://github.com/hachure-ai/Lattice/blob/d14fd7981e04546da50b53a1909b747dc80945a5/src/lattice/ensemble/ensemble_weights.py).
+
 [All extensions](README.md)
