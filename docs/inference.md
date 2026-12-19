@@ -160,20 +160,29 @@ Built-in selectors can be saved with a recipe. Supply custom callables in each p
 
 ## Predict multiple targets
 
-Use [MultiOutputClassifier](extensions/multioutput.md) for several categorical targets and `MultiOutputRegressor` for numerical targets. To predict different columns from a reference table, see [conditional prediction](predictions.md#conditional-prediction).
+Use [MultiOutputClassifier](extensions/multioutput.md#classification) for several categorical targets or binary labels and [MultiOutputRegressor](extensions/multioutput.md#regression) for numerical targets. Split rows once for all outputs and keep every target column out of the features.
 
 ```python
+import numpy as np
 from sklearn.datasets import make_regression
+import tabkit as tk
 
 X, Y = make_regression(n_samples=100, n_features=5, n_targets=2, random_state=0)
-base = tk.AutoModel.from_name("Kumo-Small", task="regression")
-model = tk.MultiOutputRegressor(base).fit(X[:80], Y[:80])
-print(model.predict(X[80:]).shape)  # (20, 2)
-first, second = model.predict_distribution(X[80:])
-model.clear()
+labels = np.column_stack([Y[:, 0] > 0, np.digitize(Y[:, 1], [-50, 50])])
+
+classifier = tk.AutoModel.from_name("Kumo-Small", task="classification")
+multi = tk.MultiOutputClassifier(classifier).fit(X[:80], labels[:80])
+print([p.shape for p in multi.predict_proba(X[80:])])  # [(20, 2), (20, 3)]
+multi.clear()
+
+regressor = tk.AutoModel.from_name("Kumo-Small", task="regression")
+multi = tk.MultiOutputRegressor(regressor).fit(X[:80], Y[:80])
+print(multi.predict(X[80:]).shape)  # (20, 2)
+first, second = multi.predict_distribution(X[80:])
+multi.clear()
 ```
 
-Each target has separate preprocessing, support labels and cache. Compatible models share frozen weights. The wrapper returns marginal distributions, keeps DataFrame target order in `target_names_` and supports `predict_tensor(X).scores` when the base estimator does.
+Both wrappers keep DataFrame target order in `target_names_`. Each target has separate preprocessing, support labels and cache. Compatible models share frozen weights. See [multi-output classification and regression](extensions/multioutput.md) for probabilities, distributions and scoring. To predict different columns from a reference table, see [conditional prediction](predictions.md#conditional-prediction).
 
 ## Inspect and edit a recipe
 
