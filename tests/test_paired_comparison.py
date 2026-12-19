@@ -1,5 +1,7 @@
 """Check paired scores against independent metrics and explicit repeated rows."""
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -130,3 +132,49 @@ def test_comparison_rejects_bad_shapes_probabilities_and_tasks():
             tk.paired_comparison([0, 1], p, other, metric="log_loss")
     with pytest.raises(ValueError, match="Classification metrics"):
         tk.paired_comparison([0, 1], p, p, metric="mae")
+
+
+@pytest.mark.parametrize("metric", ["mae", "rmse"])
+def test_resamples_preserve_small_errors_when_extreme_row_is_absent(metric):
+    result = tk.paired_comparison(
+        [0, 0], [1e-100, 1e300], [0, 0], metric=metric, n_resamples=100
+    )
+    assert result.lower == 1e-100
+    assert result.upper == 1e300
+
+
+def test_comparison_rejects_ambiguous_duplicate_row_ids():
+    y = pd.Series([1, 2, 3], index=[1, 1, 2])
+    other = y.iloc[[1, 0, 2]]
+    with pytest.raises(ValueError, match="unique"):
+        tk.paired_comparison(y, y, other, metric="mae")
+
+
+def test_grouped_oof_flags_split_entities():
+    y = np.arange(6.0)
+    oof = tk.OOFResult(y, np.array([0, 1, 0, 1, 0, 1]), None, None, None)
+    with pytest.warns(UserWarning, match="multiple folds"):
+        tk.paired_comparison(
+            y, y, oof, groups=[1, 1, 2, 2, 3, 3], metric="mae", n_resamples=10
+        )
+
+
+def test_grouped_oof_with_intact_entities_does_not_warn():
+    groups = np.repeat([1, 2, 3], 2)
+    y = np.arange(6.0)
+    oof = tk.OOFResult(y, groups, None, None, None)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = tk.paired_comparison(
+            y, oof, oof, metric="rmse", groups=groups, n_resamples=5
+        )
+    assert result.n_units == 3 and result.lower == result.upper == 0
+
+
+def test_percentiles_remain_ordered_for_opposite_extreme_scores():
+    with np.errstate(over="raise"):
+        result = tk.paired_comparison(
+            [0, 0], [1.7e308, 0], [0, 1.7e308], metric="mae",
+            n_resamples=2, random_state=10,
+        )
+    np.testing.assert_allclose([result.lower, result.upper], [-1.615e308, 1.615e308])

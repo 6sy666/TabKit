@@ -10,7 +10,7 @@ import pandas as pd
 
 from ..ensemble._validation import _check_rows, _estimator_kind, _numbers
 from ..ensemble.oof import _class_order, _fit, _rows, _targets
-from ..selection import _positions
+from ..selection import _check_support, _positions, _support_categories
 from ..task import class_probabilities
 
 
@@ -24,8 +24,12 @@ def _score(model, query, classes, column):
             raise ValueError("Expected one regression prediction per query.")
         return values.astype(float)
     order = _class_order(model, classes)
+    if len(model.classes_) != len(classes):
+        raise ValueError("Expected one distinct label per probability column.")
     result = model.predict_proba(X)
     _check_rows(query, result)
+    if not np.array_equal(np.asarray(model.classes_)[order], classes):
+        raise ValueError("The fitted class order changed during prediction.")
     if isinstance(result, pd.DataFrame) and not np.array_equal(
         result.columns, model.classes_
     ):
@@ -71,6 +75,7 @@ def context_influence(
     ):
         raise ValueError("Pass the selected support directly without a context_selector.")
     classification = task == "classification"
+    _check_support(X, y)
     labels = _targets(X, y, classification)
     classes = column = None
     if classification:
@@ -88,12 +93,11 @@ def context_influence(
     selected = rows if positions is None else _positions(positions, len(X))
 
     def score(train):
-        support = _rows(X, train)
-        if isinstance(support, pd.DataFrame):
-            support = support.copy(deep=False)
-            for name in support.select_dtypes(include="category"):
-                support[name] = support[name].cat.remove_unused_categories()
-        model = _fit(estimator, support, labels[train], categorical_columns, None)
+        support = _support_categories(_rows(X, train))
+        targets = labels[train]
+        if isinstance(y, pd.Series):
+            targets = pd.Series(targets, index=y.index[train], name=y.name)
+        model = _fit(estimator, support, targets, deepcopy(categorical_columns), None)
         used = getattr(model, "context_indices_", None)
         if used is not None and not np.array_equal(used, np.arange(len(train))):
             raise ValueError("The estimator changed the supplied support.")

@@ -3,12 +3,14 @@
 # Inspired by NVIDIA Structured Data Models' event-level bootstrap example.
 # See docs/extensions/context-tools.md#references for the source revision.
 
+import warnings
 from dataclasses import dataclass
 from numbers import Integral
 
 import numpy as np
 import pandas as pd
 
+from ..ensemble.oof import OOFResult
 from ._outputs import _absolute_errors, _index, _outputs
 from ._validation import label_vector
 
@@ -34,12 +36,18 @@ def _score_function(metric, y, values, labels, ids):
         if metric not in ("mae", "rmse"):
             raise ValueError("Regression metrics are mae and rmse.")
         errors = _absolute_errors(y, values)
-        scale = float(errors.max()) or 1.0
-        errors = errors / scale
-        if metric == "rmse":
-            squares = errors**2
-            return lambda w: scale * np.sqrt(np.average(squares, weights=w))
-        return lambda w: scale * np.average(errors, weights=w)
+
+        def loss(weights):
+            # An outlier absent from this draw must not underflow the other errors.
+            active = weights > 0
+            sample = errors[active]
+            scale = float(sample.max()) or 1.0
+            scaled = sample / scale
+            if metric == "rmse":
+                return scale * np.sqrt(np.average(scaled**2, weights=weights[active]))
+            return scale * np.average(scaled, weights=weights[active])
+
+        return loss
 
     rows = np.arange(len(y))
     if metric == "accuracy":
@@ -65,6 +73,19 @@ def _score_function(metric, y, values, labels, ids):
     return lambda w: np.average(contributions, weights=w)
 
 
+def _check_group_folds(codes, *predictions):
+    for output in predictions:
+        if isinstance(output, OOFResult):
+            folds = pd.Series(np.asarray(output.fold_ids))
+            if (folds.groupby(codes).nunique() > 1).any():
+                warnings.warn(
+                    "An evaluation group spans multiple folds. Group resampling "
+                    "cannot prevent leakage during training. Check your splits.",
+                    stacklevel=3,
+                )
+                return
+
+
 def paired_comparison(
     y_true,
     first,
@@ -83,11 +104,17 @@ def paired_comparison(
     contributes all its rows to both scores. Single-class AUC draws are skipped.
     Bounds are undefined if fewer than 90% of the requested draws are valid.
     """
-    if isinstance(n_resamples, bool) or not isinstance(n_resamples, Integral) or n_resamples < 2:
+    if (
+        isinstance(n_resamples, bool)
+        or not isinstance(n_resamples, Integral)
+        or n_resamples < 2
+    ):
         raise ValueError("n_resamples must be an integer of at least two.")
     if not isinstance(confidence, (int, float, np.floating)) or not 0 < confidence < 1:
         raise ValueError("confidence must be strictly between zero and one.")
-    _index(y_true, first, second, groups)
+    index = _index(y_true, first, second, groups)
+    if index is not None and not index.is_unique:
+        raise ValueError("Use unique row IDs or pass aligned arrays for positional comparison.")
     y, a, labels, ids = _outputs(y_true, first, classes)
     _, b, other, _ = _outputs(y_true, second, classes)
     if (labels is None) != (other is None):
@@ -109,6 +136,7 @@ def paired_comparison(
             raise ValueError("Supply one group per row.")
         codes, names = pd.factorize(group)
         units = len(names)
+        _check_group_folds(codes, first, second)
     if units < 2:
         raise ValueError("At least two independent rows or groups are required.")
 
@@ -124,7 +152,9 @@ def paired_comparison(
     lower = upper = np.nan
     if len(valid) >= 0.9 * n_resamples:
         tail = (1 - confidence) / 2
-        lower, upper = np.quantile(valid, [tail, 1 - tail])
+        # Linear interpolation subtracts adjacent values, which can have opposite signs.
+        divisor = 2 if np.abs(valid).max() > np.finfo(float).max / 2 else 1
+        lower, upper = np.quantile(valid / divisor, [tail, 1 - tail]) * divisor
     return PairedComparison(
         metric, left, right, left - right, float(lower), float(upper),
         float(confidence), units, int(n_resamples), len(valid),

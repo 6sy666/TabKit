@@ -29,6 +29,13 @@ or replay frozen positions with `tk.IndexContext(rows)`. Both new selectors
 use the in-memory [fit interface](../inference.md). They return distinct
 positions in input order. Neither supports streaming.
 
+Pass only training rows and matching targets. Slice a joint `TabTensor`
+at `support_rows` before sampling or explaining deletions. An explicit
+query suffix or misaligned target index raises an error. Plain arrays
+carry no split information. In cross-validation pass the sampling policy
+to the model so each fold selects from its own training rows. Freezing
+positions on the full table can use validation targets during selection.
+
 - `KMeansContext(size, seed=None)` clusters the training features on CPU.
   Classification first allocates proportional class quotas with at least
   one slot per class and clusters within classes. Regression uses one pool.
@@ -87,8 +94,10 @@ The default interval uses the 2.5th and 97.5th percentiles of paired draws.
 
 Use one-dimensional regression predictions, labeled probability DataFrames,
 or probability matrices with a shared `classes=` order. The first prediction
-determines the order for breaking ties. Indexed inputs must match in order.
-Arrays are positional. Complete [OOF results](oof.md) also carry class labels.
+determines the order for breaking ties. Indexed inputs need unique row
+identifiers matching in order. For repeated measurements, give each row
+its own identifier and pass the entity IDs as `groups`. Arrays are
+positional. Complete [OOF results](oof.md) also carry class labels.
 Compare predictions for the same evaluation rows and training protocol.
 
 By default each row is a sampling unit. For repeated observations of an
@@ -100,8 +109,11 @@ original sample. Single-class draws reduce `n_valid`. Bounds are NaN below
 90% valid draws, a reporting guard rather than a coverage guarantee.
 
 Intervals condition on fixed predictions. They omit uncertainty from
-retraining, overlapping OOF training sets and model selection. For time
-dependence use a resampling scheme appropriate to the series.
+retraining, overlapping OOF training sets and model selection. The function
+warns when an entity spans multiple OOF validation folds. To evaluate
+unseen entities, keep groups together during fitting as well as resampling.
+Fold IDs alone cannot verify training isolation or how preprocessing was
+fitted. For time dependence use a resampling scheme appropriate to the series.
 
 ## References
 

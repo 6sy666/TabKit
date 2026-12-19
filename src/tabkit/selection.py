@@ -14,6 +14,20 @@ if TYPE_CHECKING:
     from .tab_tensor import TabTensor
 
 
+def _check_support(X, y=None):
+    """Check the original row boundary and index before converting either input."""
+    from .tab_tensor import TabTensor
+
+    if isinstance(X, TabTensor) and X.support_rows not in (None, len(X)):
+        raise ValueError("Pass only support rows. The table contains query rows.")
+    if (
+        isinstance(X, (pd.DataFrame, TabTensor))
+        and isinstance(y, (pd.Series, pd.DataFrame))
+        and not X.index.equals(y.index)
+    ):
+        raise ValueError("The target index must match the support index in order.")
+
+
 class ContextSelector:
     """A reusable fit-time policy. Fit it separately to freeze one positional selection."""
 
@@ -22,6 +36,7 @@ class ContextSelector:
 
         if task not in ("classification", "regression"):
             raise ValueError("Expected classification or regression")
+        _check_support(X, y)
         _, frame = TabSchema.fit(X, preserve_tensor=True)
         if task == "classification":
             _, labels = np.unique(context_labels(y, len(frame)), return_inverse=True)
@@ -42,7 +57,9 @@ def _size(value):
 
 
 def _positions(values, rows=None):
-    if isinstance(values, (tuple, list)) and any(isinstance(i, (bool, np.bool_)) for i in values):
+    if isinstance(values, (tuple, list)) and any(
+        isinstance(i, (bool, np.bool_)) for i in values
+    ):
         raise ValueError("Context positions must be integers")
     indices = np.asarray(values)
     if (
@@ -169,6 +186,7 @@ class QuantileContext(_SeededContext):
     def __call__(self, X, y, *, task, seed):
         if task != "regression":
             raise ValueError("QuantileContext requires regression targets")
+        _check_support(X)
         if self.size >= len(X):
             return np.arange(len(X))
         rng = np.random.default_rng(seed if self.seed is None else self.seed)
@@ -225,6 +243,7 @@ class KMeansContext(_SeededContext):
     """Select diverse support rows, reserving proportional quotas for classification."""
 
     def __call__(self, X, y, *, task, seed):
+        _check_support(X)
         if self.size >= len(X):
             return np.arange(len(X))
         rng = np.random.default_rng(seed if self.seed is None else self.seed)
@@ -323,15 +342,19 @@ def select_context(selector, frame, y, *, task, seed, family=False):
 
 def _take_rows(frame, positions, *, family=False):
     x = getattr(frame, "iloc", frame)[positions]
-    if not family and len(positions) < len(frame):
-        # Slicing preserves category dictionaries, including labels only seen
-        # on the rows left out. A new user-selected support fits its own.
-        if isinstance(x, pd.DataFrame):
-            x = x.copy(deep=False)
-            for name in x.select_dtypes(include="category"):
-                x[name] = x[name].cat.remove_unused_categories()
-        else:
-            x = x.remove_unused_categories()
+    return x if family else _support_categories(x)
+
+
+def _support_categories(x):
+    # Even a full training fold can retain the validation vocabulary after slicing.
+    from .tab_tensor import TabTensor
+
+    if isinstance(x, TabTensor):
+        return x.remove_unused_categories()
+    if isinstance(x, pd.DataFrame):
+        x = x.copy(deep=False)
+        for name in x.select_dtypes(include="category"):
+            x[name] = x[name].cat.remove_unused_categories()
     return x
 
 

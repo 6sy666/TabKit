@@ -184,3 +184,146 @@ def test_sampling_keeps_clusters_and_handles_rare_classes():
     y = [0] * 57 + [1, 1, 2]
     selected = tk.KMeansContext(4).fit(X, y).select()
     np.testing.assert_array_equal(np.bincount(np.asarray(y)[selected]), [2, 1, 1])
+
+
+@pytest.mark.parametrize("policy", [tk.KMeansContext(4), tk.QuantileContext(4)])
+def test_samplers_reject_query_rows_and_misaligned_targets(policy, tiny_weights):
+    X = pd.DataFrame({"x": np.arange(8)}, index=np.arange(8) + 10)
+    y = pd.Series(np.arange(8.0), index=X.index)
+    joint = tk.TabTensor.from_pandas(X, support_rows=5)
+    model = tk.AutoModel.from_name(
+        "Kumo-Small", task="regression", weights=tiny_weights, device="cpu",
+        context_selector=policy, num_estimators=1,
+    )
+    for fit in (model.fit, lambda x, y: policy.fit(x, y, task="regression")):
+        with pytest.raises(ValueError, match="query rows"):
+            fit(joint, y)
+        for table in (X, joint[:5]):
+            with pytest.raises(ValueError, match="index"):
+                fit(table, y.iloc[: len(table)][::-1])
+    rows = policy.fit(joint[:5], y[:5], task="regression").select()
+    np.testing.assert_array_equal(model.fit(joint[:5], y[:5]).context_indices_, rows)
+    # An internal RangeIndex on converted arrays is not a user-supplied row ID.
+    expected = policy.fit(X.to_numpy(), y, task="regression").select()
+    np.testing.assert_array_equal(model.fit(X.to_numpy(), y).context_indices_, expected)
+    with pytest.raises(ValueError, match="query rows"):
+        policy(joint, y, task="regression", seed=0)
+
+
+def test_influence_does_not_train_on_declared_queries():
+    X = pd.DataFrame({"x": range(6)}, index=range(10, 16))
+    joint = tk.TabTensor.from_pandas(X, support_rows=4)
+    y = pd.Series(np.arange(6.0), index=X.index)
+    with pytest.raises(ValueError, match="query rows"):
+        tk.context_influence(DummyRegressor(), joint, y, X[:1])
+    with pytest.raises(ValueError, match="index"):
+        tk.context_influence(DummyRegressor(), joint[:4], y.iloc[:4][::-1], X[:1])
+
+
+def test_tensor_removal_drops_held_out_vocabulary():
+    class VocabularyProbe(DummyRegressor):
+        def fit(self, X, y):
+            column = X.to_pandas()["c"]
+            assert set(column.cat.categories) == set(column)
+            return super().fit(X, y)
+
+    X = tk.TabTensor.from_pandas(pd.DataFrame({"c": pd.Categorical(list("abcd"))}))
+    values = tk.context_influence(VocabularyProbe(), X[:3], [0, 1, 2], X[3:])
+    np.testing.assert_allclose(values.change, [0.5, 0, -0.5])
+    assert len(X.to_pandas().c.cat.categories) == 4
+
+
+def test_influence_keeps_target_metadata_and_isolates_fit_options():
+    class MetadataProbe(DummyRegressor):
+        def fit(self, X, y, *, categorical_columns):
+            assert y.name == "outcome" and y.index.equals(X.index)
+            assert categorical_columns == ["a"]
+            categorical_columns.clear()
+            return super().fit(X, y)
+
+    X = pd.DataFrame({"a": list("abc")}, index=[8, 4, 9])
+    y = pd.Series([2, 3, 4], name="outcome", index=X.index)
+    columns = ["a"]
+    result = tk.context_influence(
+        MetadataProbe(), X, y, X.iloc[:1], categorical_columns=columns
+    )
+    assert columns == ["a"]
+    np.testing.assert_allclose(result.change, [0.5, 0, -0.5])
+
+
+def test_influence_rejects_changing_class_order():
+    class ChangingOrder(DummyClassifier):
+        def predict_proba(self, X):
+            result = super().predict_proba(X)
+            self.classes_ = self.classes_[::-1]
+            return result[:, ::-1]
+
+    X = np.arange(6)[:, None]
+    with pytest.raises(ValueError, match="class order"):
+        tk.context_influence(ChangingOrder(), X, [0, 1, 0, 1, 0, 0], X[:1])
+
+
+def test_influence_rejects_duplicate_class_metadata():
+    class DuplicateLabels(DummyClassifier):
+        def fit(self, X, y):
+            super().fit(X, y)
+            self.classes_ = np.array([0, 1, 1])
+            return self
+
+    X = np.arange(4)[:, None]
+    with pytest.raises(ValueError, match="distinct label"):
+        tk.context_influence(DuplicateLabels(), X, [0, 1, 0, 1], X[:1])
+
+
+@pytest.mark.parametrize("policy", [tk.KMeansContext(8), tk.QuantileContext(8)])
+def test_oof_sampling_is_fitted_inside_each_group_split(tiny_weights, monkeypatch, policy):
+    from tabkit.inference import runtime
+
+    X = pd.DataFrame({"x": np.arange(24.0)}, index=np.arange(24) + 70)
+    y = pd.Series(np.arange(24.0) ** 2, index=X.index)
+    groups = np.repeat(np.arange(6), 4)
+    model = tk.AutoModel.from_name(
+        "Kumo-Small", task="regression", weights=tiny_weights, device="cpu",
+        context_selector=policy, num_estimators=1, seed=3,
+    )
+    seen = []
+    select = runtime.select_context
+
+    def record(selector, frame, labels, **kwargs):
+        support, targets, positions = select(selector, frame, labels, **kwargs)
+        seen.append((frame.index, support.index, targets))
+        return support, targets, positions
+
+    monkeypatch.setattr(runtime, "select_context", record)
+    out = tk.oof_predict(model, X, y, cv=3, groups=groups, refit=False)
+    assert len(seen) == 3
+    for fold, (candidates, support, targets) in enumerate(seen):
+        keep = out.fold_ids != fold
+        assert candidates.equals(X.index[keep])
+        rows = policy.fit(X[keep], y[keep], task="regression", seed=3).select()
+        assert support.equals(X.index[keep][rows])
+        np.testing.assert_array_equal(targets, y.loc[support])
+        assert not set(groups[keep]).intersection(groups[~keep])
+
+
+@pytest.mark.parametrize("policy", [tk.KMeansContext(12), tk.QuantileContext(12)])
+def test_full_budget_keeps_only_training_categories(policy):
+    from tabkit.selection import select_context
+
+    frame = pd.DataFrame({"kind": pd.Categorical(["a", "a", "b", "held-out"])})
+    for train in (frame[:3], tk.TabTensor.from_pandas(frame)[:3]):
+        support, _, _ = select_context(
+            policy, train, np.arange(3), task="regression", seed=1
+        )
+        if isinstance(support, tk.TabTensor):
+            support = support.to_pandas()
+        assert support.kind.cat.categories.tolist() == ["a", "b"]
+    assert "held-out" in frame.kind.cat.categories
+
+
+def test_influence_does_not_reuse_frozen_estimator():
+    frozen = pytest.importorskip("sklearn.frozen")
+    X = np.arange(12.0)[:, None]
+    model = frozen.FrozenEstimator(LinearRegression().fit(X, X.ravel()))
+    with pytest.raises(ValueError, match="fresh clone"):
+        tk.context_influence(model, X, X.ravel(), X[:2], positions=[0])
