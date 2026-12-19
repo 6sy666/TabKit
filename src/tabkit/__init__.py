@@ -28,7 +28,10 @@ _MODULES = {
     "callbacks": ("inference_callback", "InferenceEvent", "MemberOutput"),
     "diagnostics": ("record_inference",),
     "distributions": ("PredictiveDistribution",),
-    "ensemble": ("mix_distributions",),
+    "ensemble": (
+        "CalibratedClassifier", "OOFClassifierEnsemble", "OOFRegressorEnsemble",
+        "OOFResult", "ProbabilityCalibrator", "mix_distributions", "oof_predict",
+    ),
     "conditional": ("TabConditionalPredictor",),
     "multioutput": ("MultiOutputRegressor",),
     "weights": ("Checkpoint", "HubWeights"),
