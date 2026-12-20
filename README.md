@@ -267,6 +267,7 @@ TabKit's [extensions](docs/extensions/README.md) use the same estimator interfac
 | [Out-of-fold learning](docs/extensions/oof.md)                | Collect held-out predictions and embeddings, calibrate probabilities and learn ensemble weights across folds. |
 | [Prediction tools](docs/extensions/prediction-tools.md)        | Review labels, measure uncertainty and distill a teacher into a smaller student. |
 | [Context tools](docs/extensions/context-tools.md)              | Sample support rows, explain their influence and compare predictions with paired intervals. |
+| [Imbalanced classification](docs/extensions/imbalanced-classification.md) | Balance a fixed context budget across classes and correct probabilities for the change in class proportions. |
 | [Ensembling](docs/extensions/fitted-ensemble.md)                | Combine fitted models from different families and [learn their weights](docs/extensions/ensemble-weights.md) on validation data.             |
 | [Adaptive inference](docs/extensions/adaptive-ensemble.md)      | Run additional models only on rows where the first models disagree most.                                                                    |
 

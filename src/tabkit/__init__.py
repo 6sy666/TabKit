@@ -35,7 +35,8 @@ _MODULES = {
         "paired_comparison", "uncertainty_report",
     ),
     "ensemble": (
-        "CalibratedClassifier", "OOFClassifierEnsemble", "OOFRegressorEnsemble",
+        "CalibratedClassifier", "PriorCorrectionClassifier",
+        "OOFClassifierEnsemble", "OOFRegressorEnsemble",
         "OOFResult", "ProbabilityCalibrator", "mix_distributions", "oof_predict",
     ),
     "conditional": ("TabConditionalPredictor",),
@@ -64,7 +65,7 @@ _MODULES = {
         "QueryContextSelector", "NearestContext", "ContextIndex", "RetrievalContext",
         "FittedQueryContext",
         "ContextSelector", "IndexContext", "RandomContext", "StratifiedContext", "RecentContext",
-        "QuantileContext", "KMeansContext",
+        "BalancedContext", "QuantileContext", "KMeansContext",
     ),
     "catalog": ("list_models", "model_info", "register_model"),
     "processing": ("TabProcessor",),
