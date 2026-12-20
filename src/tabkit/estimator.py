@@ -13,7 +13,6 @@ import torch
 from sklearn.base import BaseEstimator
 from sklearn.exceptions import DataConversionWarning, NotFittedError
 from sklearn.utils.metaestimators import available_if
-from sklearn.utils.multiclass import check_classification_targets
 
 from .callbacks import MemberOutput
 from .modeling_outputs import align_fitted_classes
@@ -31,7 +30,7 @@ from .task import (
     ClassificationPrediction,
     TabSchema,
     TabTask,
-    context_labels,
+    classification_targets,
     quantile_levels,
     regression_targets,
 )
@@ -212,10 +211,7 @@ class TabEstimator(BaseEstimator):
                 stacklevel=2,
             )
         if self.task == "classification":
-            targets = context_labels(y, len(frame))
-            if targets.dtype == object:
-                targets = pd.Series(targets).infer_objects().to_numpy()
-            check_classification_targets(targets)
+            targets = classification_targets(y, len(frame))
             if stream is None:
                 classes, targets = np.unique(targets, return_inverse=True)
             else:

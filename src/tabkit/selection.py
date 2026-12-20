@@ -34,14 +34,15 @@ class ContextSelector:
     """A reusable fit-time policy. Fit it separately to freeze one positional selection."""
 
     def fit(self, X, y, *, task="classification", seed=0):
-        from .task import TabSchema, context_labels, regression_targets
+        from .task import TabSchema, classification_targets, regression_targets
 
         if task not in ("classification", "regression"):
             raise ValueError("Expected classification or regression")
         _check_support(X, y)
         _, frame = TabSchema.fit(X, preserve_tensor=True)
         if task == "classification":
-            _, labels = np.unique(context_labels(y, len(frame)), return_inverse=True)
+            targets = classification_targets(y, len(frame))
+            _, labels = np.unique(targets, return_inverse=True)
         else:
             labels = regression_targets(y, len(frame))
         rows = self(frame, labels, task=task, seed=seed)
@@ -198,12 +199,12 @@ class BalancedContext(_SeededContext):
     """Sample up to size distinct rows, sharing the budget across classes."""
 
     def __call__(self, X, y, *, task, seed):
-        from .task import context_labels
+        from .task import classification_targets
 
         if task != "classification":
             raise ValueError("BalancedContext requires classification labels")
         _check_support(X, y)
-        labels = context_labels(y, len(X))
+        labels = classification_targets(y, len(X))
         if self.size >= len(X):
             return np.arange(len(X))
         rng = np.random.default_rng(seed if self.seed is None else self.seed)

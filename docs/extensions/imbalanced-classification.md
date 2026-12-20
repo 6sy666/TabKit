@@ -74,12 +74,54 @@ Check probability quality on held-out rows. For binary predictions the
 correction preserves score order but may change decisions at a fixed
 [threshold](binary-decision-threshold.md).
 
+## Optional SMOTE
+
+Install `tfmkit[smote]` or run `python -m pip install -e '.[smote]'` from
+the repository root. The default uses only real rows. To fill a shortfall
+in a balanced context, enable oversampling on the wrapper.
+
+```python
+augmented = tk.PriorCorrectionClassifier(
+    base, tk.BalancedContext(384, seed=7), oversampling="smote", k_neighbors=5
+)
+augmented.fit(train, labels)
+assert len(augmented.context_indices_) + augmented.n_synthetic_ == 384
+print(augmented.n_synthetic_, augmented.context_prior_)
+```
+
+The total budget is capped at the training row count. With class counts
+of 4, 30 and 100 and a budget of 24, the wrapper retains 4, 8 and 8
+real rows, then adds four synthetic examples of the first class. It
+prefers real rows when distributing any remainder. If the selected counts
+already differ by at most one, it keeps the original selection.
+`context_indices_` lists only the retained real positions. The correction
+uses the proportions after synthesis.
+
+The wrapper uses imbalanced-learn on CPU. It selects SMOTE for numeric
+features, SMOTENC for mixed tables and SMOTEN for categorical tables.
+Declare integer-coded categories with `categorical_columns`. Numeric
+features are standardized using only retained rows for neighbor search.
+Synthetic values return to the original scale and can be fractional.
+Each oversampled class needs at least two real examples. The neighbor
+count is capped at the smallest such class size minus one. Impute missing
+values within each training fold before calling the wrapper.
+
+Synthetic examples can change the distribution within a class. Prior
+correction cannot undo that change. Compare both settings on untouched
+validation rows, especially when probability quality matters.
+
 ## Keep validation labels out of sampling
 
 Split the original table before sampling. For [out-of-fold predictions](oof.md),
 pass the wrapper itself so every fold computes both priors from its own
 training rows. Pass groups for related observations and use a time-aware
 split when order matters. Keep a separate test set for final evaluation.
+Apply calibration or cross-validation outside the wrapper. An internal
+split after synthesis could put an example and its neighbors on opposite
+sides of the split. Avoid models that create hidden validation sets.
+Group splits can be applied before sampling. If the base classifier
+requires training groups, use real rows only because synthetic rows
+have no group assignment.
 
 ```python
 result = tk.oof_predict(model, train, labels, cv=3, random_state=7)
@@ -91,5 +133,8 @@ print(result.predictions.shape)
 TabPFN's [majority downsampling and prior correction](https://github.com/PriorLabs/TabPFN/blob/711dba400013ee4e4a8f5e850c4399f7191882e8/src/tabpfn/downsample_correction.py)
 inspired these tools. TabKit allocates a fixed budget across all classes
 and uses the realized proportions of one shared support set.
+
+The optional sampler calls [imbalanced-learn's SMOTE implementations](https://github.com/scikit-learn-contrib/imbalanced-learn/blob/0.14.2/imblearn/over_sampling/_smote/base.py).
+See its [guide to avoiding leakage](https://imbalanced-learn.org/stable/common_pitfalls.html#data-leakage).
 
 [All extensions](README.md)

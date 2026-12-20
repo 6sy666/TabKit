@@ -1,6 +1,7 @@
 """Balanced sampling and class priors on training rows only."""
 
 import pickle
+import sys
 
 import numpy as np
 import pandas as pd
@@ -42,6 +43,58 @@ def test_balanced_limits():
         tk.BalancedContext(2).fit(X, [1, 2, 3])
     with pytest.raises(ValueError, match="classification"):
         tk.BalancedContext(3).fit(X, [0, 1, 1], task="regression")
+
+
+@pytest.mark.parametrize("y", [[0, 1, "1"], [0.1, 0.2, 0.3], [0, 1, np.inf]])
+def test_reject_invalid_labels_before_encoding(y):
+    X = np.arange(3)[:, None]
+    policy = tk.BalancedContext(3)
+    with pytest.raises(ValueError):
+        policy.fit(X, y)
+    with pytest.raises(ValueError):
+        policy(X, y, task="classification", seed=0)
+    with pytest.raises(ValueError):
+        tk.PriorCorrectionClassifier(DummyClassifier(), policy).fit(X, y)
+
+
+def test_smote_dependency_is_optional(monkeypatch):
+    monkeypatch.setitem(sys.modules, "imblearn.over_sampling", None)
+    X = np.arange(10)[:, None]
+    y = [0] * 8 + [1] * 2
+    model = tk.PriorCorrectionClassifier(DummyClassifier(), tk.BalancedContext(8))
+    assert model.fit(X, y).n_synthetic_ == 0
+    model.set_params(oversampling="smote")
+    assert model.fit(X, [0, 1] * 5).n_synthetic_ == 0
+    with pytest.raises(ImportError, match=r"tfmkit\[smote\]"):
+        model.fit(X, y)
+    with pytest.raises(NotFittedError):
+        model.predict_proba(X)
+
+
+@pytest.mark.parametrize("bad", [False, 0, -1, 1.5, None])
+def test_smote_parameter_validation(bad):
+    X = np.arange(6)[:, None]
+    y = [0] * 5 + [1]
+    model = tk.PriorCorrectionClassifier(
+        DummyClassifier(), tk.BalancedContext(6), oversampling="smote", k_neighbors=bad
+    )
+    with pytest.raises(ValueError, match="k_neighbors"):
+        model.fit(X, y)
+
+
+def test_smote_requires_a_balanced_policy_and_neighbors():
+    X = np.arange(6)[:, None]
+    y = [0] * 5 + [1]
+    model = tk.PriorCorrectionClassifier(
+        DummyClassifier(), tk.StratifiedContext(6), oversampling="smote"
+    )
+    with pytest.raises(ValueError, match="BalancedContext"):
+        model.fit(X, y)
+    model.set_params(context_selector=tk.BalancedContext(6))
+    with pytest.raises(ValueError, match="two real"):
+        model.fit(X, y)
+    with pytest.raises(ValueError, match="oversampling"):
+        model.set_params(oversampling="unknown").fit(X, y)
 
 
 def test_native_context_config_and_multiple_seeds(tiny_classifier):

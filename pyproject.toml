@@ -42,6 +42,7 @@ Issues = "https://github.com/LAMDA-Tabular/TabKit/issues"
 [project.optional-dependencies]
 interpretability = ["matplotlib>=3.7", "shapiq>=1.9,<2", "shap>=0.46,<1"]
 hub = ["huggingface-hub>=0.27,<2"]
+smote = ["imbalanced-learn>=0.14.2,<0.15"]
 # Native inference.
 causilo = ["huggingface-hub>=0.28,<2", "scikit-learn>=1.6"]
 exaone-tabular = ["huggingface-hub>=0.27,<2", "scikit-learn>=1.7"]
@@ -91,7 +92,7 @@ trackio = ["trackio>=0.47,<1"]
 pretrain = ["tfmkit[trackio,kumo-prior,tabiclv2-prior]", "openml>=0.15,<1"]
 
 # Development.
-test = ["pytest>=8", "tfmkit[kumo-prior,lattice,seldon,tabiclv2,tabiclv2-prior,tabpfn-v2-native]"]
+test = ["pytest>=8", "tfmkit[kumo-prior,lattice,seldon,smote,tabiclv2,tabiclv2-prior,tabpfn-v2-native]"]
 
 # Keep benchmark Git dependencies out of the published package metadata.
 [dependency-groups]

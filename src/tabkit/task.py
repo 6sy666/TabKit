@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import torch
 from scipy.sparse import issparse
+from sklearn.utils.multiclass import check_classification_targets
 
 from .distributions import (
     PredictiveDistribution,
@@ -262,6 +263,21 @@ def context_labels(y, rows):
         raise ValueError(
             "Classification requires at least two context classes, got one class"
         )
+    return labels
+
+
+def classification_targets(y, rows):
+    """Validate class identities before converting labels to integer codes."""
+    labels = context_labels(y, rows)
+    if labels.dtype == object:
+        labels = pd.Series(labels).infer_objects().to_numpy()
+    if labels.dtype.kind == "f" and not np.isfinite(labels).all():
+        raise ValueError("Classification labels must be finite.")
+    if isinstance(y, (list, tuple)) and not np.array_equal(
+        np.asarray(y, dtype=object).ravel(), labels
+    ):
+        raise ValueError("Label coercion would change class identities.")
+    check_classification_targets(labels)
     return labels
 
 
