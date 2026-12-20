@@ -20,10 +20,9 @@ from sklearn.base import (
     is_regressor,
 )
 from sklearn.model_selection import GroupKFold, KFold, StratifiedKFold
-from sklearn.utils.multiclass import check_classification_targets
 from sklearn.utils.validation import check_is_fitted, has_fit_parameter
 
-from ..task import context_labels
+from ..task import classification_targets
 from ._validation import _check_rows, _estimator_kind, _normalize_weights, _numbers
 from .fitted import FittedClassifierEnsemble, FittedRegressorEnsemble
 from .weights import _optimize, _strength
@@ -119,15 +118,7 @@ def _folds(X, y, classification, cv, groups, seed, allow_partial):
 def _targets(X, y, classification):
     _check_rows(X, y)
     if classification:
-        values = context_labels(y, len(X))
-        if values.dtype == object:
-            values = pd.Series(values).infer_objects().to_numpy()
-        check_classification_targets(values)
-        if isinstance(y, (list, tuple)) and not np.array_equal(
-            np.asarray(y, dtype=object), values
-        ):
-            raise ValueError("Label coercion would change class identities.")
-        return values
+        return classification_targets(y, len(X))
     values = _numbers(y, "Regression targets")
     if values.shape != (len(X),):
         raise ValueError("Provide one regression target per row.")

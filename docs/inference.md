@@ -42,6 +42,7 @@ probabilities = model.predict_proba(X_val)
 |---|---|
 | `RandomContext(size, seed=None)` | Samples without replacement and preserves input order. Defaults to the model seed. |
 | `StratifiedContext(size, seed=None)` | Allocates rows in proportion to class frequencies, with at least one per class. Raises if the budget is too small. |
+| [`BalancedContext(size, seed=None)`](extensions/imbalanced-classification.md) | Splits the budget as evenly as possible across classes without replacement. Requires room for every class. |
 | [`QuantileContext(size, seed=None, bins=10)`](extensions/context-tools.md) | Samples regression rows proportionally across target quantile bins. |
 | [`KMeansContext(size, seed=None)`](extensions/context-tools.md) | Samples real rows from feature clusters on CPU, within each class for classification. |
 | `IndexContext([5, 1, 8])` | Takes unique zero-based positions in the order given. |

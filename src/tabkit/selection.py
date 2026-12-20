@@ -2,6 +2,8 @@
 
 # QuantileContext and KMeansContext are inspired by TabTune's context sampling.
 # See docs/extensions/context-tools.md#references for the source revision.
+# BalancedContext extends the idea of TabPFN's majority downsampling to a
+# fixed multiclass budget. See docs/extensions/imbalanced-classification.md.
 
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, replace
@@ -32,14 +34,15 @@ class ContextSelector:
     """A reusable fit-time policy. Fit it separately to freeze one positional selection."""
 
     def fit(self, X, y, *, task="classification", seed=0):
-        from .task import TabSchema, context_labels, regression_targets
+        from .task import TabSchema, classification_targets, regression_targets
 
         if task not in ("classification", "regression"):
             raise ValueError("Expected classification or regression")
         _check_support(X, y)
         _, frame = TabSchema.fit(X, preserve_tensor=True)
         if task == "classification":
-            _, labels = np.unique(context_labels(y, len(frame)), return_inverse=True)
+            targets = classification_targets(y, len(frame))
+            _, labels = np.unique(targets, return_inverse=True)
         else:
             labels = regression_targets(y, len(frame))
         rows = self(frame, labels, task=task, seed=seed)
@@ -140,9 +143,28 @@ def _class_quotas(counts, size, *, require_all):
     return take
 
 
-def _strata(y, size, *, require_all):
+def _balanced_quotas(counts, size):
+    """Share the budget equally, redistributing slots from exhausted classes."""
+    if size < len(counts):
+        raise ValueError("Context size must cover all classes")
+    remaining = size
+    for i, count in enumerate(np.sort(counts)):
+        share = remaining // (len(counts) - i)
+        if count > share:
+            break
+        remaining -= count
+    take = np.minimum(counts, share)
+    # Give indivisible slots to eligible classes in label order.
+    take[np.flatnonzero(take < counts)[: size - take.sum()]] += 1
+    return take
+
+
+def _strata(y, size, *, require_all, balanced=False):
     _, inverse, counts = np.unique(y, return_inverse=True, return_counts=True)
-    take = _class_quotas(counts, size, require_all=require_all)
+    if balanced:
+        take = _balanced_quotas(counts, size)
+    else:
+        take = _class_quotas(counts, size, require_all=require_all)
     # One stable grouping avoids scanning a large table once per class.
     groups = np.split(np.argsort(inverse.ravel(), kind="stable"), counts.cumsum()[:-1])
     return zip(groups, take, strict=True)
@@ -170,6 +192,25 @@ class StratifiedContext(RandomContext):
             return np.arange(len(X))
         rng = np.random.default_rng(seed if self.seed is None else self.seed)
         return np.sort(stratified_indices(y, self.size, rng, require_all=True))
+
+
+@dataclass(frozen=True)
+class BalancedContext(_SeededContext):
+    """Sample up to size distinct rows, sharing the budget across classes."""
+
+    def __call__(self, X, y, *, task, seed):
+        from .task import classification_targets
+
+        if task != "classification":
+            raise ValueError("BalancedContext requires classification labels")
+        _check_support(X, y)
+        labels = classification_targets(y, len(X))
+        if self.size >= len(X):
+            return np.arange(len(X))
+        rng = np.random.default_rng(seed if self.seed is None else self.seed)
+        groups = _strata(labels, self.size, require_all=True, balanced=True)
+        selected = [rng.choice(rows, n, replace=False) for rows, n in groups]
+        return np.sort(np.concatenate(selected))
 
 
 @dataclass(frozen=True)
@@ -289,6 +330,7 @@ _SELECTORS = {
     "indices": IndexContext,
     "random": RandomContext,
     "stratified": StratifiedContext,
+    "balanced": BalancedContext,
     "quantile": QuantileContext,
     "kmeans": KMeansContext,
     "recent": RecentContext,
