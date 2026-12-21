@@ -304,3 +304,131 @@ def test_multiple_constraints_with_shuffled_and_duplicate_queries(method):
     assert (np.diff(scores.reshape(8, -1)) <= 0).all()
     order = np.random.default_rng(1).permutation(len(query))
     np.testing.assert_allclose(model.predict(query[order]), scores[order])
+
+
+@pytest.mark.parametrize("method", ["recursive", "isotonic", "ispline"])
+@pytest.mark.parametrize("reference", ["fixed", "conditional"])
+@pytest.mark.parametrize("classification", [True, False])
+def test_reference_and_curve_combinations(method, reference, classification):
+    X = table()
+    X[:, 0] += 5 * X[:, 2]
+    X[:, 1] -= 4 * X[:, 2]
+    if classification:
+        wrapper, base, y = tk.MonotoneClassifier, Reverse(), np.where(X[:, 0] > 0, "y", "n")
+    else:
+        wrapper, base, y = tk.MonotoneRegressor, Wavy(), X[:, 0]
+    model = wrapper(
+        base, [1, -1, 0], reference=reference, method=method, batch_size=3, random_state=4
+    ).fit(X, y)
+    if reference == "conditional":
+        assert model.reference_.selected.all()
+    restored = pickle.loads(pickle.dumps(model))
+
+    def score(estimator, query):
+        if classification:
+            p = estimator.predict_proba(query)
+            np.testing.assert_allclose(p.sum(1), 1)
+            return p[:, 1]
+        return estimator.predict(query)
+
+    for pos, sign in enumerate([1, -1]):
+        q = np.repeat(X[:7], 33, axis=0)
+        q[:, pos] = np.tile(np.linspace(-20, 20, 33), 7)
+        scores = score(model, q)
+        assert np.all(sign * np.diff(scores.reshape(7, -1)) >= 0)
+        np.testing.assert_allclose(score(restored, q[::-1])[::-1], scores, atol=1e-12)
+        np.testing.assert_allclose(score(model, q[::33]), scores[::33], atol=1e-12)
+
+
+@pytest.mark.parametrize("size", [2, 3, 7, 16])
+def test_spline_without_free_features_and_small_grids(size):
+    X = np.arange(9.)[:, None]
+    model = tk.MonotoneRegressor(
+        LinearRegression(), [1], reference="conditional", method="ispline", grid_size=size
+    ).fit(X, X[:, 0] ** 2)
+    assert model.reference_.ridge is None
+    np.testing.assert_array_equal(model.reference_.medians, [4.])
+    query = np.arange(-1., 10.)[:, None]
+    scores = model.predict(query)
+    assert (np.diff(scores) >= 0).all()
+    if size == 7:
+        # Upstream's nonnegative spline recovers this line including its end slopes.
+        np.testing.assert_allclose(scores, model.estimator_.predict(query), atol=1e-10)
+
+
+def test_reference_encoding_uses_only_observed_training_levels():
+    from sklearn.dummy import DummyRegressor
+
+    X = pd.DataFrame({
+        "x": [1., 10.] * 60,
+        "city": pd.Categorical(["a", "b"] * 60, categories=["a", "b", "held"]),
+        "free": [np.nan, 2., 1.] * 40,
+    })
+    model = tk.MonotoneRegressor(
+        DummyRegressor(), {"x": 1}, reference="conditional", method="ispline"
+    ).fit(X, X.x)
+    assert model.reference_.selected.item()
+    assert list(model.reference_.ridge.design.levels["city"]) == ["a", "b"]
+    q = pd.DataFrame({"city": ["held", None, "a"], "free": np.nan, "x": [1., 1., 1.]})
+    before = q.copy()
+    values = model.predict(q)
+    assert np.isfinite(values).all()
+    np.testing.assert_allclose(values[0], values[1])
+    pd.testing.assert_frame_equal(q, before)
+    q["x"] = 100.
+    assert np.all(model.predict(q) >= values)
+
+
+def test_reference_fallback_and_invalid_parameters():
+    from sklearn.dummy import DummyRegressor
+
+    model = tk.MonotoneRegressor(DummyRegressor(), {"x": 1}, reference="conditional")
+    X = pd.DataFrame({"x": np.arange(300.), "id": [f"k{i}" for i in range(300)]})
+    with pytest.warns(UserWarning, match="255"):
+        model.fit(X, X.x)
+    assert model.reference_.ridge is None
+    assert model.reference_.medians[0] == 149.5
+    for kwargs in ({"reference": "other"}, {"random_state": -1}, {"random_state": True}):
+        with pytest.raises(ValueError):
+            clone(model).set_params(**kwargs).fit(X, X.x)
+    model.fit(X.iloc[:2], X.x.iloc[:2])
+    assert model.reference_.ridge is None
+    with pytest.raises(ValueError):
+        model.fit(X.assign(x=np.nan), X.x)
+    with pytest.raises(NotFittedError):
+        model.predict(X)
+    assert not hasattr(model, "reference_")
+
+
+def test_spline_and_reference_are_fold_local():
+    X = table()
+    X[:, 0] += 10 * X[:, 2]
+    train, held = np.arange(40), np.arange(40, 60)
+    model = tk.MonotoneRegressor(Wavy(), [1, -1, 0], reference="conditional", method="ispline")
+    y = X[:, 0].copy()
+    direct = clone(model).fit(X[train], y[train])
+    np.testing.assert_array_equal(direct.reference_.selected, [True, False])
+    expected = direct.predict(X[held[:1]])
+    X[held[1:]] = 1e4
+    y[held] = -1e4
+    result = tk.oof_predict(model, X, y, cv=[(train, held)], allow_partial=True)
+    np.testing.assert_allclose(result.predictions[held[:1]], expected, atol=1e-12)
+    assert np.isnan(result.predictions[train]).all()
+
+
+def test_reference_with_missing_design_half_and_unseen_levels():
+    from sklearn.dummy import DummyRegressor
+
+    half = np.random.default_rng(0).permutation(20) < 10
+    X = pd.DataFrame({"x": np.arange(20.), "city": np.where(half, None, "unseen")})
+    model = tk.MonotoneRegressor(
+        DummyRegressor(), {"x": 1}, reference="conditional", method="ispline"
+    ).fit(X, X.x)
+    assert model.reference_.ridge is None
+    assert np.isfinite(model.predict(X)).all()
+
+
+def test_spline_rejects_subnormal_spacing_at_fit():
+    X = np.array([[0.], [np.nextafter(0., 1.)]])
+    with pytest.raises(ValueError, match="Rescale"):
+        tk.MonotoneRegressor(LinearRegression(), [1], method="ispline").fit(X, [0, 1])

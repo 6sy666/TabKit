@@ -1,8 +1,9 @@
 """Monotone point predictions and binary probabilities for tabular estimators."""
 
-# Inspired by the reference-row construction in TabPFN Extensions. TabKit
-# uses recursive clipping or isotonic regression and interpolates linearly.
-# See docs/extensions/monotone.md#references for the upstream revision.
+# Copyright 2025 Prior Labs GmbH
+# SPDX-License-Identifier: Apache-2.0
+# Adapted from TabPFN Extensions for generic estimators, with additional
+# recursive and isotonic methods. See THIRD_PARTY_LICENSES.md#prediction-extensions.
 
 from collections.abc import Mapping
 from numbers import Integral
@@ -14,6 +15,7 @@ from sklearn.base import ClassifierMixin, RegressorMixin
 from sklearn.isotonic import isotonic_regression
 from sklearn.utils.validation import check_is_fitted
 
+from ._monotone import ConditionalReference, spline_change, spline_grid
 from .ensemble._validation import _check_rows, _estimator_kind, _numbers
 from .ensemble.fitted import FittedClassifierEnsemble, FittedRegressorEnsemble
 from .ensemble.oof import _class_order, _CrossFitted, _fit, _ordered_probabilities, _targets
@@ -152,20 +154,28 @@ def _interpolate(grid, left, values, low, high):
 
 class _Monotone(_CrossFitted):
     def __init__(
-        self, estimator, monotone_constraints, *, grid_size=9, batch_size=256, method="recursive"
+        self, estimator, monotone_constraints, *, grid_size=9, batch_size=256,
+        method="recursive", reference="fixed", random_state=0,
     ):
         self.estimator = estimator
         self.monotone_constraints = monotone_constraints
         self.grid_size = grid_size
         self.batch_size = batch_size
         self.method = method
+        self.reference = reference
+        self.random_state = random_state
 
     def fit(self, X, y, *, categorical_columns=None, groups=None):
         """Clone the estimator and learn the reference grids on training rows."""
         self._reset()
         _check_support(X, y)
-        if not isinstance(self.method, str) or self.method not in ("recursive", "isotonic"):
-            raise ValueError("Choose method='recursive' or 'isotonic'.")
+        methods = ("recursive", "isotonic", "ispline")
+        if not isinstance(self.method, str) or self.method not in methods:
+            raise ValueError("Choose method='recursive', 'isotonic' or 'ispline'.")
+        if not isinstance(self.reference, str) or self.reference not in ("fixed", "conditional"):
+            raise ValueError("Choose reference='fixed' or 'conditional'.")
+        if type(self.random_state) is not int or self.random_state < 0:
+            raise ValueError("random_state must be a nonnegative integer.")
         if type(self.grid_size) is not int or self.grid_size < 2:
             raise ValueError("grid_size must be an integer of at least two.")
         if type(self.batch_size) is not int or self.batch_size < 1:
@@ -191,16 +201,28 @@ class _Monotone(_CrossFitted):
                 raise ValueError("MonotoneClassifier requires binary labels.")
 
         grids = {}
+        bases = {}
         for pos in directions:
             values = _values(frame, pos)
             if not np.isfinite(float(values.max()) - float(values.min())):
                 raise ValueError("Constrained feature range is too large. Rescale it.")
-            grid = _grid(values, self.grid_size)
-            if len(grid) < 2:
+            if values.min() == values.max():
                 raise ValueError("A constrained feature must vary in the training data.")
+            if self.method == "ispline":
+                grid, bases[pos] = spline_grid(values, self.grid_size)
+            else:
+                grid = _grid(values, self.grid_size)
             grids[pos] = grid
 
-        support = _table(_support_categories(frame), schema)
+        frame = _support_categories(frame)
+        free = [i for i in range(frame.shape[1]) if i not in directions]
+        reference = None
+        if self.reference == "conditional":
+            constrained = np.column_stack([_values(frame, i) for i in directions])
+            reference = ConditionalReference(
+                frame.iloc[:, free], constrained, schema.categorical, self.random_state
+            )
+        support = _table(frame, schema)
         model = _fit(self.estimator, support, targets, categorical_columns, groups)
         if classification:
             fitted = FittedClassifierEnsemble([model])
@@ -211,6 +233,12 @@ class _Monotone(_CrossFitted):
         self.schema_ = schema
         self.directions_ = directions
         self.grids_ = grids
+        self.bases_ = bases
+        self.free_ = free
+        self.reference_ = reference
+        if not classification and bases:
+            self.y_mean_ = float(targets.mean())
+            self.y_scale_ = float(targets.std()) + 1e-12
         self.n_features_in_ = len(schema.columns)
         self.fitted_ = fitted
         self.estimator_ = model
@@ -220,15 +248,20 @@ class _Monotone(_CrossFitted):
         table = _table(pd.concat(probes, ignore_index=True), self.schema_)
         if isinstance(self, ClassifierMixin):
             p = _ordered_probabilities(self.fitted_, table, self.classes_, self.class_order_)
-            return logit(np.clip(p[:, 1], 1e-12, 1 - 1e-12))
-        return self.fitted_.predict(table)
+            eps = 1e-6 if self.bases_ else 1e-12
+            return logit(np.clip(p[:, 1], eps, 1 - eps))
+        scores = self.fitted_.predict(table)
+        if self.bases_:
+            return (scores - self.y_mean_) / self.y_scale_
+        return scores
 
     def _curves(self, reference):
         # Every probe keeps all other constrained features at fixed anchors.
         # The first column in the score matrix is the shared reference score.
         probes = [reference]
         for pos, grid in self.grids_.items():
-            for value in np.delete(grid, len(grid) // 2):
+            knots = grid if self.reference_ is not None else np.delete(grid, len(grid) // 2)
+            for value in knots:
                 probe = reference.copy(deep=False)
                 probe[reference.columns[pos]] = value
                 probes.append(probe)
@@ -268,11 +301,16 @@ class _Monotone(_CrossFitted):
             raise ValueError("Provide at least one query row.")
         values = {i: _values(frame, i) for i in self.grids_}
         reference = frame.copy(deep=False)
-        for pos, grid in self.grids_.items():
-            reference[frame.columns[pos]] = grid[len(grid) // 2]
+        if self.reference_ is None:
+            for pos, grid in self.grids_.items():
+                reference[frame.columns[pos]] = grid[len(grid) // 2]
+        else:
+            anchors = self.reference_.predict(frame.iloc[:, self.free_])
+            for pos, column in zip(self.grids_, anchors.T, strict=True):
+                reference[frame.columns[pos]] = column
 
-        if self.method == "isotonic":
-            return self._isotonic(reference, values)
+        if self.method != "recursive" or self.reference_ is not None:
+            return self._full_grid(reference, values)
 
         if len(frame) <= self.batch_size:
             return _numbers(self._recursive(reference, values), "Monotone predictions")
@@ -288,7 +326,7 @@ class _Monotone(_CrossFitted):
             result[batch] = self._recursive(reference.iloc[batch], columns)
         return _numbers(result, "Monotone predictions")
 
-    def _isotonic(self, reference, values):
+    def _full_grid(self, reference, values):
         codes, rows = _references(reference)
         reference = reference.iloc[rows]
         scores = np.concatenate(
@@ -300,13 +338,30 @@ class _Monotone(_CrossFitted):
         result = scores[codes, 0].copy()
         offset = 1
         for pos, grid in self.grids_.items():
-            anchor = len(grid) // 2
-            block = scores[:, offset:offset + len(grid) - 1]
-            block = np.insert(block, anchor, scores[:, 0], axis=1)
-            increasing = self.directions_[pos] > 0
-            curves = np.stack(
-                [isotonic_regression(row, increasing=increasing) for row in block]
-            )
+            width = len(grid) - int(self.reference_ is None)
+            block = scores[:, offset:offset + width]
+            offset += width
+            if self.reference_ is None:
+                block = np.insert(block, len(grid) // 2, scores[:, 0], axis=1)
+            anchors = _values(reference, pos)
+            direction = self.directions_[pos]
+            if self.bases_:
+                result += spline_change(
+                    block, grid, self.bases_[pos], anchors, values[pos], codes, direction
+                )
+                continue
+            if self.method == "recursive":
+                left = np.arange(len(grid) - 1)
+                path = _paths(len(grid), left)
+                # One path per interval, shared across reference rows.
+                low, high = _bounds(
+                    path[:, None, :], block.T[path].transpose(0, 2, 1), left, direction
+                )
+                curves = np.column_stack((low, high[:, -1]))
+            else:
+                curves = np.stack(
+                    [isotonic_regression(row, increasing=direction > 0) for row in block]
+                )
             left = np.searchsorted(grid, values[pos]).clip(1, len(grid) - 1) - 1
             prediction = _interpolate(
                 grid, left, values[pos], curves[codes, left], curves[codes, left + 1]
@@ -315,8 +370,14 @@ class _Monotone(_CrossFitted):
                 return _numbers(prediction, "Monotone predictions")
             # Add only the change from the reference. Each term depends on
             # one constrained coordinate and the free features.
-            result += prediction - curves[codes, anchor]
-            offset += len(grid) - 1
+            left = np.searchsorted(grid, anchors).clip(1, len(grid) - 1) - 1
+            rows = np.arange(len(anchors))
+            baseline = _interpolate(
+                grid, left, anchors, curves[rows, left], curves[rows, left + 1]
+            )
+            result += prediction - baseline[codes]
+        if self.bases_ and isinstance(self, RegressorMixin):
+            result = result * self.y_scale_ + self.y_mean_
         return _numbers(result, "Monotone predictions")
 
 
@@ -325,6 +386,8 @@ class MonotoneClassifier(ClassifierMixin, _Monotone):
 
     Pass a mapping from names or positions to +1 (increasing) or -1
     (decreasing), or a vector with zeros for unconstrained columns.
+    Use reference="conditional" for training-only ridge anchors and
+    method="ispline" for monotone splines on binary log odds.
     The base classifier must make deterministic, row-independent predictions.
     """
 
@@ -342,6 +405,8 @@ class MonotoneRegressor(RegressorMixin, _Monotone):
 
     Pass a mapping from names or positions to +1 (increasing) or -1
     (decreasing), or a vector with zeros for unconstrained columns.
+    Use reference="conditional" for training-only ridge anchors and
+    method="ispline" for monotone splines on standardized predictions.
     The base regressor must make deterministic, row-independent predictions.
     """
 
