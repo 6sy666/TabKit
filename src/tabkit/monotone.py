@@ -1,7 +1,7 @@
 """Monotone point predictions and binary probabilities for tabular estimators."""
 
 # Inspired by the reference-row construction in TabPFN Extensions. TabKit
-# projects grid scores by isotonic regression and interpolates linearly.
+# uses recursive clipping or isotonic regression and interpolates linearly.
 # See docs/extensions/monotone.md#references for the upstream revision.
 
 from collections.abc import Mapping
@@ -67,29 +67,105 @@ def _table(frame, schema):
     return frame if schema.named else frame.to_numpy()
 
 
-def _interpolate(grid, curves, codes, values):
+def _references(frame):
+    """Map equal reference rows to one probe without retaining query data."""
+    data = frame.to_numpy(copy=False)
+    if data.dtype.kind in "iuf" and frame.dtypes.nunique() == 1:
+        _, rows, codes = np.unique(data, axis=0, return_index=True, return_inverse=True)
+        return codes.ravel(), rows
+    codes, _ = pd.factorize(pd.MultiIndex.from_frame(frame))
+    return codes, np.unique(codes, return_index=True)[1]
+
+
+def _grid(values, size):
+    """Spend slots lost to repeated quantiles on frequent missing levels."""
+    levels, counts = np.unique(values, return_counts=True)
+    if len(levels) <= size:
+        return levels
+    knots = np.unique(np.quantile(values, np.linspace(0, 1, size)))
+    if len(knots) == size:
+        return knots
+    available = np.flatnonzero(~np.isin(levels, knots))
+    order = np.argsort(-counts[available], kind="stable")
+    extra = available[order[:size - len(knots)]]
+    return np.sort(np.concatenate((knots, levels[extra])))
+
+
+def _paths(size, left):
+    """Visit the shared middle knot, then descend to each adjacent knot pair."""
+    lo = np.zeros_like(left)
+    hi = np.full_like(left, size - 1)
+    path = []
+    for _ in range(size.bit_length()):
+        mid = (lo + hi + 1) // 2
+        # Repeat the last knot on shorter paths. Its clipped score is unchanged.
+        if path:
+            mid = np.where(lo <= hi, mid, path[-1])
+        path.append(mid)
+        lower = mid <= left
+        lo = np.where(lower, mid + 1, lo)
+        hi = np.where(lower, hi, mid - 1)
+    return np.stack(path)
+
+
+def _probe_layout(size, path, codes, rows):
+    """Map each search path to a stable block of probes after the shared anchor."""
+    # A single query takes one slot per remaining level, even if it finishes
+    # early. Repeated references can visit both branches and share a full grid.
+    repeated = np.bincount(codes) > 1
+    depth = len(path) - 1
+    widths = np.where(repeated, size - 1, depth)
+    starts = widths.cumsum() - widths
+    refs = np.repeat(np.arange(len(rows)), widths)
+    slots = np.arange(len(refs)) - starts[refs]
+    anchor = size // 2
+    knots = slots + (slots >= anchor)
+    single = ~repeated[refs]
+    knots[single] = path[1 + slots[single], rows[refs[single]]]
+
+    # The full grid omits the anchor. Single paths follow level order.
+    local = np.where(
+        repeated[codes], path[1:] - (path[1:] > anchor), np.arange(depth)[:, None]
+    )
+    return rows[refs], knots, starts[codes] + local
+
+
+def _bounds(path, scores, left, direction):
+    """Clip each knot to the ordered scores of its nearest ancestors."""
+    low, high = -np.inf, np.inf
+    for knot, score in zip(path, scores, strict=True):
+        value = np.clip(direction * score, low, high)
+        lower = knot <= left
+        low = np.where(lower, value, low)
+        high = np.where(lower, high, value)
+    return direction * low, direction * high
+
+
+def _interpolate(grid, left, values, low, high):
     """Interpolate each row on its own curve and hold the endpoints constant."""
-    left = np.searchsorted(grid, values).clip(1, len(grid) - 1) - 1
     x = values.clip(grid[0], grid[-1])
     fraction = (x - grid[left]) / (grid[left + 1] - grid[left])
-    low = curves[codes, left]
-    high = curves[codes, left + 1]
     # Clamp rounding at shared knots so a segment cannot overshoot the next.
     y = low + fraction * (high - low)
     return np.clip(y, np.minimum(low, high), np.maximum(low, high))
 
 
 class _Monotone(_CrossFitted):
-    def __init__(self, estimator, monotone_constraints, *, grid_size=9, batch_size=128):
+    def __init__(
+        self, estimator, monotone_constraints, *, grid_size=9, batch_size=256, method="recursive"
+    ):
         self.estimator = estimator
         self.monotone_constraints = monotone_constraints
         self.grid_size = grid_size
         self.batch_size = batch_size
+        self.method = method
 
     def fit(self, X, y, *, categorical_columns=None, groups=None):
         """Clone the estimator and learn the reference grids on training rows."""
         self._reset()
         _check_support(X, y)
+        if not isinstance(self.method, str) or self.method not in ("recursive", "isotonic"):
+            raise ValueError("Choose method='recursive' or 'isotonic'.")
         if type(self.grid_size) is not int or self.grid_size < 2:
             raise ValueError("grid_size must be an integer of at least two.")
         if type(self.batch_size) is not int or self.batch_size < 1:
@@ -119,7 +195,7 @@ class _Monotone(_CrossFitted):
             values = _values(frame, pos)
             if not np.isfinite(float(values.max()) - float(values.min())):
                 raise ValueError("Constrained feature range is too large. Rescale it.")
-            grid = np.unique(np.quantile(values, np.linspace(0, 1, self.grid_size)))
+            grid = _grid(values, self.grid_size)
             if len(grid) < 2:
                 raise ValueError("A constrained feature must vary in the training data.")
             grids[pos] = grid
@@ -140,6 +216,13 @@ class _Monotone(_CrossFitted):
         self.estimator_ = model
         return self
 
+    def _scores(self, probes):
+        table = _table(pd.concat(probes, ignore_index=True), self.schema_)
+        if isinstance(self, ClassifierMixin):
+            p = _ordered_probabilities(self.fitted_, table, self.classes_, self.class_order_)
+            return logit(np.clip(p[:, 1], 1e-12, 1 - 1e-12))
+        return self.fitted_.predict(table)
+
     def _curves(self, reference):
         # Every probe keeps all other constrained features at fixed anchors.
         # The first column in the score matrix is the shared reference score.
@@ -149,13 +232,34 @@ class _Monotone(_CrossFitted):
                 probe = reference.copy(deep=False)
                 probe[reference.columns[pos]] = value
                 probes.append(probe)
-        table = _table(pd.concat(probes, ignore_index=True), self.schema_)
-        if isinstance(self, ClassifierMixin):
-            p = _ordered_probabilities(self.fitted_, table, self.classes_, self.class_order_)
-            scores = logit(np.clip(p[:, 1], 1e-12, 1 - 1e-12))
-        else:
-            scores = self.fitted_.predict(table)
+        scores = self._scores(probes)
         return scores.reshape(len(probes), len(reference)).T
+
+    def _recursive(self, reference, values):
+        codes, rows = _references(reference)
+        probes = [reference.iloc[rows]]
+        offset = len(rows)
+        paths = {}
+        for pos, grid in self.grids_.items():
+            left = np.searchsorted(grid, values[pos]).clip(1, len(grid) - 1) - 1
+            path = _paths(len(grid), left)
+            refs, knots, indices = _probe_layout(len(grid), path, codes, rows)
+            probe = reference.iloc[refs].copy()
+            probe[reference.columns[pos]] = grid[knots]
+            probes.append(probe)
+            paths[pos] = left, path, np.vstack((codes, offset + indices))
+            offset += len(refs)
+
+        scores = self._scores(probes)
+        anchor = scores[codes]
+        result = anchor.copy()
+        for pos, (left, path, indices) in paths.items():
+            low, high = _bounds(path, scores[indices], left, self.directions_[pos])
+            prediction = _interpolate(self.grids_[pos], left, values[pos], low, high)
+            if len(paths) == 1:
+                return prediction
+            result += prediction - anchor
+        return result
 
     def _predict(self, X):
         check_is_fitted(self, "estimator_")
@@ -167,10 +271,25 @@ class _Monotone(_CrossFitted):
         for pos, grid in self.grids_.items():
             reference[frame.columns[pos]] = grid[len(grid) // 2]
 
-        # Reuse one set of curves for identical free coordinates, including
-        # sweeps of a constrained feature across multiple query batches.
-        codes, _ = pd.factorize(pd.MultiIndex.from_frame(reference))
-        rows = np.unique(codes, return_index=True)[1]
+        if self.method == "isotonic":
+            return self._isotonic(reference, values)
+
+        if len(frame) <= self.batch_size:
+            return _numbers(self._recursive(reference, values), "Monotone predictions")
+
+        # Never split one curve across model calls. Different batch shapes
+        # can round the same anchor differently on an accelerator.
+        codes, _ = _references(reference)
+        order = np.argsort(codes, kind="stable")
+        ends = np.bincount(codes).cumsum()[self.batch_size - 1::self.batch_size]
+        result = np.empty(len(frame))
+        for batch in np.split(order, ends[ends < len(frame)]):
+            columns = {i: x[batch] for i, x in values.items()}
+            result[batch] = self._recursive(reference.iloc[batch], columns)
+        return _numbers(result, "Monotone predictions")
+
+    def _isotonic(self, reference, values):
+        codes, rows = _references(reference)
         reference = reference.iloc[rows]
         scores = np.concatenate(
             [
@@ -188,7 +307,10 @@ class _Monotone(_CrossFitted):
             curves = np.stack(
                 [isotonic_regression(row, increasing=increasing) for row in block]
             )
-            prediction = _interpolate(grid, curves, codes, values[pos])
+            left = np.searchsorted(grid, values[pos]).clip(1, len(grid) - 1) - 1
+            prediction = _interpolate(
+                grid, left, values[pos], curves[codes, left], curves[codes, left + 1]
+            )
             if len(self.grids_) == 1:
                 return _numbers(prediction, "Monotone predictions")
             # Add only the change from the reference. Each term depends on

@@ -9,6 +9,11 @@ Choose the directions from domain knowledge. A positive direction allows
 flat segments. A constraint describes the model's behavior and does not
 establish a causal effect.
 
+For example, suppose a model quotes 200, 230 and 220 thousand for areas
+of 80, 90 and 100 square meters. An increasing constraint on area rules
+out the last drop when the homes are otherwise identical. An older home
+farther from the city center can still receive a lower price.
+
 ## Fit and check a constraint
 
 These examples run on CPU with the base installation. You can substitute a
@@ -64,9 +69,19 @@ training fold. The fitted clone is available as `estimator_`, and
 
 For a query, the wrapper fixes every constrained feature at the middle
 knot of its grid. It varies one feature at a time while holding the free
-features at their query values. It applies isotonic regression to the
-resulting scores in the requested direction and interpolates linearly
-between knots. Values beyond the training range use the nearest endpoint.
+features at their query values. Two methods are available.
+
+- `method="recursive"` (default) splits the grid at its middle knot.
+  On each side, it clips the next middle score to the bounds set by
+  its ancestors in the requested direction. Every left subtree and
+  right subtree stays on its assigned side of the parent score.
+  Only the path to the query's interval is needed.
+- `method="isotonic"` scores the full grid and fits the nearest ordered
+  sequence by least squares. This can give a different curve because
+  scores elsewhere on the grid can move the middle score.
+
+Both methods interpolate linearly between knots and use the nearest
+endpoint beyond the training range.
 Binary scores are log odds of the second class, with probabilities clipped
 to `[1e-12, 1 - 1e-12]` before conversion.
 
@@ -86,22 +101,27 @@ accuracy. Check both quality and the frequency of flat predictions.
 
 ## Inference cost
 
-The default `grid_size=9` requests nine knots per constrained feature.
-Repeated quantiles collapse to one knot. Inspect `grids_` for gaps on
-discrete or skewed columns. Choose the grid size on validation data.
+The default `grid_size=9` allows up to nine knots per constrained feature.
+When all distinct training values fit, the grid includes every one.
+Otherwise, repeated quantiles free slots for the most frequent omitted
+training values, breaking ties by smaller value. Inspect `grids_` for
+gaps and choose the grid size and method on validation data.
 
-A batch of unique reference rows requires up to
-`1 + n_constraints * (grid_size - 1)` base scores per row.
-Repeated reference rows within one call share their curves.
-`batch_size=128` limits the number of reference rows per batch.
-Reduce it to lower peak inference memory.
+For nine knots and two constrained features, a unique reference row
+uses seven base scores with recursive clipping and seventeen with
+isotonic regression. Recursive paths use a fixed number of slots per
+feature, repeating the last probe for shorter paths. This keeps batch
+shapes stable when a constrained value changes. Repeated reference
+rows share a full grid in one batch so they use the same knot scores.
+`batch_size=256` limits distinct reference rows per batch. Reduce it
+to lower peak inference memory. No query scores persist between calls.
 
 ## References
 
 The reference-row approach is inspired by the
 [TabPFN Extensions monotone wrappers](https://github.com/PriorLabs/tabpfn-extensions/blob/a42dd3e2b26c82c39f9bfed88bc3d5cb2c0e171a/src/tabpfn_extensions/monotone/monotone.py).
 That implementation uses conditional reference values and constrained
-splines. TabKit uses fixed training grid anchors and scikit-learn's
-isotonic regression with piecewise linear interpolation.
+splines. TabKit uses fixed training grid anchors, recursive clipping
+or scikit-learn's isotonic regression, and piecewise linear interpolation.
 
 [All extensions](README.md)

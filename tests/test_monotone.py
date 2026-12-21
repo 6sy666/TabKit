@@ -208,3 +208,99 @@ def test_held_out_values_do_not_enter_reference_grid():
     result = tk.oof_predict(model, X, y, cv=[(train, test)], allow_partial=True)
     np.testing.assert_allclose(result.predictions[test[:1]], expected)
     assert np.isnan(result.predictions[train]).all()
+
+
+@pytest.mark.parametrize("method", ["recursive", "isotonic"])
+def test_adaptive_knots_include_frequent_levels_and_endpoints(method):
+    x = np.repeat([1, 3, 7, 14, 28, 56, 90], [1, 8, 1, 1, 100, 4, 1])
+    model = tk.MonotoneRegressor(LinearRegression(), [1], grid_size=5, method=method)
+    model.fit(x[:, None], x)
+    np.testing.assert_array_equal(model.grids_[0], [1, 3, 28, 56, 90])
+    model.set_params(grid_size=20).fit(x[:, None], x)
+    np.testing.assert_array_equal(model.grids_[0], np.unique(x))
+    np.testing.assert_allclose(model.predict(x[:, None]), x)
+    with pytest.raises(ValueError, match="method"):
+        model.set_params(method="invalid").fit(x[:, None], x)
+
+
+def _full_curve(raw, lower=-np.inf, upper=np.inf):
+    """Independent dense construction for checking lazy path evaluation."""
+    if not len(raw):
+        return []
+    mid = len(raw) // 2
+    value = np.clip(raw[mid], lower, upper)
+    before = _full_curve(raw[:mid], lower, value)
+    after = _full_curve(raw[mid + 1:], value, upper)
+    return before + [value] + after
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_recursive_matches_dense_curve_on_uneven_grids(sign):
+    X = table()
+    for size in [2, 3, 4, 5, 8, 9, 15, 16, 17, 33]:
+        model = tk.MonotoneRegressor(Wavy(), {0: sign}, grid_size=size)
+        model.fit(X, X[:, 0])
+        grid = model.grids_[0]
+        query = np.repeat(X[:1], len(grid), axis=0)
+        query[:, 0] = grid
+        raw = model.estimator_.predict(query)
+        curve = sign * np.array(_full_curve(sign * raw))
+        points = np.concatenate([grid, (grid[1:] + grid[:-1]) / 2, [-5., 5.]])
+        q = np.repeat(X[:1], len(points), axis=0)
+        q[:, 0] = points
+        expected = np.interp(points, grid, curve)
+        np.testing.assert_allclose(model.predict(q), expected, atol=1e-12)
+        # Mix a shared reference with distinct ones in the same call.
+        mixed = np.vstack([X[1:3], q, X[3:6]])
+        np.testing.assert_allclose(model.predict(mixed)[2:-3], expected, atol=1e-12)
+        single = np.array([model.predict(row[None, :])[0] for row in q])
+        np.testing.assert_allclose(single, expected, atol=1e-12)
+
+
+def test_fixed_probe_count_across_queries_and_no_cache_between_calls():
+    class Probe(Wavy):
+        def predict(self, X):
+            self.last_ = X.copy()
+            return super().predict(X)
+
+    X = table()
+    model = tk.MonotoneRegressor(Probe(), [1, -1, 0]).fit(X, X[:, 0])
+    q = X[:10].copy()
+    for value in [-3, 0.1, 3]:
+        q[:, 0] = value
+        model.predict(q)
+        probes = model.estimator_.last_
+        assert len(probes) == 7 * len(q)
+        np.testing.assert_array_equal(np.unique(probes[:, 2]), np.unique(q[:, 2]))
+    model.set_params(method="isotonic").fit(X, X[:, 0])
+    model.predict(q)
+    assert len(model.estimator_.last_) == 17 * len(q)
+
+
+def test_reference_stays_in_one_batch_even_if_query_is_long():
+    class BatchSensitive(Wavy):
+        def predict(self, X):
+            self.calls_ = getattr(self, "calls_", 0) + 1
+            return np.full(len(X), -self.calls_, dtype=float)
+
+    X = table()
+    model = tk.MonotoneRegressor(BatchSensitive(), [1, 0, 0], batch_size=2)
+    model.fit(X, X[:, 0])
+    query = np.tile(X[:5], (19, 1))
+    query[:, 0] = np.repeat(np.linspace(-2, 2, 19), 5)
+    p = model.predict(query).reshape(-1, 5)
+    assert model.estimator_.calls_ == 3
+    assert (np.diff(p, axis=0) == 0).all()
+
+
+@pytest.mark.parametrize("method", ["recursive", "isotonic"])
+def test_multiple_constraints_with_shuffled_and_duplicate_queries(method):
+    X = table()
+    model = tk.MonotoneRegressor(Wavy(), {0: 1, 1: -1}, method=method, batch_size=3)
+    model.fit(X, X[:, 0])
+    query = np.repeat(X[:8], 16, axis=0)
+    query[:, 1] = np.tile(np.linspace(-3, 3, 16), 8)
+    scores = model.predict(query)
+    assert (np.diff(scores.reshape(8, -1)) <= 0).all()
+    order = np.random.default_rng(1).permutation(len(query))
+    np.testing.assert_allclose(model.predict(query[order]), scores[order])
