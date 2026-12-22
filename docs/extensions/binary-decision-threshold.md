@@ -4,6 +4,7 @@ Use `BinaryDecisionThreshold` when a binary classifier's default cutoff
 misses too many positives or triggers too many false alarms. Set a cutoff
 directly or choose one on a held-out validation set. The rule changes only
 the predicted labels. It preserves class probabilities and their ranking.
+For three or more classes, use [multiclass decision thresholds](multiclass-decision-threshold.md).
 
 ## Choose a cutoff on validation data
 

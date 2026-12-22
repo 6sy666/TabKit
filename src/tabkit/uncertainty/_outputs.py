@@ -28,7 +28,7 @@ def _index(*values):
     return indexes[0]
 
 
-def _outputs(y, predictions, classes):
+def _outputs(y, predictions, classes, *, normalize=True):
     """Return labels, outputs, class order and integer label IDs for one task."""
     if isinstance(predictions, OOFResult):
         if classes is not None:
@@ -69,7 +69,9 @@ def _outputs(y, predictions, classes):
     except KeyError as error:
         raise ValueError("Every target must belong to classes.") from error
     p = class_probabilities(predictions, len(labels), rows=len(actual))
-    return actual, p / p.sum(axis=1, keepdims=True), labels, ids
+    if normalize:
+        p = p / p.sum(axis=1, keepdims=True)
+    return actual, p, labels, ids
 
 
 def _absolute_errors(actual, points):
