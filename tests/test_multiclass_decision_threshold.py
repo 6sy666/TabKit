@@ -291,3 +291,60 @@ def test_missing_class_in_oof_and_misaligned_tensor_index():
     with pytest.raises(ValueError, match="index"):
         rule.tune(tk.TabTensor.from_pandas(X), pd.Series(model.classes_))
     assert model.calls == 0
+
+
+def test_constrained_accepts_exact_whole_row_budget():
+    # (3 / 47) * 47 rounds below three. Moving the first five predictions
+    # from class 0 to class 1 loses four correct labels and gains one.
+    p = np.eye(3)[[0] * 6 + [2] * 40 + [0]]
+    p[:5] = [0.51, 0.49, 0]
+    y = np.zeros(47, dtype=int)
+    y[4], y[-1] = 1, 2
+    rule = MulticlassDecisionThreshold(Member(p, np.arange(3)))
+    for limit, expected in [(3 / 47, 2), (np.nextafter(3 / 47, 0), 5)]:
+        rule.tune(range(47), y, strategy="constrained", max_accuracy_drop=limit)
+        assert (rule.predict(range(47)) == y).sum() == expected
+
+
+def test_masked_cutoffs_do_not_overwrite_tuned_state():
+    model = fixed()
+    rule = MulticlassDecisionThreshold(model).tune(range(3), model.classes_)
+    before, score = rule.thresholds_, rule.best_score_
+    with pytest.raises(ValueError, match="masked"):
+        rule.thresholds = np.ma.array([1, 2, 3], mask=[True, False, False])
+    np.testing.assert_array_equal(rule.thresholds_, before)
+    assert rule.best_score_ == score
+
+
+def test_oof_masks_and_bad_metadata_rejected_before_query():
+    model = fixed()
+    rule = MulticlassDecisionThreshold(model)
+    y = model.classes_
+    result = tk.OOFResult(model.values, [0, 1, 2], y, None, None)
+    mask = [False, True, False]
+    for bad in (
+        replace(result, predictions=np.ma.array(model.values, mask=np.eye(3))),
+        replace(result, classes=np.ma.array(y, mask=mask)),
+        replace(result, fold_ids=np.ma.array(result.fold_ids, mask=mask)),
+        replace(result, index=[1, 2, 3]),
+    ):
+        with pytest.raises(ValueError):
+            rule.tune(bad, y)
+    with pytest.raises(ValueError):
+        rule.tune(result, None)
+    assert model.calls == 0
+
+
+def test_joint_move_limit_returns_last_feasible_decisions():
+    # Each pair needs a separate move. One of 65 pairs must stay unresolved
+    # when the search returns after the documented 64 improving steps.
+    labels = np.arange(130)
+    p = np.eye(len(labels))
+    odds = labels[1::2]
+    p[odds, odds - 1] = 0.51
+    p[odds, odds] = 0.49
+    rule = MulticlassDecisionThreshold(Member(p, labels))
+    rule.tune(labels, labels, strategy="constrained", max_accuracy_drop=0)
+    actual = rule.predict(labels)
+    assert (actual != labels).sum() == 1
+    assert rule.best_score_ == pytest.approx(f1_score(labels, actual, average="macro"))

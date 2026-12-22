@@ -14,6 +14,8 @@ def _index(*values):
     for value in values:
         if isinstance(value, OOFResult):
             if value.index is not None:
+                if not isinstance(value.index, pd.Index):
+                    raise ValueError("OOFResult.index must be a pandas Index.")
                 indexes.append(value.index)
             parts = (value.predictions, value.fold_ids)
         else:
@@ -33,6 +35,8 @@ def _outputs(y, predictions, classes, *, normalize=True):
     if isinstance(predictions, OOFResult):
         if classes is not None:
             raise ValueError("OOFResult already specifies its classes.")
+        if np.ndim(y) == 0 or np.ma.is_masked(predictions.fold_ids):
+            raise ValueError("Expected a target and an unmasked fold ID per row.")
         folds = np.asarray(predictions.fold_ids)
         if (
             folds.shape != (len(y),)

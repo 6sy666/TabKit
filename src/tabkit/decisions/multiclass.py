@@ -12,9 +12,8 @@ import pandas as pd
 from ..ensemble import FittedClassifierEnsemble, OOFResult
 from ..ensemble._validation import _probability_order
 from ..ensemble.fitted import _check_fits
-from ..tab_tensor import TabTensor
 from ..uncertainty._outputs import _index, _outputs
-from ..uncertainty._validation import label_vector
+from ._validation import validation_data
 
 # Increasing the grid index makes a class progressively easier to select.
 _GRID = np.exp2(np.arange(32, -33, -1) / 16)
@@ -69,7 +68,7 @@ def _joint_cutoffs(p, y, counts, penalty, max_drop):
     """Best improving single-coordinate moves, starting from ordinary argmax."""
     rows = np.arange(len(y))
     cutoffs = np.ones(len(counts))
-    minimum = (p.argmax(axis=1) == y).sum() - max_drop * len(y)
+    baseline = (p.argmax(axis=1) == y).sum()
     squares = np.log(_GRID) ** 2
     # A larger penalty makes even the smallest nonzero move cost more than
     # the entire range of macro F1. Avoid overflow for extreme strengths.
@@ -88,7 +87,9 @@ def _joint_cutoffs(p, y, counts, penalty, max_drop):
             f1, correct = _sweep(y, counts, p[:, k], k, rival, rival_score)
             cost = (norm.sum() - norm[k] + squares) / len(counts)
             objective = f1 - penalty * cost
-            objective[correct < minimum] = -np.inf
+            # Compare the lost fraction directly. Multiplying the budget by
+            # the row count can round just below an allowed whole-row loss.
+            objective[(baseline - correct) / len(y) > max_drop] = -np.inf
             current = objective[_GRID == cutoffs[k]].item()
             # Break ties by accuracy, then smaller log adjustments and class order.
             i = np.lexsort((cost, -correct, -objective))[0]
@@ -127,6 +128,8 @@ class MulticlassDecisionThreshold:
 
     @thresholds.setter
     def thresholds(self, values):
+        if np.ma.is_masked(values):
+            raise ValueError("Thresholds must not contain masked values.")
         if isinstance(values, pd.Series):
             values = values.iloc[_probability_order(values.index, self.classes_)]
         raw = np.asarray(values, dtype=object)
@@ -154,28 +157,20 @@ class MulticlassDecisionThreshold:
         return self.classes_[(self.predict_proba(X) / self._thresholds).argmax(axis=1)]
 
     def _validation(self, X, y):
-        if isinstance(X, TabTensor):
-            if X.support_rows not in (None, len(X)):
-                raise ValueError("Validation rows must not include a query suffix.")
-            if isinstance(y, pd.Series) and not X.index.equals(y.index):
-                raise ValueError("Validation label index must match X in order.")
+        if not isinstance(X, OOFResult):
+            return validation_data(self._checked, X, y)
+        if X.classes is None:
+            raise ValueError("Expected classification OOF predictions.")
+        _check_fits(self._checked._members)
+        if np.ma.is_masked(self.classifier.classes_) or not np.array_equal(
+            self.classes_, self.classifier.classes_
+        ):
+            raise ValueError("Classifier class order changed. Rebuild the rule.")
         _index(X, y)
-        if isinstance(X, OOFResult):
-            if X.classes is None:
-                raise ValueError("Expected classification OOF predictions.")
-            _check_fits(self._checked._members)
-            if not np.array_equal(self.classes_, self.classifier.classes_):
-                raise ValueError("Classifier class order changed. Rebuild the rule.")
-            # Keep borderline scores identical to the direct validation path.
-            labels, p, classes, _ = _outputs(y, X, None, normalize=False)
-            order = _probability_order(pd.Index(classes), self.classes_)
-            return p[:, order], labels
-        labels = label_vector(y, "Validation labels")
-        if len(labels) != len(X):
-            raise ValueError("Validation labels must match the rows of X.")
-        if set(labels) != set(self.classes_):
-            raise ValueError("Validation labels must cover every fitted class.")
-        return self.predict_proba(X), labels
+        # Reorder both columns and encoded targets into fitted class order.
+        _, p, classes, ids = _outputs(y, X, None, normalize=False)
+        order = _probability_order(pd.Index(classes), self.classes_)
+        return p[:, order], np.argsort(order)[ids]
 
     def tune(
         self, X, y, *, strategy="ovr", regularization=0.02, max_accuracy_drop=0.005
@@ -206,9 +201,7 @@ class MulticlassDecisionThreshold:
                     f"Only strategy='{required}' accepts non-default {name}."
                 )
 
-        p, labels = self._validation(X, y)
-        lookup = {label: i for i, label in enumerate(self.classes_)}
-        ids = np.array([lookup[label] for label in labels])
+        p, ids = self._validation(X, y)
         counts = np.bincount(ids, minlength=len(self.classes_))
         if not counts.all():
             raise ValueError("Validation labels must cover every fitted class.")

@@ -77,7 +77,9 @@ print(rule.thresholds_)
 
 - Supply every fitted class and one label per row, in the same order.
   Named probability columns are aligned by class. Pandas indices must match.
-  Partial OOF predictions are rejected.
+  Partial OOF predictions, masked labels, masked fold IDs and masked
+  probabilities are rejected. For validation with a `TabTensor`, pass
+  validation rows alone. A joint table with a query suffix is rejected.
 - Keep preprocessing, resampling and calibration inside each training fold.
   Split repeated entities together and respect time order when applicable.
   Neither raw arrays nor stored fold IDs prove that training excluded the
