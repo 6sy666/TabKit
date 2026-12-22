@@ -6,9 +6,11 @@ import torch
 
 from ...context import CacheBlock, MemberBatchContext
 from ...task import ClassificationPrediction, RegressionPrediction, TabSchema
+from .._lightpfn_shared.batching import LightPFNQueryMixin
 from .._lightpfn_shared.classification import configure_class_pooling
 from .._lightpfn_shared.tensor_query import encode_query, predict_members
 from .._numerical_support import ManyClassSupport
+from .device import resolve_device
 from .ensemble.regression import LightPFNRegressor
 from .ensemble.classification import LightPFNClassifier
 
@@ -78,7 +80,7 @@ class Classifier:
             self.estimator.to(device)
 
 
-class LightPFNMemberCache(MemberBatchContext):
+class LightPFNMemberCache(LightPFNQueryMixin, MemberBatchContext):
     """Stage one fitted estimator's column and ICL tensors for the duration of its query."""
 
     device_queries = True
@@ -122,7 +124,7 @@ class LightPFNMemberCache(MemberBatchContext):
         self.fitted.move_with_owner(device)
         super().move_cache(device)
 
-    def predict_tensor(self, frame):
+    def _predict_tensor(self, frame):
         from .layers.network import Context
 
         values = encode_query(self.fitted.model.schema_.tensor_query(frame), self.engine)
@@ -162,8 +164,28 @@ class LightPFNMemberCache(MemberBatchContext):
             else:
                 self.engine.__dict__.pop("ctx_", None)
 
-    def predict(self, frame, **options):
-        return self._run(frame, False, options)
 
-    def predict_point(self, frame):
-        return self._run(frame, True, {})
+def build_ensemble(head, options):
+    """Bind the configured member transforms and task decoder to the network."""
+    options["device"] = resolve_device(options["device"])
+    limit = options.pop("estimator_batch_size", head.config.estimator_batch_size)
+    if limit == "auto":
+        limit = None
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("member_batch_size must be a positive integer or 'auto'")
+    if head.config.task == "classification":
+        return Classifier(head, options, limit)
+    if limit is not None and limit < options["n_estimators"]:
+        raise ValueError(
+            "LightPFN regression encodes its target transforms in one member group"
+        )
+    backend = Regressor(model=head.network, **options)
+    backend.member_policy = head.config.postprocessing
+    return backend
+
+
+def cache_members(head, state, *, stream_from_cpu):
+    """Wrap reusable member state in the shared cache lifecycle."""
+    if head.task == "classification" and state.model.backend_.coded:
+        return None
+    return LightPFNMemberCache(head, state, stream_from_cpu=stream_from_cpu)

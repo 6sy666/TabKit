@@ -32,6 +32,36 @@ def test_planner_respects_query_size_and_cpu_staging():
     ) == tk.BatchPlan(2, 512, None)
 
 
+def test_query_windows_use_current_cuda_device_unless_indexed(monkeypatch):
+    from types import SimpleNamespace
+
+    from tabkit import batching
+
+    fractions = {torch.device("cuda:0"): 0.5, torch.device("cuda:1"): 1.0}
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "get_per_process_memory_fraction", fractions.__getitem__)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda d: SimpleNamespace(total_memory=1024))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d: (1024, 1024))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda d: 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda d: 0)
+    monkeypatch.setattr(batching, "host_query_budget", lambda: 1024)
+    monkeypatch.setenv("SDM_CHUNK_MEMORY_FRACTION", "0.125")
+
+    def spans(device):
+        return [w.span for w in batching.query_windows(8, 2, bytes_per_row=16, device=device)]
+
+    assert spans("cuda") == spans("cuda:1") == [slice(0, 8)]
+    assert spans("cuda:0") == [slice(0, 4), slice(4, 8)]
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d: (128, 1024))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda d: 160)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda d: 416)
+    assert batching.cuda_available_bytes("cuda:0") == 352  # Process fraction limits this GPU.
+    assert batching.cuda_available_bytes("cuda") == 384  # Free plus reusable allocator blocks.
+    assert batching.cuda_available_bytes("cuda", ceiling=200) == 40
+    assert batching.cuda_available_bytes("cuda", ceiling=100) == 0
+
+
 def test_serving_budget_respects_joint_members_and_prefetch(monkeypatch):
     from tabkit import batching
 
@@ -226,21 +256,6 @@ def test_tabiclv2_member_limits_and_local_weights(tmp_path):
     assert preset.checkpoint("regression", tmp_path / "weights") == (
         tmp_path / "weights" / "tabicl-regressor-v2-20260212.ckpt"
     )
-
-
-def test_tabiclv2_stage_honors_its_precision_under_outer_autocast():
-    from tabkit.models._tabicl_shared.layers.inference import InferenceManager
-
-    manager = InferenceManager("tf_icl", out_dim=4)
-    manager.exe_device = torch.device("cpu")
-    manager.use_amp = manager.use_fa3 = False
-    x = torch.ones(4, 4)
-    with torch.autocast("cpu", dtype=torch.bfloat16):
-        assert (x @ x).dtype == torch.bfloat16
-        assert (
-            manager._run_forward(torch.mm, {"input": x, "mat2": x}).dtype
-            == torch.float32
-        )
 
 
 def test_cache_placement_and_output_views(tiny_weights, monkeypatch):

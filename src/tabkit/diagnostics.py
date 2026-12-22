@@ -33,6 +33,7 @@ def _prediction_counts(batches, transfers):
         "member_staging_reuses": transfers.staging_reuses,
         "query_batches": len(batches),
         "query_rows": sum(batch["query_rows"] for batch in batches),
+        "query_oom_retries": sum(batch.get("query_oom_retries", 0) for batch in batches),
     }
 
 
@@ -69,7 +70,7 @@ def _inference_settings(head, context, cache_device, plan):
         context_kind=context.kind if context is not None else "raw",
         cache_device=cache_device,
         num_estimators=getattr(config, "num_estimators", None),
-        cache_traversal=getattr(config, "cache_traversal", None),
+        cache_traversal=getattr(context, "window_traversal", None) or getattr(config, "cache_traversal", None),
         kv_cache_dtype=getattr(config, "kv_cache_dtype", "native"),
         attention_backend=getattr(config, "attention_backend", None),
         fp8_min_context=getattr(config, "fp8_min_context", None),

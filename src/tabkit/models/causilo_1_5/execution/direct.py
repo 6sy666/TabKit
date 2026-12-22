@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-import gc
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from functools import partial
 from threading import Lock
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
 
+from ....batching import predict_chunks as _predict_chunks
 from ....member_cache import context_groups, iter_group_queries
 from ..nn.layers.scaling import reuse_length_gains
 from ..nn.model_config import COLUMN_LATENTS
@@ -20,12 +21,13 @@ from .quantiles import regression_stats
 
 if TYPE_CHECKING:
     from ..data.dataset import FeatureTable, PreparedDataset
-    from ..nn.model import Model
+    from ..modeling_causilo_1_5 import Causilo15Network
     from .cache import ContextCache
 
 _ENSEMBLE_BATCH_SIZE = 8
 _FLOAT32_BYTES = np.dtype(np.float32).itemsize
-_Chunk = TypeVar("_Chunk")
+# This runner also tiles host-side query preparation and member batches.
+predict_chunks = partial(_predict_chunks, retry_if=is_allocation_error)
 
 
 def concatenate_parts(parts: list[np.ndarray], *, axis: int) -> np.ndarray:
@@ -50,30 +52,6 @@ def _host_output(output, finish=None) -> np.ndarray | ReducedMean:
     return output.float().cpu().numpy()
 
 
-def predict_chunks(
-    predict_chunk: Callable[[slice], _Chunk], *, rows: int, batch_size: int, device: torch.device,
-) -> Iterator[_Chunk]:
-    """Retry allocation failures at the same offset with a smaller batch."""
-    start = 0
-    while start < rows:
-        section = slice(start, min(rows, start + batch_size))
-        try:
-            result = predict_chunk(section)
-        except (MemoryError, RuntimeError) as exc:
-            if section.stop - start <= 1 or not is_allocation_error(exc):
-                raise
-        else:
-            yield result
-            del result
-            start = section.stop
-            continue
-        gc.collect()
-        if device.type == "cuda":
-            with torch.cuda.device(device):
-                torch.cuda.empty_cache()
-        batch_size = (section.stop - start) // 2
-
-
 class PredictionLock:
     """Share synchronization across runners, recreating an unlocked lock on load."""
 
@@ -88,7 +66,7 @@ class EnsembleRunner:
     """Run ordered, bounded groups of ensemble members on the selected device."""
 
     def __init__(
-        self, model: Model, device: torch.device, frequencies=None, *, memory_budget_bytes=None,
+        self, model: Causilo15Network, device: torch.device, frequencies=None, *, memory_budget_bytes=None,
         prediction_lock=None, member_batch_limit=_ENSEMBLE_BATCH_SIZE,
     ):
         from ..nn.frequency import FrequencyWeights

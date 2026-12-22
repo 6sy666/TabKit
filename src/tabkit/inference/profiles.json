@@ -59,11 +59,7 @@
     "TabAbax": {
       "num_estimators": 8,
       "validation_context": "support",
-      "context_options": {
-        "recipe": "official"
-      },
-      "member_batch_size": null,
-      "query_batch_size": null
+      "cache_traversal": "member_first"
     },
     "TabH2O": {
       "cache_mode": "auto",
@@ -76,6 +72,7 @@
       "query_batch_size": null
     },
     "LightPFN-2": {
+      "cache_traversal": "member_first",
       "num_estimators": 8,
       "validation_context": "support",
       "context_options": {"recipe": "official", "cache_context": false},
@@ -83,6 +80,7 @@
       "member_batch_size": null
     },
     "LightPFN": {
+      "cache_traversal": "member_first",
       "num_estimators": {
         "classification": 4,
         "regression": 2
@@ -227,6 +225,7 @@
       "validation_context": "support"
     },
     "Seldon-Mini": {
+      "cache_traversal": "member_first",
       "refit_member_batch_size": null,
       "num_estimators": 4,
       "cache_mode": "auto",
@@ -235,6 +234,7 @@
       }
     },
     "Seldon": {
+      "cache_traversal": "member_first",
       "refit_member_batch_size": null,
       "num_estimators": {
         "classification": 8,
@@ -286,13 +286,11 @@
       "member_batch_size": 1
     },
     "TabPFN-3.5": {
-      "refit_member_batch_size": 1,
       "num_estimators": "checkpoint",
       "validation_context": "support",
       "cache_mode": "auto"
     },
     "TabPFN-3.5-Fast": {
-      "refit_member_batch_size": 1,
       "num_estimators": "checkpoint",
       "validation_context": "support",
       "cache_mode": "auto"
@@ -328,6 +326,7 @@
       }
     },
     "TabICL": {
+      "cache_traversal": "member_first",
       "forward_numerics": "tabicl",
       "num_estimators": {
         "classification": 32,
@@ -335,32 +334,17 @@
         "at_or_above": 1
       },
       "validation_context": "support",
-      "context_options": {
-        "use_temp_offload": true,
-        "inference_config": {
-          "COL_CONFIG": {
-            "cpu_safety_factor": 0.75
-          }
-        }
-      },
       "member_batch_size": null,
       "cache_mode": "auto"
     },
     "TabICLv2": {
+      "cache_traversal": "member_first",
       "forward_numerics": "tabicl",
       "num_estimators": {
         "classification": 8,
         "regression": 8,
         "min_rows": 700000,
         "at_or_above": 1
-      },
-      "context_options": {
-        "use_temp_offload": true,
-        "inference_config": {
-          "COL_CONFIG": {
-            "cpu_safety_factor": 0.75
-          }
-        }
       },
       "validation_context": "support",
       "cache_mode": "auto"
@@ -372,6 +356,7 @@
       "validation_context": "support"
     },
     "Causilo-1.5": {
+      "cache_traversal": "member_first",
       "cache_mode": "auto",
       "num_estimators": {
         "classification": 4,

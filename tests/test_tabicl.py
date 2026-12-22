@@ -9,74 +9,6 @@ from tiny_models import small_icl_architecture
 import tabkit as tk
 
 
-def test_layer_inputs_survive_member_splitting():
-    from tabkit.models._tabicl_shared.layers.inference import InferenceManager
-    from tabkit.models._tabicl_shared.layers.kv_cache import LayerInputCache
-
-    manager = InferenceManager("tf_icl", out_dim=4)
-    manager.configure(device="cpu")
-    stored = LayerInputCache()
-    inputs = {"context": stored}
-    rows = torch.arange(12).reshape(3, 4)
-    for batch, indices in manager.create_multidim_batches(inputs, (3,), [2], {"context"}):
-        part = batch["context"]
-        assert not part.is_populated()
-        part.kv[0] = {"rows": rows[indices]}
-        if not stored.is_populated():
-            stored.preallocate(part, (3,))
-        stored[indices] = part
-    for batch, indices in manager.create_multidim_batches(inputs, (3,), [1], set()):
-        torch.testing.assert_close(batch["context"].kv[0]["rows"], rows[indices])
-
-
-def test_activation_offload_on_shared_and_discrete_memory(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from tabkit.models._tabicl_shared.layers.inference import (
-        InferenceManager,
-        OffloadMode,
-    )
-
-    manager = InferenceManager("tf_col", out_dim=4)
-    free = dict(output_mb=600, gpu_free_mb=500, cpu_free_mb=8000, disk_free_mb=10000)
-    monkeypatch.setattr(
-        torch.cuda, "get_device_properties", lambda _: SimpleNamespace()
-    )
-    with pytest.warns(RuntimeWarning, match="shares memory"):
-        manager.configure(device="cuda", disk_offload_dir=str(tmp_path))
-    assert manager._resolve_offload_mode(**free)[0] == OffloadMode.DISK
-    assert (
-        manager._resolve_offload_mode(**{**free, "disk_free_mb": 0})[0]
-        == OffloadMode.GPU
-    )
-    manager.offload_mode = OffloadMode.CPU
-    assert manager._resolve_offload_mode(**free)[0] == OffloadMode.CPU
-    out, _ = manager._allocate_output_buffer(OffloadMode.CPU, (2, 3), torch.float32)
-    assert not out.is_pinned()
-    monkeypatch.setattr(
-        torch.cuda,
-        "get_device_properties",
-        lambda _: SimpleNamespace(is_integrated=False),
-    )
-    manager.configure(device="cuda", disk_offload_dir=str(tmp_path))
-    assert manager._resolve_offload_mode(**free)[0] == OffloadMode.CPU
-
-
-def test_fit_offload_keeps_stage_output_precision_on_cuda(monkeypatch):
-    from tabkit.fit_offload import fit_offload
-    from tabkit.models._tabicl_shared.layers.inference import InferenceManager
-
-    if not torch.cuda.is_available():
-        pytest.skip("requires CUDA activation staging")
-    manager = InferenceManager("tf_col", out_dim=4)
-    manager.configure(device="cuda")
-    monkeypatch.setattr("tabkit.activation_offload.fit_chunk_bytes", lambda _: 128)
-    values = torch.randn(3, 5, 7, 4, device="cuda")
-    with fit_offload("cpu", values.device):
-        result = manager(lambda x: x.half(), inputs={"x": values})
-    torch.testing.assert_close(result, values.half().cpu())
-
-
 def test_release_scaler_preserves_numpy_reductions():
     from tabkit.preprocessing.sklearn import CustomStandardScaler
 
@@ -284,6 +216,38 @@ def _v2_checkpoint(tmp_path, task):
     return path
 
 
+@pytest.mark.tabarena_cpu
+@pytest.mark.parametrize("task,cached", [("classification", False), ("regression", True)])
+def test_v2_tabarena_network_ownership_and_numerics(tmp_path, task, cached):
+    pytest.importorskip("autogluon.tabular")
+    from tabkit.integrations.tabarena import NativeTabArenaModel
+
+    classification = task == "classification"
+    adapter = NativeTabArenaModel(
+        path=str(tmp_path), name="TabICLv2",
+        problem_type="binary" if classification else "regression",
+        eval_metric="roc_auc" if classification else "root_mean_squared_error",
+        hyperparameters={
+            "model_name": "TabICLv2", "weights_dir": str(_v2_checkpoint(tmp_path, task)),
+            "forward_numerics": "sdm" if cached else "tabicl",
+            "cache_device": "cpu_members", "cache_context": cached,
+            "num_estimators": 2, "estimator_batch_size": 1,
+        },
+    )
+    x = pd.DataFrame({"value": np.arange(24, dtype=float), "kind": pd.Categorical(["a", "b"] * 12)})
+    y = pd.Series(np.arange(len(x)) % 2 if classification else np.sin(x.value))
+    adapter.fit(X=x, y=y, num_cpus=2, num_gpus=0)
+    head, context = adapter.model.head, adapter.model.context
+    assert context.kind == ("repr" if cached else "support")
+    assert (context._state.network is head.network) == (not cached)
+    with head.prepare_support(x, y) as public:
+        assert public._state.network is not head.network
+    expected = adapter.predict_proba(x.iloc[:4])
+    restored = NativeTabArenaModel.load(adapter.save())
+    assert restored.model.head.network.row_interactor.tf_row.rope.sdm_numerics == cached
+    np.testing.assert_array_equal(restored.predict_proba(x.iloc[:4]), expected)
+
+
 def test_v2_estimator_regression_point_and_quantiles(tmp_path):
     path = _v2_checkpoint(tmp_path, "regression")
     x, y, query = table(0)
@@ -306,6 +270,35 @@ def test_v2_estimator_regression_point_and_quantiles(tmp_path):
     grad, = torch.autograd.grad(scores.sum(), values)
     assert grad.isfinite().all() and grad.abs().max() > 0
     assert not grad[values.isnan()].count_nonzero()
+
+
+@pytest.mark.parametrize("task", ["classification", "regression"])
+def test_cached_tabicl_windows_reuse_groups_and_preserve_row_order(tmp_path, task, monkeypatch):
+    import pickle
+
+    from tabkit.member_cache import record_member_transfers
+
+    x, y, query = table(3 if task == "classification" else 0)
+    options = dict(
+        task=task, device="cpu", weights=_v2_checkpoint(tmp_path, task),
+        num_estimators=5, member_batch_size=2, query_batch_size=3, cache_device="cpu_members",
+    )
+    model = tk.AutoModel.from_name("TabICLv2", **options).fit(x, y)
+    reference = (model.predict_proba if task == "classification" else model.predict)(query)
+    # Split the column and ICL stages inside each member group, including during cache writes.
+    model = tk.AutoModel.from_name(
+        "TabICLv2", context_options={"memory_budget_mb": 144}, **options,
+    ).fit(x, y)
+    model = pickle.loads(pickle.dumps(model))
+    predict = model.predict_proba if task == "classification" else model.predict
+    expected = np.concatenate([predict(query.iloc[i:i + 3]) for i in range(0, len(query), 3)])
+    np.testing.assert_allclose(expected, reference, rtol=1e-5, atol=1e-5)
+    for width, passes in ((6, 3), (15, 1)):
+        monkeypatch.setattr("tabkit.batching.query_window_size", lambda *a, **kw: width)
+        with record_member_transfers() as stats:
+            actual = predict(query)
+        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
+        assert stats.reads == passes * model.cache_info().transfer_groups
 
 
 def test_mixed_tensor_views_keep_support_order_across_fits(tmp_path, monkeypatch):

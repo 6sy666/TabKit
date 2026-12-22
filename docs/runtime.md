@@ -6,6 +6,7 @@ Start with the defaults and trace one prediction. The trace shows what actually 
 |---|---|
 | What stays in memory? | [Cache contents and placement](#cache-contents-and-placement) |
 | How can I reduce peak GPU memory during fit? | [Fit workspaces](#fit-workspaces) |
+| How much training context does each member see? | [Large training tables](#large-training-tables) |
 | How many members and rows run together? | [Batching](#batching) and [transfers](#planned-versus-actual-transfers) |
 | Did a layer use FP8 or SDPA? | [Attention and KV storage](#attention-compute-and-kv-storage) |
 | Which operators used Triton? | [Operator backends](#operator-backends) |
@@ -36,6 +37,7 @@ Before fitting, `tk.model_info(name)["native"]["inference_profile"]` describes t
 | `model_name`, `task` | Canonical variant and task |
 | `input_rows`, `input_features` | Shape entering shared inference |
 | `context_selection`, `context_input`, `context_rows`, `context_features` | Support selection, input type and shape after shared processing |
+| `member_context_rows` | Training rows per member for families with an independent row budget |
 | `num_estimators`, `effective_members` | Requested members and fitted views. Additional rounds can create more views. |
 | `member_features` | Width per view after family expansion, truncation or padding. May be `None` before the layout is known. |
 | `query_stages` | [Reusable input stages](processing.md#reuse-fitted-inputs) available for this fit |
@@ -98,6 +100,23 @@ Kumo, Seldon, TabFM, TabICL, TabICLv2 and Lattice support this option during cac
 
 The reported size covers the largest single host workspace. Allow extra RAM for the input, staging buffers and any CPU cache. Transfers can slow fitting, and changes in batch shape can affect mixed-precision rounding. Leave the default in place when GPU memory is sufficient.
 
+### Large training tables
+
+Kumo (Small, Medium and Large), Seldon (Mini and standard), Causilo-1.5 and TabSil-1.5 default to `max_context=200_000` in the table API. Smaller tables use all eligible training rows. Above the limit, each member draws its own sample without replacement. Samples can overlap across members. A fixed `seed` reproduces the draws across different member groups and query batches. Classification retains at least one example of each class, so the limit must cover all classes.
+
+```python
+model = tk.AutoModel.from_name(
+    "Kumo-Large", task="regression", seed=42, max_context=200_000,
+    cache_device="cpu_members", cache_traversal="member_first",
+)
+model.fit(X_train, y_train)
+info = model.inference_info()
+print(info["context_rows"], info["member_context_rows"])
+predictions = model.predict(X_test)
+```
+
+A shared `context_selector` runs first. `context_indices_` describes that shared selection. The member budget limits the rows sent to the network, while shared schema and encoding steps can still inspect the full selected table. Query rows never count toward the limit. Attention readout requires a common support order and is unavailable when members use different rows. Lower `max_context` to reduce cache size and attention work. Kumo accepts at most 200,000 rows per member. Other families retain their own context policies.
+
 ### Batching
 
 | Control | Capability to check | Effect |
@@ -106,7 +125,43 @@ The reported size covers the largest single host workspace. Allow extra RAM for 
 | `query_batch_size` | `native["independent_queries"]` | Limit query rows when independent batching is safe |
 | `memory_budget_bytes` | `model.inference_info()` | Bound the planner's estimate. Actual peak memory depends on tensors and kernels. |
 
-Check `independent_queries` before splitting a request. EXAONE-Tabular, Nori, OrionMSP, SAP-RPT-OSS, TabAbax, TabH2O, TabSwift and Xiaomi-TabLDM manage their own batches. Xiaomi-TabLDM detects missing columns across a batch and some EXAONE transforms depend on its length. Custom steps must also preserve row independence.
+Check `independent_queries` before splitting a request. EXAONE-Tabular, Nori, OrionMSP, SAP-RPT-OSS, TabH2O, TabSwift and Xiaomi-TabLDM manage their own batches. Xiaomi-TabLDM detects missing columns across a batch and some EXAONE transforms depend on its length. Custom steps must also preserve row independence.
+
+#### Encoder stage memory
+
+TabICL, TabICLv2, Xiaomi-TabLDM, TabAbax, OrionMSP and Lattice share [stage settings and scheduling](../src/tabkit/stage_batching.py) for column, row and ICL work. Each stage targets the CUDA operation budget (`SDM_CHUNK_MEMORY_FRACTION`, default 5% of the process allowance) or 1,024 MiB on other devices. Set `context_options={"memory_budget_mb": 2048}` to override the target. Temporary activations count toward this estimate. Stage outputs, model weights and fitted caches need additional memory.
+
+Use `context_options["inference_config"]` to override `COL_CONFIG`, `ROW_CONFIG` or `ICL_CONFIG` separately. For example, `{"ROW_CONFIG": {"memory_budget_mb": 512}}` changes only the row encoder. A positive `max_batch_cells` sets an additional limit for independent sequences. Lattice defaults to 2 million cells each for column and row work and splits its interleaved blocks along the independent axis.
+
+Column outputs stay on the execution device by default. Set `context_options={"offload_mode": "cpu"}` or specify `"disk"` with `disk_offload_dir`. For fit-only placement on families listed by `tk.list_models(requires="fit_offload")`, use `fit(..., offload="cpu")`. These options affect intermediate activations. Use `cache_device` to place the fitted context used by future predictions.
+
+TabAbax uses the same selected training rows and columns for validation and refit. Refit keeps both column passes and the ICL projections in each member group. Use `context_selector` to limit training rows explicitly. The stage budget only changes how the network processes those rows.
+
+#### Reusing a member group
+
+With `cache_traversal="member_first"`, a staged group serves several query batches before the next group loads. `query_first` processes all members for each batch. Both preserve query order. Reuse ends with the prediction request.
+
+TabICL, TabICLv2, TabAbax and both LightPFN generations use member-first traversal for fixed groups with `cpu_members`. For example, five groups serving seven batches in one window need five group transfers instead of 35. A joint regression head can already fit in one group. Hierarchies and LightPFN-2's auxiliary multiclass heads keep their own query schedules. Check `model.inference_info()["cache_traversal"]` after fitting to see the schedule for that layout.
+
+TabPFN-3.5 and TabPFN-3.5-Fast batch adjacent members with matching preprocessed shapes in one forward per group during cache construction and one per group per query batch during prediction. Automatic grouping respects the device budget and the checkpoint limits for a multi-member forward (32,768 rows and 768,000,000 cells by default). Large tables can fall back to one member per group. Set `member_batch_size=1` to run cached members individually.
+
+The shared window planner estimates the bytes needed for each row of temporary inputs and scores. It limits the window to a quarter of available host RAM, including container limits. Windows holding CUDA tensors also respect a quarter of available device memory and the per-operation ceiling (`SDM_CHUNK_MEMORY_FRACTION`, default 5% of the process allowance). The smallest limit wins.
+
+Each window covers whole query batches, with at least one batch even under memory pressure. Long requests can reload groups across windows. Changing the window size preserves the forward batch limit and the final partial batch. Check the transfer counters below to measure actual movement.
+
+### CUDA memory recovery
+
+The CUDA planner counts free memory and reusable allocator blocks, subject to the process allocation limit. Each family estimates work from its own tensor shapes. TabPFN-3 and 3.5 can shrink column and row tiles independently. Causilo-1.5 keeps completed tiles when retrying its recomputation path.
+
+The same [batching helpers](../src/tabkit/batching.py) can split different axes. TabSwift regression retries the failed member group. FTFM can move its support grid to the CPU and shrink row tiles. EXAONE splits members and query rows after preprocessing so a retry keeps the original features. LimiX-2 retains every member and polynomial feature when reducing the query batch. A failed single row or member propagates the error.
+
+During cache construction, TabPFN-3.5, Fast and Lattice can halve the member group size after a CUDA out-of-memory error. They keep completed members and propagate the error if a single member cannot fit.
+
+For models with independent query rows, the table estimator and the native TabArena adapter retry a failed prediction forward at half the query batch size after a CUDA out-of-memory error. The smaller limit lasts for the rest of that request. A new request starts with its normal plan. If one row still fails, the error propagates.
+
+Caller-managed batches keep completed rows. A model that owns the inner loop replays the current forward with a smaller row limit, so it can still share each staged member group across query chunks. The shared retry keeps the fitted context and ensemble intact. Smaller batches can change floating-point rounding.
+
+The table-level query retry excludes fitting, differentiable prediction, member observations, embeddings and attention readout. In `tk.record_inference()`, `trace.metrics()["query_oom_retries"]` counts table-level retries and `trace.batches` reports `retry_query_batch_size` on affected batches. Models can also recover internally before an error reaches the table runtime. These internal retries are outside the counter.
 
 ### Planned versus actual transfers
 

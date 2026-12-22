@@ -1,5 +1,6 @@
 """Workspace estimates and batch plans shared by table inference and benchmarks."""
 
+import gc
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -7,10 +8,69 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 import torch
+from torch.utils._pytree import tree_map
+
+from ._cgroup_memory import host_memory_budget as host_query_budget
+
+
+def _budget_device(device):
+    """The CUDA allocator requires an explicit index for its per-process limit."""
+    if isinstance(device, str):
+        device = torch.device(device)
+    if isinstance(device, torch.device) and device.type == "cuda" and device.index is None:
+        return torch.device("cuda", torch.cuda.current_device())
+    return device
+
+
+@dataclass(frozen=True)
+class CudaMemoryBudget:
+    """One snapshot for planners that price persistent and temporary allocations separately."""
+
+    limit: int
+    allocated: int
+    reserved: int
+    free: int
+
+    @property
+    def available(self):
+        return max(0, self.limit - self.allocated)
+
+
+def cuda_memory_budget(device, *, ceiling=None):
+    """Count free and reusable allocator blocks within both allocation limits."""
+    device = _budget_device(device)
+    free, total = torch.cuda.mem_get_info(device)
+    allocated = torch.cuda.memory_allocated(device)
+    reserved = torch.cuda.memory_reserved(device)
+    allowed = int(total * torch.cuda.get_per_process_memory_fraction(device))
+    if ceiling is not None:
+        allowed = min(allowed, ceiling)
+    limit = min(allowed, free + max(allocated, reserved))
+    return CudaMemoryBudget(limit, allocated, reserved, free)
+
+
+def cuda_available_bytes(device, *, ceiling=None):
+    """Reclaimable bytes remaining after the process's live allocations."""
+    return cuda_memory_budget(device, ceiling=ceiling).available
+
+
+def transformer_workspace_per_token(width, element_bytes):
+    """Approximate a row or column block's live activations, including FP32 temporaries."""
+    return (15 if element_bytes <= 2 else 8) * width * element_bytes
+
+
+def batch_capacity(items, bytes_per_item, budget, *, balanced=False):
+    """Fit independent items in a byte or cell budget. A single item is indivisible."""
+    capacity = max(1, min(items, budget // max(1, bytes_per_item)))
+    if balanced and capacity < items:
+        groups = -(-items // capacity)
+        return -(-items // groups)
+    return capacity
 
 
 def chunk_memory_limit(device):
-    """CUDA workspace budget per operation in the Kumo and Seldon recipes."""
+    """CUDA workspace ceiling for a single operation or score window."""
+    device = _budget_device(device)
     return int(
         torch.cuda.get_device_properties(device).total_memory
         * torch.cuda.get_per_process_memory_fraction(device)
@@ -40,8 +100,130 @@ def request_batch_rows():
     return _request_batch_rows.get()
 
 
-def query_window_size(batch_rows, bytes_per_row, *, max_bytes):
-    """Fit whole query batches in the temporary workspace for member-first traversal."""
+def run_with_oom_backoff(run, size, *, device, retry_if=None, on_retry=None, max_attempts=None):
+    """Retry the same work at half width, returning its result and successful width.
+
+    The caller owns the row offset. Only explicit allocation failures are recoverable.
+    Families with host-side work can opt in to their own allocation error check.
+    """
+    if size < 1:
+        raise ValueError("Batch size must be positive")
+    if max_attempts is not None and max_attempts < 1:
+        raise ValueError("max_attempts must be positive")
+    attempts = 0
+    while True:
+        attempts += 1
+        try:
+            return run(size), size
+        except (RuntimeError, MemoryError) as error:
+            if retry_if is None:
+                retry = device.type == "cuda" and isinstance(error, torch.cuda.OutOfMemoryError)
+            else:
+                retry = retry_if(error)
+            if not retry or size <= 1 or (max_attempts is not None and attempts >= max_attempts):
+                raise
+        # Leave the exception scope first so the traceback releases its tensors.
+        gc.collect()
+        if device.type == "cuda":
+            with torch.cuda.device(device):
+                torch.cuda.empty_cache()
+        elif device.type == "mps":
+            torch.mps.empty_cache()
+        size //= 2
+        if on_retry is not None:
+            on_retry(size)
+
+
+def predict_chunks(predict_chunk, *, rows, batch_size, device, retry_if=None, on_retry=None):
+    """Keep completed slices and use the reduced width for the remaining rows."""
+    start = 0
+    while start < rows:
+        result, batch_size = run_with_oom_backoff(
+            lambda size: predict_chunk(slice(start, start + size)),
+            min(batch_size, rows - start),
+            device=device,
+            retry_if=retry_if,
+            on_retry=on_retry,
+        )
+        yield result
+        del result
+        start += batch_size
+
+
+def forward_in_chunks(forward, *, rows, batch_size, device, dim=0, retry_if=None):
+    """Concatenate matching tensor outputs without copying an unsplit result."""
+    if rows == 0:
+        return forward(slice(0, 0))
+    parts = list(predict_chunks(
+        forward, rows=rows, batch_size=batch_size, device=device, retry_if=retry_if,
+    ))
+    if len(parts) == 1:
+        return parts[0]
+    return tree_map(lambda *values: torch.cat(values, dim=dim), *parts)
+
+
+@dataclass
+class QueryRequest:
+    """Share a smaller forward limit across outer batches of one prediction only."""
+
+    internal_batch_size: int | None = None
+    retry_limit: int | None = None
+
+    def predict(self, forward, query, *, internal, device, record):
+        from .task import concatenate_predictions
+
+        def record_retry(size):
+            self.retry_limit = size
+            if record is not None:
+                record["query_oom_retries"] = record.get("query_oom_retries", 0) + 1
+                record["retry_query_batch_size"] = size
+
+        rows = len(query)
+        limit = self.retry_limit or internal or rows
+        if self.retry_limit is not None and record is not None:
+            record["retry_query_batch_size"] = self.retry_limit
+        if internal is not None:
+            # A member-first forward owns the loop. Reduce its actual batch
+            # width while keeping all rows available for one cache traversal.
+            def predict_window(size):
+                return forward(query, size if self.retry_limit else self.internal_batch_size)
+
+            result, _ = run_with_oom_backoff(
+                predict_window, min(limit, rows),
+                device=device, on_retry=record_retry,
+            )
+            return result
+
+        def predict_part(section):
+            part = query
+            if section.stop - section.start < rows:
+                part = getattr(query, "iloc", query)[section]
+            return forward(part, None)
+
+        parts = predict_chunks(
+            predict_part, rows=rows, batch_size=limit, device=device, on_retry=record_retry,
+        )
+        return concatenate_predictions(list(parts))
+
+
+def query_window_budget(device=None):
+    """Bound intermediate inputs and scores, leaving room for the next forward.
+
+    Host windows respect container headroom. Windows that also retain device
+    tensors share the per-operation CUDA limit and at most a quarter of usable
+    device memory. The forward and staging slots have a separate batch plan.
+    """
+    budget = host_query_budget()
+    if device is not None and torch.device(device).type == "cuda":
+        device = torch.device(device)
+        budget = min(budget, workspace_budget(device, None) // 2, chunk_memory_limit(device))
+    return budget
+
+
+def query_window_size(batch_rows, bytes_per_row, *, device=None, max_bytes=None):
+    """Round the budget down to whole batches, keeping at least one forward."""
+    if max_bytes is None:
+        max_bytes = query_window_budget(device)
     return batch_rows * max(1, max_bytes // (batch_rows * bytes_per_row))
 
 
@@ -66,9 +248,20 @@ class QueryWindow:
             yield slice(start, min(start + self.batch_rows, self.stop))
 
 
-def query_windows(rows, batch_rows, *, bytes_per_row, max_bytes, member_first=True):
+def forward_query_batches(query, forward):
+    """Run a staged group on [members, rows, features], preserving its output tree."""
+    size = request_batch_rows()
+    rows = query.shape[1]
+    if size is None or rows <= size:
+        return forward(query)
+    outputs = [forward(query[:, section]) for section in QueryWindow(0, rows, size)]
+    return tree_map(lambda *parts: torch.cat(parts, dim=1), *outputs)
+
+
+def query_windows(rows, batch_rows, *, bytes_per_row, device=None, max_bytes=None, member_first=True):
     """Group whole batches without changing network batch shapes or query order.
 
+    Pass the device holding window-sized buffers. Host memory is the default.
     A zero spill estimate means a single group consumes its inputs immediately.
     Query-first execution always finishes a batch before encoding the next one.
     """
@@ -77,7 +270,7 @@ def query_windows(rows, batch_rows, *, bytes_per_row, max_bytes, member_first=Tr
     width = batch_rows
     if member_first and rows > batch_rows:
         width = (
-            query_window_size(batch_rows, bytes_per_row, max_bytes=max_bytes)
+            query_window_size(batch_rows, bytes_per_row, device=device, max_bytes=max_bytes)
             if bytes_per_row
             else rows
         )
@@ -113,6 +306,9 @@ class ServingBatchSizing:
     # Some heads decode several target transforms in one indivisible forward.
     minimum_group_size: int = 1
     max_query_rows: int | None = None
+    # Optional architecture limits in addition to the workspace estimate.
+    max_group_size: int | None = None
+    max_batched_rows: int | None = None
 
     @classmethod
     def transformer(
@@ -187,6 +383,8 @@ class ServingBatchSizing:
             group = min(family_default, self.members(total, budget))
         else:
             group = family_default
+        if self.max_group_size is not None:
+            group = min(group, self.max_group_size)
         if group < self.minimum_group_size:
             if isinstance(requested, int):
                 raise ValueError(
@@ -233,12 +431,16 @@ class ServingBatchSizing:
         )
 
     def queries(self, members, budget):
+        limit = self.max_query_rows
+        if members > 1 and self.max_batched_rows is not None:
+            shared = max(1, self.max_batched_rows // members)
+            limit = shared if limit is None else min(limit, shared)
         if budget is None:
-            return self.max_query_rows
+            return limit
         available = budget - members * self.query_fixed_per_member
         per_row = members * self.query_per_member_row + self.query_output_per_row
         rows = max(1, available // max(1, per_row))
-        return rows if self.max_query_rows is None else min(rows, self.max_query_rows)
+        return rows if limit is None else min(rows, limit)
 
 
 @dataclass(frozen=True)
@@ -332,13 +534,10 @@ def plan_batches(
 def workspace_budget(device, cap):
     if cap is not None and (type(cap) is not int or cap <= 0):
         raise ValueError("memory_budget_bytes must be a positive integer")
+    device = _budget_device(device)
     if device.type != "cuda":
         if cap is None:
             raise ValueError("Set memory_budget_bytes for automatic batching on CPU")
         return cap
-    free, total = torch.cuda.mem_get_info(device)
-    allocated = torch.cuda.memory_allocated(device)
-    reusable = torch.cuda.memory_reserved(device) - allocated
-    allowed = total * torch.cuda.get_per_process_memory_fraction(device) - allocated
-    available = int(min(free + reusable, allowed)) // 2
+    available = cuda_available_bytes(device) // 2
     return available if cap is None else min(cap, available)

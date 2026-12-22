@@ -7,6 +7,26 @@ import pandas as pd
 import pytest
 
 
+def test_recompute_retries_only_the_failed_tile(monkeypatch):
+    import torch
+    from tabkit.models.causilo_1_5.execution.recompute import RecomputeRunner
+
+    runner = RecomputeRunner(torch.nn.Linear(1, 1))
+    monkeypatch.setattr(runner, "_limit", lambda total, per_item, pending: 4)
+    source = torch.arange(9)[None, :]
+    calls = []
+
+    def encode(rows):
+        calls.append((rows.start, rows.stop))
+        if rows.start == 4 and rows.stop > 6:
+            raise torch.cuda.OutOfMemoryError
+        return source[:, rows]
+
+    output = runner._map(9, 1, encode, pending=0)
+    torch.testing.assert_close(output, source)
+    assert calls == [(0, 4), (4, 8), (4, 6), (6, 8), (8, 9)]
+
+
 def test_bf16_output_projections_rebuild_when_unpickled():
     import torch
     from tabkit.models.causilo_1_5.nn.layers.feedforward import FeedForward
@@ -204,3 +224,33 @@ def test_cached_code_or_member_group_serves_whole_window(classes, monkeypatch):
             actual = ctx.predict(q, query_batch_size=2).probabilities
             np.testing.assert_array_equal(actual, expected)
         assert len(passes) == 2
+
+
+@pytest.mark.parametrize("task", ["classification", "regression"])
+def test_sampled_members_reuse_one_staging_pass_per_window(task, monkeypatch):
+    import tabkit as tk
+    from tabkit.member_cache import record_member_transfers
+
+    classifier = task == "classification"
+    network = dict(width=16, column_depth=1, prediction_depth=2, max_classes=10 if classifier else 0)
+    config = tk.AutoConfig.for_model(
+        "Causilo-1.5", interface="native", task=task, network=network, num_estimators=4
+    )
+    factory = tk.AutoModelForTabClassification if classifier else tk.AutoModelForTabRegression
+    head = factory.from_config(config).eval()
+    x, y, q = tables(task)
+    with head.prepare_context(x, y, stream_from_cpu=True, max_context=21) as cache:
+        assert cache.uses_query_windows
+        expected = cache.predict(q)
+        with pickle.loads(pickle.dumps(cache)) as restored:
+            for budget, reads in [(64 << 20, 4), (0, 12)]:
+                monkeypatch.setattr("tabkit.batching.host_query_budget", lambda: budget)
+                with record_member_transfers() as transfers:
+                    result = restored.predict(q, query_batch_size=3)
+                # Distribution queries evaluate the mean and quantile grids separately.
+                assert transfers.reads == reads * (1 if classifier else 2)
+                if classifier:
+                    np.testing.assert_allclose(result.probabilities, expected.probabilities, atol=1e-5)
+                else:
+                    np.testing.assert_allclose(result.mean, expected.mean, atol=1e-5)
+                    np.testing.assert_allclose(result.quantiles, expected.quantiles, atol=1e-5)

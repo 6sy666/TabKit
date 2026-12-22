@@ -32,8 +32,9 @@ from ....postprocessing import mean_members
 from ..layers._triton_ops import _is_oom
 from ....tab_tensor import TabTensor
 from ..._lightpfn_shared.preprocessing import column_index
+from ....batching import cuda_available_bytes, query_window_budget, query_windows, request_batch_rows
+from ..._lightpfn_shared.batching import bounded_query_rows
 from ..._lightpfn_shared.layers import fuse_enabled
-from ..layers.blocks import cuda_spare_bytes
 from ..member_groups import CachedMembers, prediction_members
 from ..layers.network import LightPFN, PermutedTable
 from ..._lightpfn_shared.regression import TAUS
@@ -306,11 +307,12 @@ class V15Regressor:
         return g
 
     def _eff_query_rows(self, n_q, m, B):
-        return _gpu_query_rows(
+        rows = _gpu_query_rows(
             n_q, m, B, self.query_rows, 4096, self.model,
             getattr(self, "fit_device_", None) or self.device,
             getattr(self, "_oom_query_rows", None),
         )
+        return bounded_query_rows(rows)
 
     def _validate_x(self, X):
         origins = getattr(self, "column_origins_", None)
@@ -622,7 +624,7 @@ class V15Regressor:
             srt = srt.clone()
         else:
             need = srt.numel() * srt.element_size() + self._icl_bytes(net, X_gpu.shape[0])
-            if cuda_spare_bytes(tdev) < 1.15 * need:
+            if cuda_available_bytes(tdev) < 1.15 * need:
                 self._offload_contexts(0)
             else:
                 srt = srt.clone()
@@ -666,7 +668,7 @@ class V15Regressor:
         tdev = self._tensor_device()
         net = self._inference_net()
         if self._big_table(net, X, group):
-            spare = cuda_spare_bytes(tdev)
+            spare = cuda_available_bytes(tdev)
             x_bytes = X.nbytes
             r_bytes = X.size * 2
             icl_bytes = self._icl_bytes(net, len(X))
@@ -773,7 +775,7 @@ class V15Regressor:
                 n_sub, m_sub = x_sel.shape
                 if (n_sub * m_sub >= BIG_TABLE_CELLS and not self.cat_.any() and isinstance(net, LightPFN)
                         and fuse_enabled("bigtable") and fuse_enabled("sharestats")):
-                    spare = cuda_spare_bytes(tdev)
+                    spare = cuda_available_bytes(tdev)
                     use_r = fuse_enabled("rtrain")
                     x_b, r_b, icl_b = x_sel.numel() * 4, x_sel.numel() * 2, self._icl_bytes(net, n_sub)
                     offload_srt = (fuse_enabled("offloadsorted")
@@ -865,7 +867,7 @@ class V15Regressor:
                         need_vram = (1.15 * self._icl_bytes(net, n) if big
                                      else 1.25 * (len(self._feats[idx]) * n * m * getattr(net.cfg, "col_dim", 128) * 4
                                                   + self._icl_bytes(net, n)))
-                        if cuda_spare_bytes(tdev) < need_vram:
+                        if cuda_available_bytes(tdev) < need_vram:
                             self._offload_contexts(0, shared_ids)
                     if big and gviews.any() and X_iqr_gpu is None:
                         X_iqr_gpu, iqr_stats = self._iqr_table(net, X_gpu, raw_stats)
@@ -1144,7 +1146,7 @@ class V15Regressor:
         srt = ctx.stats.get("sorted")
         tdev = self._tensor_device()
         if (isinstance(srt, torch.Tensor) and srt.device.type == "cpu"
-                and srt.numel() * srt.element_size() > int(0.40 * cuda_spare_bytes(tdev))):
+                and srt.numel() * srt.element_size() > int(0.40 * cuda_available_bytes(tdev))):
             memo[id(srt)] = (srt, srt)
         return _to_device(ctx, tdev, memo=memo), memo
 
@@ -1160,7 +1162,7 @@ class V15Regressor:
         )
 
     def _reduced_blocks(self, features):
-        """Keep release views and target inverses. Bound the unpooled host grid to 64 MiB per chunk."""
+        """Accumulate bounded host grids and reduce each original batch independently."""
         policy = self.member_policy
         device = self._tensor_device()
         views = self._group_views_list()
@@ -1168,24 +1170,32 @@ class V15Regressor:
         need_iqr = any(v.any() for v in views)
         group_size = max(s.stop - s.start for s in slices)
         batch = self._eff_query_rows(len(features), features.shape[1], group_size)
-        batch = min(batch, max(1, (64 << 20) // (8 * self._members * len(TAUS))))
-        for start in range(0, len(features), batch):
-            rows = features[start : start + batch]
-            query = self._query_chunk(rows, need_iqr)
-            scores = np.empty((self._members, len(rows), len(TAUS)), dtype=np.float64)
+        row_bytes = 8 * self._members * len(TAUS)
+        if request_batch_rows() is None:
+            batch = min(batch, max(1, query_window_budget() // row_bytes))
+        for window in query_windows(
+            len(features), batch, bytes_per_row=row_bytes, member_first=request_batch_rows() is not None,
+        ):
+            scores = np.empty((self._members, window.stop - window.start, len(TAUS)), dtype=np.float64)
             memo = {}
             groups = prediction_members(self.members_, device)
             for (feats, modes, ctx), view, idx in zip(groups, views, slices, strict=True):
                 ctx, memo = self._restore_ctx_gpu(ctx, memo)
-                raw = self._group_quantiles(feats, view, ctx, rows, *query, idx)
-                for offset, mode in enumerate(modes):
-                    scores[idx.start + offset] = self._invert_member(raw[offset], mode)
-                del ctx, raw
-            pooled = mean_members(
-                torch.from_numpy(scores), policy.trim_fraction, reducer=policy.member_reducer,
-                kind="quantiles", quantile_levels=TAUS,
-            )
-            yield self._ordered_quantiles(pooled.numpy())
+                for section in window:
+                    rows = features[section]
+                    query = self._query_chunk(rows, need_iqr)
+                    raw = self._group_quantiles(feats, view, ctx, rows, *query, idx)
+                    start = section.start - window.start
+                    for offset, mode in enumerate(modes):
+                        scores[idx.start + offset, start:start + len(rows)] = self._invert_member(raw[offset], mode)
+                    del raw
+                del ctx
+            for start in range(0, scores.shape[1], batch):
+                pooled = mean_members(
+                    torch.from_numpy(scores[:, start:start + batch]), policy.trim_fraction,
+                    reducer=policy.member_reducer, kind="quantiles", quantile_levels=TAUS,
+                )
+                yield self._ordered_quantiles(pooled.numpy())
 
     def _quantile_blocks_encoded(self, X_np):
         if self._custom_pool:
@@ -1205,6 +1215,9 @@ class V15Regressor:
             raise ValueError("fit the regressor first")
         yield from self._cached_blocks(X_np)
 
+    def _fits_quantile_grid(self, rows):
+        return request_batch_rows() is not None or rows * len(TAUS) * 8 <= query_window_budget(self._tensor_device())
+
     def _cached_blocks(self, X_np):
         tdev = self._tensor_device()
         on_cuda = kind(self.fit_device_) == "cuda"
@@ -1217,8 +1230,8 @@ class V15Regressor:
         B_max = max((len(feats) for feats, _, _ in self.members_), default=1)
         qr = self._eff_query_rows(len(X_np), X_np.shape[1], B_max)
         any_offloaded = on_cuda and any(ctx.dec_k.device.type == "cpu" for _, _, ctx in self.members_)
-        if any_offloaded:
-            stream_gpu_q = use_gpu_q and len(X_np) <= 16384
+        if any_offloaded or request_batch_rows() is not None:
+            stream_gpu_q = use_gpu_q and self._fits_quantile_grid(len(X_np))
             acc_gpu = torch.zeros((len(X_np), len(TAUS)), device=tdev, dtype=torch.float64) if stream_gpu_q else None
             acc = None if stream_gpu_q else np.zeros((len(X_np), len(TAUS)), dtype=np.float64)
             memo = {}
@@ -1227,15 +1240,14 @@ class V15Regressor:
                 need_i = bool(gviews.any())
                 for i in range(0, len(X_np), qr):
                     X_chunk = X_np[i:i + qr]
-                    Xq_gpu = _to_gpu(X_chunk, tdev)
-                    Xq_iqr_gpu = view.transform_gpu(Xq_gpu) if need_i else None
+                    query = self._query_chunk(X_chunk, need_i)
                     if stream_gpu_q:
                         self._predict_group_chunk_gpu(
-                            feats, modes, gviews, ctx_g, X_chunk, Xq_gpu, Xq_iqr_gpu, None,
+                            feats, modes, gviews, ctx_g, X_chunk, *query,
                             idx=idx, acc=acc_gpu[i:i + qr])
                     else:
                         acc[i:i + qr] += self._predict_group_chunk(
-                            feats, modes, gviews, ctx_g, X_chunk, Xq_gpu, Xq_iqr_gpu, None, idx=idx)
+                            feats, modes, gviews, ctx_g, X_chunk, *query, idx=idx)
                 del ctx_g
             for i in range(0, len(X_np), qr):
                 if stream_gpu_q:
@@ -1373,8 +1385,9 @@ class V15Regressor:
         on_cuda = kind(str(self.fit_device_)) == "cuda"
         B_max = max((len(feats) for feats, _, _ in self.members_), default=1)
         qr_m = self._eff_query_rows(len(X_np), X_np.shape[1], B_max)
-        if on_cuda and any(ctx.dec_k.device.type == "cpu" for _, _, ctx in self.members_):  # offloaded by the fit
-            if clip_zero and len(X_np) > 16384:
+        any_offloaded = on_cuda and any(ctx.dec_k.device.type == "cpu" for _, _, ctx in self.members_)
+        if any_offloaded or request_batch_rows() is not None:
+            if clip_zero and not self._fits_quantile_grid(len(X_np)):
                 integrate = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
                 return np.concatenate([.001 * q[:, 0] + integrate(q, dx=.001, axis=1) + .001 * q[:, -1]
                                        for q in self._cached_blocks(X_np)])
@@ -1386,15 +1399,14 @@ class V15Regressor:
                 need_i = bool(gviews.any())
                 for i in range(0, len(X_np), qr_m):
                     X_chunk = X_np[i:i + qr_m]
-                    Xq_gpu = _to_gpu(X_chunk, tdev)
-                    Xq_iqr_gpu = view.transform_gpu(Xq_gpu) if need_i else None
+                    query = self._query_chunk(X_chunk, need_i)
                     if clip_zero:
                         self._predict_group_chunk_gpu(
-                            feats, modes, gviews, ctx_g, X_chunk, Xq_gpu, Xq_iqr_gpu, None,
+                            feats, modes, gviews, ctx_g, X_chunk, *query,
                             idx=idx, acc=acc_q[i:i + qr_m])
                     else:
                         acc[i:i + qr_m] += self._predict_group_chunk_mean(
-                            feats, modes, gviews, ctx_g, X_chunk, Xq_gpu, Xq_iqr_gpu, None, idx=idx)
+                            feats, modes, gviews, ctx_g, X_chunk, *query, idx=idx)
                 del ctx_g
             if clip_zero:
                 return _trapezoid_mean_gpu(_finalize_quantiles_gpu(acc_q, self._members, clip_zero=True))

@@ -6,6 +6,8 @@ import torch
 from ...context import CacheBlock, ManagedCache
 from ...modeling_outputs import _observe_layers, fitted_tensor_output
 from ...task import RegressionPrediction
+from .._lightpfn_shared.batching import LightPFNQueryMixin
+from .._lightpfn_shared.classification import configure_class_pooling
 from .._lightpfn_shared.precision import execution_device
 from .._lightpfn_shared.tensor_query import encode_query, predict_members
 from .ensemble.regression import LightPFNRegressor
@@ -13,7 +15,7 @@ from .ensemble.classification import LightPFNClassifier
 from .member_groups import CachedMembers
 
 
-class FittedGroups(ManagedCache):
+class FittedGroups(LightPFNQueryMixin, ManagedCache):
     @property
     def device_queries(self):
         # Keep the release's batched auxiliary binary and hierarchical heads.
@@ -72,7 +74,7 @@ class FittedGroups(ManagedCache):
         self.move_offloaded_with_owner(device)
         self.move_cache(device)
 
-    def predict_tensor(self, frame):
+    def _predict_tensor(self, frame):
         engine = getattr(self.backend, "regressor_", self.backend)
         if getattr(engine, "hier_", None) is not None:
             raise NotImplementedError(
@@ -107,12 +109,6 @@ class FittedGroups(ManagedCache):
             scores = decompose_tensor(engine, values, output.scores)
         return fitted_tensor_output(scores, output.classes)
 
-    def predict(self, frame, **options):
-        return self.fitted.predict(frame, **options)
-
-    def predict_point(self, frame):
-        return self.fitted.predict_point(frame)
-
 
 class _MoveReleaseNetwork:
     def move_with_owner(self, device):
@@ -138,3 +134,21 @@ class Classifier(_MoveReleaseNetwork, LightPFNClassifier):
 class Regressor(_MoveReleaseNetwork, LightPFNRegressor):
     def predict_distribution(self, frame, levels):
         return RegressionPrediction(self.predict(frame), self.predict_quantiles(frame, levels), levels)
+
+
+def build_ensemble(head, options):
+    """Bind the configured member transforms and task decoder to the network."""
+    options.setdefault("n_threads", None)
+    cls = Classifier if head.config.task == "classification" else Regressor
+    backend = cls(model=head.network, **options)
+    if head.task == "classification":
+        configure_class_pooling(backend, head.config.postprocessing)
+    else:
+        backend.member_policy = head.config.postprocessing
+    backend.member_batch_limit = head.config.estimator_batch_size
+    return backend
+
+
+def cache_members(head, state, *, stream_from_cpu):
+    """Wrap reusable member state in the shared cache lifecycle."""
+    return FittedGroups(state, stream_from_cpu=stream_from_cpu)
