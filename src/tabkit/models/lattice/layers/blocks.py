@@ -3,13 +3,16 @@
 # See ../NOTICE and LICENSE.
 
 from __future__ import annotations
+
 from typing import Optional, Tuple, Union
 
 import torch
-from torch import nn, Tensor
+from torch import Tensor, nn
 
 from ....compilation import compile_region
 from ....nn.kv_cache import KVCacheEntry
+from ....nn.layernorm import LayerNorm
+from ....nn.residual import add_layer_norm
 from ....nn.rotary import RotaryEmbedding
 from ....nn.set_transformer import CachedInducedSelfAttentionBlock
 from ....nn.swiglu import silu_mul
@@ -120,9 +123,8 @@ class MultiheadAttentionBlock(nn.TransformerEncoderLayer):
         super().__init__(
             d_model, nhead, dim_feedforward, dropout, activation=activation, norm_first=norm_first, batch_first=True
         )
-        if bias_free_ln:
-            self.norm1 = nn.LayerNorm(d_model, bias=False)
-            self.norm2 = nn.LayerNorm(d_model, bias=False)
+        self.norm1 = LayerNorm(d_model, bias=not bias_free_ln)
+        self.norm2 = LayerNorm(d_model, bias=not bias_free_ln)
 
         # Sandwich post-norm: normalize each sublayer output before the
         # residual add, using the same LayerNorm flavour as the pre-norms.
@@ -270,8 +272,8 @@ class MultiheadAttentionBlock(nn.TransformerEncoderLayer):
                 else:
                     attn = attn_result
 
-            x = q + self.post_attn_norm(attn)
-            ff = self.post_ff_norm(self._ff_block(self.norm2(x)))
+            x, normalized = add_layer_norm(q, self.post_attn_norm(attn), self.norm2)
+            ff = self.post_ff_norm(self._ff_block(normalized))
             x = torch.add(x, ff, out=out)
         else:
             # Post-norm: attention first, then normalize
@@ -345,8 +347,12 @@ class MultiheadAttentionBlock(nn.TransformerEncoderLayer):
 class InducedSelfAttentionBlock(CachedInducedSelfAttentionBlock):
     """The interleaved row stack can write cached attention into a reusable buffer."""
 
+    unpadded_replay = False
+
     def replay_cached(self, src: Tensor, entry: KVCacheEntry, out: Optional[Tensor] = None) -> Tensor:
         """Apply cached inducing attention and restore padding before reusing the buffer."""
+        if self.unpadded_replay:
+            return self.multihead_attn2(src, cached_kv=entry, out=out)
         # Compute the mask before writing the residual when src and out alias.
         skip_mask = (src == self.skip_value).all(dim=(-2, -1))
         result = self.multihead_attn2(src, cached_kv=entry, out=out)

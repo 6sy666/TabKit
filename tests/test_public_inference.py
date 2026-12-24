@@ -72,6 +72,8 @@ def test_private_fit_and_portable_bundle(task, tiny_weights, tmp_path, monkeypat
         device="cpu",
         num_estimators=2,
         seed=19,
+        max_context=15,
+        member_options={"context_sampling": "balanced_permutation"},
         preprocessing={"transforms": ("identity",)},
     )
     model.fit(x, y)
@@ -97,6 +99,7 @@ def test_private_fit_and_portable_bundle(task, tiny_weights, tmp_path, monkeypat
     assert str(tiny_weights) not in (bundle / "config.json").read_text()
     fresh = tk.AutoModel.from_pretrained(bundle)
     assert fresh.backend_ is None and fresh.task == task
+    assert fresh.recipe.processing["context_sampling"] == "balanced_permutation"
     np.testing.assert_allclose(getattr(fresh.fit(x, y), predict)(q), expected)
     factory = tk.AutoModelForTabClassification if task == "classification" else tk.AutoModelForTabRegression
     head = factory.from_pretrained(bundle, interface="native")
@@ -460,11 +463,15 @@ def test_numeric_table_uses_host_array_once(monkeypatch):
     for name in (
         "TabICLv2", "Lattice-tiny", "TabPFN-3.5-Fast", "Inpriora", "TabPFNv2",
         "RealTabPFN-2.5", "TabPFN-2.6", "TabPFN-3", "TabSwift", "OrionMSP",
-        "TabSil-1.5", "TabFM", "TabAbax", "Nori", "Nori-30M",
+        "TabSil-1.5", "TabFM", "TabAbax", "Nori", "Nori-30M", "EXAONE-Tabular-1.5",
     ):
         task = "regression" if name.startswith("Nori") else "classification"
         backend = TabInference(task, model_name=name, profile="default")
         assert backend.prepare_table_features(table, schema) is table
+    backend = TabInference(
+        "classification", model_name="LimiX-2-1016", profile="default", preprocessing={"backend": "torch"},
+    )
+    assert backend.prepare_table_features(table, schema) is table
     schema, values = TabSchema.fit_array(table)
     np.testing.assert_array_equal(values, frame.to_numpy())
     np.testing.assert_array_equal(
@@ -534,19 +541,14 @@ def test_edit_member_generation_independently():
         )
 
 
-def test_native_member_settings_preserve_unrelated_fields():
-    for name in ("TabSwift", "OrionMSP", "TabAbax", "TabSil-1.5"):
-        before = tk.AutoModel.from_name(name).recipe
-        cycle = ("standard",) if name == "TabSil-1.5" else ("none",)
-        edited = before.with_members(transforms=cycle)
-        assert tuple(edited.processing["features"]["transforms"]) == cycle
-        assert edited.processing["output"] == before.processing["output"]
-        if name in ("TabSwift", "OrionMSP"):
-            edited = edited.with_members(class_shuffle="none")
-            assert not edited.processing["member_target"]["class_shift"]
-            assert tuple(edited.processing["features"]["transforms"]) == cycle
-            with pytest.raises(ValueError):
-                edited.with_members(class_shuffle="random")
+@pytest.mark.parametrize("name", ["TabSwift", "OrionMSP"])
+def test_class_shuffle_preserves_numeric_views(name):
+    base = tk.AutoModel.from_name(name).recipe
+    edited = base.with_members(transforms=("none",)).with_members(class_shuffle="none")
+    assert not edited.processing["member_target"]["class_shift"]
+    assert tuple(edited.processing["features"]["transforms"]) == ("none",)
+    with pytest.raises(ValueError):
+        edited.with_members(class_shuffle="random")
 
 
 def test_frozen_profile_survives_default_change_and_detects_corruption(

@@ -81,7 +81,7 @@ _FLAGS = (
     "dense_tables", "tensor_input", "categorical_mask", "input_gradients", "trainable",
     "independent_queries", "member_batching", "fit_offload",
 )
-_BY_TASK = ("tensor_query", "row_embeddings", "row_hidden_states", "feature_embeddings")
+_BY_TASK = ("encoded_support", "tensor_query", "row_embeddings", "row_hidden_states", "feature_embeddings")
 _CAPABILITIES = frozenset({
     *_FLAGS, *_BY_TASK, "distribution", "attention_readout", "decoder_readout",
     "last_icl_readout", "fp8_attention", "sdpa", "kv_quantization", "cpu_members",
@@ -111,8 +111,7 @@ def _capabilities(native, estimator, task):
     return tuple(sorted(available))
 
 
-def list_models(task=None, *, interface="estimator", requires=()):
-    """Filter by declared capabilities, all on the same task. No checkpoints are loaded."""
+def _requirements(requires):
     if isinstance(requires, str):
         requires = (requires,)
     required = frozenset(requires)
@@ -120,16 +119,33 @@ def list_models(task=None, *, interface="estimator", requires=()):
         raise ValueError(
             f"Unknown capabilities {sorted(unknown)}. Choose from {sorted(_CAPABILITIES)}"
         )
+    return required
+
+
+def list_models(task=None, *, interface="estimator", requires=(), options=None):
+    """Filter by declared capabilities, optionally resolving table options without weights."""
+    required = _requirements(requires)
     names = _model_names(task, interface)
-    if not required:
+    if options is not None:
+        from .inference.capabilities import matches_options
+
+        if interface != "estimator" or not isinstance(options, dict):
+            raise ValueError("options must be a dictionary for the estimator interface")
+        if reserved := options.keys() & {"task", "interface", "model_name", "name"}:
+            raise ValueError(f"Pass model selection separately from options: {sorted(reserved)}")
+    elif not required:
         return names
-    return [
-        name for name in names
-        if any(
-            (task is None or task == kind) and required.issubset(available)
-            for kind, available in model_info(name)["capabilities_by_task"].items()
-        )
-    ]
+
+    def matches(name):
+        info = model_info(name)
+        for kind, available in info["capabilities_by_task"].items():
+            if task not in (None, kind) or not required.issubset(available):
+                continue
+            if options is None or matches_options(info, kind, required, options):
+                return True
+        return False
+
+    return [name for name in names if matches(name)]
 
 
 def _model_names(task, interface):
@@ -207,10 +223,15 @@ def _native_info(family):
             getattr(head, "supports_input_grad", False) for head in heads.values()
         ),
         "class_capacity": getattr(heads.get("classification"), "class_capacity", None),
+        "quantized_key_readout": getattr(family.backbone, "quantized_key_readout", False),
         "attention_readouts": {
             task: tuple(head.attention_readouts)
             for task, head in heads.items() if getattr(head, "attention_readouts", None)
         },
+        "encoded_support": tuple(
+            t for t, head in heads.items()
+            if callable(getattr(head, "encode_support", None)) and callable(getattr(head, "decode_query", None))
+        ),
         "tensor_query": tuple(
             t for t, head in heads.items() if getattr(head, "tensor_query_requires", None) is not None
         ),
@@ -245,6 +266,7 @@ def _native_info(family):
         "max_context_rows": preset.max_context_rows if preset else None,
         "member_batching": bool(preset and preset.member_batch_size is not None),
         "member_options": tuple(config.member_fields),
+        "context_sampling_strategies": getattr(config, "sampling_strategies", ()),
         "native_transform_names": getattr(config, "transform_names", ()),
         "members_with_preprocessing": config.members_with_preprocessing(),
         "member_options_by_task": {

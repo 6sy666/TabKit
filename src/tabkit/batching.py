@@ -83,6 +83,21 @@ BatchSize = int | Literal["auto"]
 
 # A family that owns the inner query loop reads this only during one prediction.
 _request_batch_rows = ContextVar("request_batch_rows", default=None)
+_request_members = ContextVar("request_members", default=None)
+
+
+@contextmanager
+def query_member_limit(members):
+    """Limit compute width without changing the fitted transfer layout."""
+    token = _request_members.set(members)
+    try:
+        yield
+    finally:
+        _request_members.reset(token)
+
+
+def request_member_limit():
+    return _request_members.get()
 
 
 @contextmanager
@@ -385,6 +400,11 @@ class ServingBatchSizing:
             group = family_default
         if self.max_group_size is not None:
             group = min(group, self.max_group_size)
+        if requested == "auto" and query_limit == "auto" and self.minimum_group_size == 1:
+            # Preserve the number of transfers but avoid one large group and a tiny tail.
+            cohort = self.max_group_size or total
+            if total % cohort == 0 and 0 < 2 * (cohort % group) < group:
+                group = batch_capacity(cohort, 1, group, balanced=True)
         if group < self.minimum_group_size:
             if isinstance(requested, int):
                 raise ValueError(
@@ -430,6 +450,29 @@ class ServingBatchSizing:
             1 if budget is None else max(1, min(total, budget // self.fit_per_member))
         )
 
+    def joint_query_plan(self, members, rows, row_limit):
+        """Trade members for rows inside the already admitted workspace.
+
+        Minimize forwards per staged group. Prefer the original width on a
+        tie so successive row batches can reuse one support projection.
+        """
+        if not row_limit or rows <= row_limit or members <= self.minimum_group_size:
+            return members, row_limit
+        budget = members * self.query_fixed_per_member + row_limit * (
+            members * self.query_per_member_row + self.query_output_per_row
+        )
+        best = members, row_limit
+        calls = -(-rows // row_limit)
+        for width in range(members - 1, self.minimum_group_size - 1, -1):
+            groups = -(-members // width)
+            if groups >= calls:
+                break
+            limit = self.queries(width, budget)
+            forwards = groups * -(-rows // limit)
+            if forwards < calls:
+                best, calls = (width, limit), forwards
+        return best
+
     def queries(self, members, budget):
         limit = self.max_query_rows
         if members > 1 and self.max_batched_rows is not None:
@@ -452,8 +495,17 @@ class BatchPlan:
     budget_bytes: int | None
     # Members budgeted together in a query forward, resolved after fitting.
     query_group_size: int | None = None
-    # Largest fitted group staged together from CPU, when known before prediction.
+    # Upper bound on members staged together from CPU, including adaptive layouts.
     transfer_group_size: int | None = None
+
+    def with_fitted_groups(self, context, *, stream_from_cpu):
+        """Resolve group limits from metadata without planning a prediction."""
+        transfer = context.max_transfer_group_size if context is not None and stream_from_cpu else None
+        forward = context.max_query_group_size if context is not None else None
+        forward = forward or self.member_batch_size
+        if (transfer, forward) == (self.transfer_group_size, self.query_group_size):
+            return self
+        return replace(self, transfer_group_size=transfer, query_group_size=forward)
 
 
 def query_batch_plan(
@@ -471,21 +523,13 @@ def query_batch_plan(
     streaming = (
         context is not None and device.type == "cuda" and cache_device == "cpu_members"
     )
-    transfer = context.max_transfer_group_size if streaming else None
-    forward = context.max_query_group_size if context is not None else None
-    forward = forward or plan.member_batch_size
-    rows = plan.query_batch_size
+    plan = plan.with_fitted_groups(context, stream_from_cpu=streaming)
     if cost is not None and auto_query_rows:
         if staging_bytes is None and streaming:
             staging_bytes = context.staging_buffer_bytes
         budget = cost.query_budget(device, cap, staging_buffer_bytes=staging_bytes or 0)
-        rows = cost.queries(forward, budget)
-    return replace(
-        plan,
-        transfer_group_size=transfer,
-        query_group_size=forward,
-        query_batch_size=rows,
-    ), staging_bytes
+        plan = replace(plan, query_batch_size=cost.queries(plan.query_group_size, budget))
+    return plan, staging_bytes
 
 
 def plan_batches(

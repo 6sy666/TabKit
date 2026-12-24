@@ -14,7 +14,6 @@ from ...postprocessing import (
 )
 from ...preprocessing.context import member_context_indices
 from ...preprocessing.ensemble import member_ranges
-from ...processing_config import PostprocessingConfig
 from ...task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
@@ -55,9 +54,7 @@ class TabSilTable(MemberBatchContext):
     def __init__(self, head, x, y, categorical_columns, cache, stream_from_cpu):
         cfg = head.config
         self.head = head
-        self.policy = cfg.postprocessing or PostprocessingConfig(
-            **cfg.output_defaults()
-        )
+        self.policy = cfg.output_policy
         self.schema, frame = TabSchema.fit_array(x, categorical_columns, preserve_mixed=True)
         values, self.categorical, self.encoder = to_numeric(
             frame, [self.schema.columns.index(name) for name in self.schema.categorical]
@@ -82,9 +79,9 @@ class TabSilTable(MemberBatchContext):
         )
         features, targets = [], []
         self.transforms = []
-        samples = member_context_indices(
+        samples = None if cfg.context_sampling == "shared" else member_context_indices(
             len(values), len(self.members), max_context=cfg.max_context, seed=cfg.seed,
-            labels=y if self.classes is not None else None,
+            labels=y if self.classes is not None else None, strategy=cfg.context_sampling,
         )
         for i, (member, cols) in enumerate(zip(self.members, self.columns, strict=True)):
             rows = slice(None) if samples is None else samples[i]
@@ -120,9 +117,7 @@ class TabSilTable(MemberBatchContext):
 
         def encode(group):
             xg, yg = support(group)
-            return head(
-                self._tensor(xg), self._tensor(yg), n_classes=self.n_classes, store=True
-            )
+            return head.encode_support(self._tensor(xg), self._tensor(yg), n_classes=self.n_classes)
 
         self.support = []
         if cache:
@@ -168,7 +163,7 @@ class TabSilTable(MemberBatchContext):
                     joint = torch.cat([sx.mT, query.mT], dim=-1).mT
                     logits = self.head(joint, sy, n_classes=self.n_classes)
                 else:
-                    logits = self.head(query, cache=cache)
+                    logits = self.head.decode_query(query, cache)
                 # Regression projection uses FP32 even with an autocast network.
                 if self.classes is None:
                     with torch.autocast(self.head.device.type, enabled=False):

@@ -1,6 +1,5 @@
 """Install the QK and ICL kernels on supported inference models."""
 
-import os
 from contextlib import ExitStack
 from functools import lru_cache
 from types import MethodType
@@ -9,26 +8,21 @@ import torch
 import torch.nn.functional as F
 from triton.errors import TritonError
 
-from ._fast_attnres import fast_encoder_forward, fast_encoder_forward_with_cache, write_slot
-from ._fast_cell import can_fuse_rope, fused_norm, make_rope_norm
-from ._fast_fused import (
-    fused_layer_norm, fused_rms_norm, fused_swiglu, fused_swiglu_forward, install_fused,
-    pack_projection_pair, packed_projections, packed_swiglu_forward,
-)
+from ....nn._backends import suspend_operator_recording
+from ....nn.layernorm import LayerNorm
 from ....nn.rmsnorm import HAS_FUSED_RMS_NORM
-from ....nn.layernorm import layer_norm
+from ....nn.ssmax import QASSMaxMLP, _logn
+from ....nn.swiglu import packed_swiglu, silu_mul, try_silu_mul
 from ..layers.blocks import MultiheadAttentionBlock, SwiGLU
 from ..layers.norms import QKRMSNorm
-from ....nn.ssmax import QASSMaxMLP, _logn
-
-
-def layer_norm_forward(self, x):
-    return layer_norm(x, self.normalized_shape, self.weight, self.bias, self.eps, backend="auto")
+from ._fast_attnres import fast_encoder_forward, fast_encoder_forward_with_cache, write_slot
+from ._fast_cell import can_fuse_rope, fused_norm, make_rope_norm
 
 
 @lru_cache(maxsize=None)
+@suspend_operator_recording()
 @torch.no_grad()
-def _qk_selftest(device):
+def _qk_selftest(device, dtype):
     generator = torch.Generator(device=device).manual_seed(0)
     norm = QKRMSNorm(16).to(device)
     # A few hundred elements can miss fp16 rounding boundaries even if the
@@ -37,7 +31,7 @@ def _qk_selftest(device):
         norm.weight.copy_(torch.randn(16, device=device, generator=generator))
     shape = (2, 257, 8, 16) if HAS_FUSED_RMS_NORM else (2, 3, 8, 16)
     x = torch.randn(shape, device=device, generator=generator)
-    x = (x * 0.5).to(torch.float16)
+    x = (x * 0.5).to(dtype)
     try:
         return torch.equal(norm(x), fused_norm(norm, x))
     except (TritonError, RuntimeError):
@@ -45,6 +39,7 @@ def _qk_selftest(device):
 
 
 @lru_cache(maxsize=None)
+@suspend_operator_recording()
 @torch.no_grad()
 def _encoder_selftest(device, width):
     """Check the selected ATen reduction order before installing the encoder."""
@@ -63,14 +58,16 @@ def _encoder_selftest(device, width):
             if not torch.equal(scales, native_scales) or not torch.equal(scores, native_scores):
                 return False
             if HAS_FUSED_RMS_NORM:
-                norm = torch.nn.LayerNorm(width, device=device, dtype=x.dtype)
+                norm = LayerNorm(width, device=device, dtype=x.dtype)
                 norm.weight.copy_(weight)
                 norm.bias.copy_(x[0])
-                if not torch.equal(layer_norm_forward(norm, x), norm(x)):
+                reference = norm(x)
+                norm.layernorm_backend = "auto"
+                if not torch.equal(norm(x), reference):
                     return False
                 for gate in (x, x.half()):
                     up = gate.flip((-1,))
-                    fused = fused_swiglu(gate, up)
+                    fused = try_silu_mul(gate, up)
                     if fused is None or not torch.equal(fused, F.silu(gate) * up):
                         return False
         except (TritonError, RuntimeError):
@@ -78,34 +75,41 @@ def _encoder_selftest(device, width):
     return True
 
 
-@lru_cache(maxsize=None)
-def _fused_selftest(device):
-    """Check the fused norm/FFN kernels against the eager fp16 reference."""
-    generator = torch.Generator(device=device).manual_seed(0)
-    x = torch.randn((64, 512), device=device, generator=generator).half()
-    w = torch.randn((512,), device=device, generator=generator)
-    b = torch.randn((512,), device=device, generator=generator)
-    ref = F.layer_norm(x.float(), (512,), w, b, 1e-5).half()
-    out = fused_layer_norm(x, w, b, 1e-5)
-    if out is None or (ref.float() - out.float()).abs().max() > 4e-3:
-        return False
-
-    q = torch.randn((64, 8, 64), device=device, generator=generator).half()
-    qw = torch.ones((64,), device=device)
-    eps = torch.finfo(torch.float32).eps
-    ref = F.rms_norm(q.float(), (64,), qw, eps).half()
-    out = fused_rms_norm(q, qw, eps)
-    if out is None or (ref.float() - out.float()).abs().max() > 4e-3:
-        return False
-
-    gate = torch.randn((64, 1024), device=device, generator=generator).half()
-    up = torch.randn((64, 1024), device=device, generator=generator).half()
-    ref = F.silu(gate) * up
-    out = fused_swiglu(gate, up)
-    return out is not None and (ref.float() - out.float()).abs().max() <= 4e-3
+def _pack_projection_pair(first, second, versions, placement, dtype):
+    """Pack immutable inference weights once for the active GEMM precision."""
+    return torch.cat((first, second), dim=0).to(dtype=dtype)
 
 
-def _supports_cached_qk(row):
+def _packed_projections(module, dtype):
+    gate, up = module.w_gate, module.w_up
+    params = (gate.weight, up.weight, gate.bias, up.bias)
+    if any(p is None or p.is_inference() or p.dtype == torch.float64 for p in params):
+        return None
+
+    def pair(a, b):
+        # load_state_dict, parameter replacement and device/dtype moves can
+        # each invalidate the packed copy during the lifetime of a shared model.
+        return module._pack_gate_up(a, b, (a._version, b._version), (a.device, a.dtype), dtype)
+
+    return pair(gate.weight, up.weight), pair(gate.bias, up.bias)
+
+
+def _swiglu_forward(self, x):
+    projections = None
+    if (
+        hasattr(self, "_pack_gate_up") and not self.training and not torch.is_grad_enabled()
+        and x.is_cuda and x.numel() and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
+    ):
+        dtype = torch.get_autocast_dtype("cuda") if torch.is_autocast_enabled("cuda") else self.w_gate.weight.dtype
+        projections = _packed_projections(self, dtype)
+    if projections is None:
+        out = silu_mul(self.w_gate(x), self.w_up(x), backend="auto")
+    else:
+        out = packed_swiglu(F.linear(x, *projections), gate_first=True, backend="auto", round_silu=True)
+    return self.w_down(self.dropout(out))
+
+
+def _supports_fused_qk(row):
     from ..layers.interleaved_rows import InterleavedRowInteraction
 
     if not isinstance(row, InterleavedRowInteraction):
@@ -113,30 +117,21 @@ def _supports_cached_qk(row):
     rope = row.rope
     if rope is None:
         return True
-    # The fused kernel rotates contiguous pairs of half-heads on the token
-    # axis. Suppressing eager RoPE requires both query and key to use it.
+    # Suppress eager RoPE only when both Q and K rotate every channel.
     return (
         can_fuse_rope(rope)
         and all(
-            isinstance(norm, QKRMSNorm) and norm.head_dim == 16
+            isinstance(norm, QKRMSNorm) and norm.head_dim == 2 * rope.freqs.numel()
             for block in row.row_blocks for norm in (block.attn.q_norm, block.attn.k_norm)
         )
     )
 
 
-def install(model, *, fuse_qk: bool, allow_kv_cache: bool = False) -> bool:
-    """Enable the validated kernels for adaptive inference.
+def install(model, *, use_amp: bool, allow_kv_cache: bool = False, unpadded_columns: bool = False) -> bool:
+    """Select kernels for the current fit, including shared networks reused across fits.
 
-    The installed kernels record what they were chosen for, ``(fuse_qk, kv, device)``.
-    A network object can outlive one fit: AutoGluon's ``SharedWeights`` hands the
-    same module to every estimator, and a fit that reuses a registered network
-    may run with another AMP decision (a small warmup fit installs ``fuse_qk=False``
-    where a large one wants ``True``). An install that does not match the request
-    is therefore removed and redone instead of being reported as already in place.
-
-    ``allow_kv_cache`` also patches ``forward_with_cache``, the encoder path a
-    KV-cached fit builds and serves from. Cached interleaved row blocks use
-    the same RoPE dispatch as the uncached path.
+    Row RoPE and Q/K normalization can fuse with or without AMP. Only AMP
+    enables the half-precision column and feedforward shortcuts.
     """
     encoder = model.icl_predictor.tf_icl
     blocks = getattr(encoder, "blocks", ())
@@ -146,9 +141,7 @@ def install(model, *, fuse_qk: bool, allow_kv_cache: bool = False) -> bool:
     if width not in (256, 512):
         return False
     device = blocks[0].norm1.weight.device
-    if fuse_qk and allow_kv_cache:
-        fuse_qk = _supports_cached_qk(model.row_interactor)
-    config = (bool(fuse_qk), bool(allow_kv_cache), device.type, device.index)
+    config = (bool(use_amp), bool(allow_kv_cache), unpadded_columns, device.type, device.index)
 
     if hasattr(model, "_fastpath_restore"):
         if getattr(model, "_fastpath_config", None) == config:
@@ -160,14 +153,11 @@ def install(model, *, fuse_qk: bool, allow_kv_cache: bool = False) -> bool:
     if not _encoder_selftest(device, width):
         return False
 
-    if fuse_qk:
-        row = model.row_interactor
-        if not hasattr(row, "row_blocks") or not hasattr(row, "col_blocks"):
-            return False
-        if not _qk_selftest(device):
-            if allow_kv_cache:
-                return install(model, fuse_qk=False, allow_kv_cache=True)
-            return False
+    row = model.row_interactor
+    dtype = torch.float16 if use_amp else torch.float32
+    fuse_qk = _supports_fused_qk(row) and _qk_selftest(device, dtype)
+    if use_amp and not fuse_qk and not allow_kv_cache:
+        return False
 
     with ExitStack() as changes:
         def replace(module, name, value):
@@ -188,15 +178,17 @@ def install(model, *, fuse_qk: bool, allow_kv_cache: bool = False) -> bool:
                 rope_forward = make_rope_norm(rope, {})
                 # Keep the RoPE module registered so state_dict still includes its weights.
                 replace(row, "_use_fused_rope", True)
-            replace(row, "recompute", False)
+            if use_amp:
+                replace(row, "recompute", False)
             for module in row.modules():
-                if isinstance(module, QKRMSNorm):
+                if isinstance(module, QKRMSNorm) and (use_amp or module in row_norms):
                     forward = rope_forward if module in row_norms else fused_norm
                     replace(module, "forward", MethodType(forward, module))
-            if not allow_kv_cache:
+            if use_amp and not allow_kv_cache:
                 for block in row.col_blocks:
                     replace(block, "forward", block.forward_unpadded)
-        if fuse_qk or allow_kv_cache:
+                    replace(block, "share_kv_projection", True)
+        if (use_amp and fuse_qk) or allow_kv_cache:
             cached_logn = lru_cache(maxsize=64)(_logn)
             for module in model.modules():
                 if isinstance(module, QASSMaxMLP):
@@ -206,29 +198,30 @@ def install(model, *, fuse_qk: bool, allow_kv_cache: bool = False) -> bool:
         if allow_kv_cache and hasattr(type(encoder), "forward_with_cache"):
             replace(encoder, "forward_with_cache",
                     MethodType(fast_encoder_forward_with_cache, encoder))
-        fused_requested = os.environ.get("LATTICE_FUSED", "0").lower() not in (
-            "0", "off", "false", "disabled", "",
-        )
-        if fuse_qk and not allow_kv_cache and fused_requested and _fused_selftest(device):
-            install_fused(model, encoder, row_norms, replace)
         if HAS_FUSED_RMS_NORM:
             if allow_kv_cache:
                 replace(model.row_interactor, "_shared_query_tokens", True)
+                if unpadded_columns:
+                    for block in row.col_blocks:
+                        replace(block, "unpadded_replay", True)
             # The checkpoints use LayerNorm before attention and MLP, and
             # head-wise RMSNorm on the projected Q/K inside ICL attention.
             for block in model.modules():
                 if isinstance(block, MultiheadAttentionBlock):
+                    # Only ordinary pre-norm cell blocks feed both results straight
+                    # into projections. The ICL AttnResBlock subclass keeps FP32.
+                    cast = use_amp and type(block) is MultiheadAttentionBlock and block.norm_first
                     for norm in (block.norm1, block.norm2):
-                        if isinstance(norm, torch.nn.LayerNorm):
-                            replace(norm, "forward", MethodType(layer_norm_forward, norm))
+                        if isinstance(norm, LayerNorm):
+                            replace(norm, "layernorm_backend", "auto")
+                            if cast:
+                                replace(norm, "autocast_output", True)
                 elif isinstance(block, SwiGLU):
-                    forward = fused_swiglu_forward
                     if allow_kv_cache:
-                        replace(block, "_pack_gate_up", lru_cache(maxsize=2)(pack_projection_pair))
-                        packed_projections(block, torch.float16 if fuse_qk else block.w_gate.weight.dtype)
-                        forward = packed_swiglu_forward
-                    replace(block, "forward", MethodType(forward, block))
-            if fuse_qk:
+                        replace(block, "_pack_gate_up", lru_cache(maxsize=2)(_pack_projection_pair))
+                        _packed_projections(block, torch.float16 if use_amp else block.w_gate.weight.dtype)
+                    replace(block, "forward", MethodType(_swiglu_forward, block))
+            if use_amp and fuse_qk:
                 for norm in encoder.modules():
                     if isinstance(norm, QKRMSNorm):
                         replace(norm, "forward", MethodType(fused_norm, norm))

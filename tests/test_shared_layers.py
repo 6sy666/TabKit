@@ -7,10 +7,53 @@ import torch
 import torch.nn.functional as F
 
 from tabkit import record_inference
-from tabkit.nn import apply_rotary, folded_rms_norm, layer_norm, packed_swiglu, silu_mul
+from tabkit.nn import (
+    LayerNorm, add_layer_norm, add_rms_norm, apply_rotary, folded_rms_norm, layer_norm,
+    packed_swiglu, rms_norm, silu_mul,
+)
 from tabkit.nn._backends import fused_kernels, fused_kernels_enabled
 from tabkit.nn.attention import batched_sdpa, flash_attention_3_varlen
 from tabkit.nn.readout import hierarchical_probabilities
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
+def test_scaled_queries_preserve_gain_precision_and_gate_hooks():
+    pytest.importorskip("triton")
+    from tabkit.nn.query import try_scaled_query
+    from tabkit.nn.rmsnorm import HAS_FUSED_RMS_NORM
+
+    if not HAS_FUSED_RMS_NORM or torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("requires fused ATen head reductions and NVIDIA compute capability 8.0+")
+    torch.manual_seed(29)
+    x = torch.randn(2, 17, 3, 32, device="cuda", dtype=torch.float16)
+    scale = torch.rand(3, device=x.device)
+    phase = torch.randn(17, 16, device=x.device)
+    gate = torch.nn.Sequential(torch.nn.Linear(32, 64), torch.nn.GELU(), torch.nn.Linear(64, 32)).cuda()
+    with torch.autocast("cuda"), record_inference() as trace:
+        for fp32 in (False, True):
+            for gated in (False, True):
+                q = x.float() if fp32 else x
+                tables = None
+                if gated:
+                    tables = phase.cos().to(q.dtype), phase.sin().to(q.dtype)
+                    q = apply_rotary(q, tables)
+                q = F.rms_norm(q.float(), (32,), eps=1e-6).to(q.dtype)
+                length = scale.new_tensor(257).log()
+                if fp32:
+                    gain = scale[:, None] * length
+                    expected = q * (gain * (1 + gate(q).float().tanh()) if gated else gain)
+                else:
+                    expected = q * length.half() * scale.half()[:, None]
+                    if gated:
+                        expected = expected * (1 + gate(q).tanh())
+                actual = try_scaled_query(
+                    x, scale, 257, backend="auto", rope=tables, gate=gate if gated else None, fp32=fp32,
+                )
+                torch.testing.assert_close(actual, expected.half(), rtol=3e-3, atol=2e-3)
+        with gate[0].register_forward_hook(lambda *args: None):
+            assert try_scaled_query(x, scale, 257, backend="auto", gate=gate) is None
+    assert trace.operator_backends["gated_query"] == trace.operator_backends["scaled_query"] == {"triton"}
 
 
 def test_last_icl_readout_averages_query_heads_without_repeating_cached_keys():
@@ -29,6 +72,15 @@ def test_last_icl_readout_averages_query_heads_without_repeating_cached_keys():
             record_attention_heads(head.layers[-1], q, k, backend="fp8")
     assert len(parts) == 1
     torch.testing.assert_close(torch.from_numpy(parts[0]), expected)
+
+    head.icl_prefix_tokens = 2
+    with capture_readout(head, (head,), 0, 3, 3) as parts:
+        for layer in head.layers:
+            record_attention_heads(layer, q, k, backend="sdpa", rows_first=True, scale=1.0)
+    assert len(parts) == 1
+    torch.testing.assert_close(torch.from_numpy(parts[0]), scores[..., 2:].softmax(-1).mean(1))
+    with pytest.raises(IndexError, match="ICL layer"), capture_readout(head, (head,), -3, 3, 3):
+        pass
 
 
 @pytest.fixture(params=["_tabicl_shared", "tababax"])
@@ -148,6 +200,26 @@ def test_flash_attention_preserves_table_boundaries_and_precision(dtype):
     torch.testing.assert_close(out, q.to(packed_dtype).to(dtype))
 
 
+def test_triton_summary_excludes_warmup_and_combines_specialized_kernels():
+    from tabkit.diagnostics import inference_phase
+    from tabkit.nn._backends import observe
+
+    with record_inference() as trace:
+        with inference_phase("warmup"):
+            observe("swiglu", "triton")
+        for phase in ("refit", "predict"):
+            with inference_phase(phase):
+                observe("rmsnorm", "triton")
+                observe("lattice.attn_res", "triton")
+        observe("rmsnorm", "torch")
+
+    assert trace.triton_ops == ("lattice.attn_res", "rmsnorm")
+    metrics = trace.metrics()
+    assert metrics["triton_ops"] == "lattice.attn_res,rmsnorm"
+    assert metrics["rmsnorm_backends_used"] == "torch,triton"
+    assert "lattice.attn_res_backends_used" not in metrics
+
+
 def test_fused_operators_keep_eager_autograd_and_report_fallback():
     x = torch.randn(5, 11, requires_grad=True)
     w = torch.randn(11, requires_grad=True)
@@ -161,6 +233,7 @@ def test_fused_operators_keep_eager_autograd_and_report_fallback():
         torch.autograd.grad(expected.sum(), (x, w)),
     )
     metrics = trace.metrics()
+    assert not trace.triton_ops and metrics["triton_ops"] == ""
     assert metrics["layernorm_backends_used"] == metrics["swiglu_backends_used"] == "torch"
     with pytest.raises(RuntimeError, match="Triton LayerNorm"):
         layer_norm(x, (11,), w, backend="triton")
@@ -168,6 +241,73 @@ def test_fused_operators_keep_eager_autograd_and_report_fallback():
         silu_mul(x, x, backend="triton")
     with pytest.raises(ValueError, match="equal-width"):
         packed_swiglu(x, gate_first=True)
+
+
+def test_residual_norms_fall_back_for_gradients_and_broadcasts():
+    norm = LayerNorm(13)
+    norm.layernorm_backend = "auto"
+    x = torch.randn(1, 13, requires_grad=True)
+    delta = torch.randn(7, 13, requires_grad=True)
+    summed, normalized = add_layer_norm(x, delta, norm)
+    added, scaled = add_rms_norm(x, delta, norm.weight, backend="auto")
+    torch.testing.assert_close(summed, x + delta)
+    torch.testing.assert_close(added, summed)
+    torch.testing.assert_close(normalized, norm(summed))
+    torch.testing.assert_close(scaled, F.rms_norm(summed, (13,), norm.weight))
+    (normalized + scaled).square().sum().backward()
+    assert all(t.grad is not None and torch.isfinite(t.grad).all() for t in (x, delta, norm.weight))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
+def test_residual_norms_preserve_rounding_and_storage():
+    pytest.importorskip("triton")
+    if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("requires NVIDIA compute capability 8.0+")
+    from tabkit.nn.residual import add_folded_rms_norm_, try_add_autocast_rms_norm
+    from tabkit.nn.rmsnorm import AutocastRMSNorm
+
+    with torch.autocast("cuda"), record_inference() as trace:
+        for width in (64, 128, 256, 1024):
+            norm = LayerNorm(width, bias=width != 256, device="cuda")
+            norm.layernorm_backend = "auto"
+            rms = AutocastRMSNorm(width, device="cuda")
+            rms.rmsnorm_backend = "auto"
+            x = torch.randn(37, width, device="cuda")
+            update = torch.randn_like(x, dtype=torch.float16)
+            residual = x + update
+            if width == 256:
+                scratch = x.clone()
+                summed, normalized = add_folded_rms_norm_(scratch, update, 1e-5, backend="auto")
+                assert summed is scratch and torch.equal(summed, residual)
+                reference = folded_rms_norm(residual, 1e-5, output_dtype=update.dtype, backend="triton")
+                torch.testing.assert_close(normalized, reference, rtol=0, atol=0)
+                plain = torch.nn.RMSNorm(width, eps=1e-5, device="cuda")
+                summed, normalized = try_add_autocast_rms_norm(x, update, plain, inplace=False, backend="auto")
+                assert torch.equal(summed, residual)
+                torch.testing.assert_close(normalized, plain(residual).half())
+            summed, value = add_rms_norm(x, update, rms.weight, backend="auto", inplace=True)
+            assert summed is x and torch.equal(summed, residual)
+            torch.testing.assert_close(value, rms_norm(residual, rms.weight, backend="auto"))
+            half = x.half()
+            expected = half + update
+            summed, value = try_add_autocast_rms_norm(half, update, rms, inplace=False)
+            assert torch.equal(summed, expected)
+            torch.testing.assert_close(value, rms(expected))
+            summed, value = add_layer_norm(half, update, norm)
+            assert torch.equal(summed, expected)
+            torch.testing.assert_close(value, norm(expected))
+            # Fusing a projection's input cast must leave the residual in FP32.
+            norm.eval()
+            reference = norm(x).half()
+            reference_sum = norm(x + update).half()
+            norm.autocast_output = True
+            summed, value = add_layer_norm(x, update, norm)
+            assert summed.dtype == x.dtype and torch.equal(summed, x + update)
+            assert value.dtype == torch.float16 and torch.equal(value, reference_sum)
+            projected = norm(x)
+            assert projected.dtype == torch.float16 and torch.equal(projected, reference)
+    assert trace.operator_backends["add_rmsnorm"] == trace.operator_backends["add_layernorm"] == {"triton"}
 
 
 def test_fused_kernels_are_scoped_to_the_current_model(monkeypatch):

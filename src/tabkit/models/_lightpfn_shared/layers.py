@@ -14,6 +14,22 @@ from ...kernels.triton import can_fuse
 from ...nn.rmsnorm import rms_norm
 from ...nn.rotary import apply_rotary
 
+N_COUNT = 3  # log1p(rows the statistics use), log1p(other rows of the category), their fraction of the rows
+
+
+def category_keys(x):
+    """Category keys: the values, with missing values as one key that sorts last."""
+    x = x.float()
+    return torch.where(torch.isnan(x), torch.full_like(x, math.inf), x)
+
+
+def category_features(counts, n_used, n_freq, prior, n, smooth):
+    """counts (..., C) class counts of the rows used, n_used/n_freq (...) row counts, prior (B, C)
+    broadcastable to counts; returns (..., C + N_COUNT)."""
+    delta = (counts - n_used[..., None] * prior) / (n_used[..., None] + smooth)
+    cnt = torch.stack([torch.log1p(n_used) / 4, torch.log1p(n_freq) / 4, n_freq / n], -1)
+    return torch.cat([delta, cnt], -1)
+
 
 def normalize_cells(x, st):
     """Return clipped z-scores, support mid-ranks and missing flags per cell."""
@@ -241,15 +257,51 @@ class SoftmaxScaling(nn.Module):
         return q * base * (1 + torch.tanh(modulation))
 
 
-class FoldedRMSNorm(nn.Module):
+class AttentionProjections(nn.Module):
+    """Multi-head attention with separate query and key/value inputs.
+
+    kv_heads_query < n_heads lets a set of queries use only the first key/value heads (multi-query
+    attention for test rows, as in TabPFN-3.5): keys/values of the other heads never need to be
+    cached for prediction."""
+
+    norm_class = nn.RMSNorm
+
+    def __init__(self, dim, n_heads, scaling=False, *, qk_norm=False):
+        super().__init__()
+        assert dim % n_heads == 0
+        self.n_heads, self.head_dim = n_heads, dim // n_heads
+        self.q = nn.Linear(dim, dim, bias=False)
+        self.kv = nn.Linear(dim, 2 * dim, bias=False)
+        self.out = nn.Linear(dim, dim, bias=False)
+        nn.init.zeros_(self.out.weight)
+        self.scaling = SoftmaxScaling(n_heads, self.head_dim) if scaling else None
+        if qk_norm:
+            self.q_norm = self.norm_class(self.head_dim, eps=1e-6, elementwise_affine=False)
+            self.k_norm = self.norm_class(self.head_dim, eps=1e-6, elementwise_affine=False)
+
+    def split(self, x):
+        B, L, _ = x.shape
+        return x.view(B, L, self.n_heads, self.head_dim).transpose(1, 2)  # (B, H, L, D)
+
+    def queries(self, x):
+        q = self.split(self.q(x))
+        return self.q_norm(q) if hasattr(self, "q_norm") else q
+
+    def keys_values(self, x):
+        k, v = self.kv(x).chunk(2, dim=-1)
+        k = self.split(k)
+        if hasattr(self, "k_norm"):
+            k = self.k_norm(k)
+        return k, self.split(v)
+
+
+class FoldedRMSNorm(nn.RMSNorm):
     """Inference RMSNorm with scale already folded into all consuming projections."""
 
     rmsnorm_backend = "torch"
 
     def __init__(self, dim, eps, max_cuda_elements):
-        super().__init__()
-        self.dim = dim
-        self.eps = eps
+        super().__init__(dim, eps=eps, elementwise_affine=False)
         self.max_cuda_elements = max_cuda_elements
 
     def forward(self, x):
@@ -272,11 +324,11 @@ class FoldedRMSNorm(nn.Module):
         ):
             # Native RMSNorm already accumulates in FP32. Keep its output dtype.
             with torch.autocast("cuda", enabled=False):
-                return F.rms_norm(x, (self.dim,), None, eps)
+                return F.rms_norm(x, self.normalized_shape, None, eps)
         ms = (
             torch.linalg.vector_norm(x, dim=-1, keepdim=True, dtype=acc)
             .square()
-            .div_(self.dim)
+            .div_(self.normalized_shape[0])
         )
         return x * ms.add_(eps).rsqrt_().to(x.dtype)
 

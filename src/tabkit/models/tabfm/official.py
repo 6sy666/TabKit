@@ -10,6 +10,7 @@ import torch
 from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import StandardScaler
 
+from ...batching import forward_query_batches
 from ...callbacks import observe_members
 from ...context import CacheBlock, MemberBatchContext
 from ...postprocessing import mean_array_members, numpy_classification_probabilities, numpy_softmax
@@ -26,7 +27,6 @@ from ...task import (
     TabSchema,
     context_labels,
 )
-from .official_forward import release_embeddings
 
 
 def _is_date(series):
@@ -221,10 +221,8 @@ class GoogleTabFMSupport(MemberBatchContext):
 
         def encode(member):
             train, y, mask = self._support_inputs(member)
-            state = {}
             with torch.autocast(y.device.type, enabled=False):
-                release_embeddings(self.head.network, self._features(train), y, mask, store=state, cache_mode=mode)
-            return state
+                return self.head.network.encode_support(self._features(train), y, mask, cache_mode=mode)
 
         self.fit_groups(self.members, encode, stream_from_cpu=stream_from_cpu)
         for view in self.views.values():
@@ -251,8 +249,19 @@ class GoogleTabFMSupport(MemberBatchContext):
             values = self._features(gather_columns(views[method], order))[0]
             yield values, order, torch.as_tensor(self.mask[order], device=values.device)
 
+    @property
+    def uses_query_windows(self):
+        return self.cache is not None and self.head.config.cache_traversal == "member_first"
+
     @torch.inference_mode()
     def predict(self, x):
+        width = len(self.classes) if self.classes is not None else 1
+        return self.map_query_windows(
+            x, self._predict_window, device=next(self.head.parameters()).device,
+            bytes_per_row=8 * (len(self.keep) * (1 + len(self.views)) + len(self.members) * width),
+        )
+
+    def _predict_window(self, x):
         if not len(x):
             if self.classes is not None:
                 return ClassificationPrediction(
@@ -274,9 +283,11 @@ class GoogleTabFMSupport(MemberBatchContext):
                     mask = torch.as_tensor(self.mask[order], device=param.device)[None]
                     net = self.head.network
                     values = query[None] if prepared else self._features(query)
-                    result = net.icl_block.head(
-                        release_embeddings(net, values, None, mask, cache=state, cache_mode=self.cache_mode)
-                    )
+
+                    def decode(batch):
+                        return net.decode_query(batch, state, mask, cache_mode=self.cache_mode)
+
+                    result = forward_query_batches(values, decode)
             result = result[0].float().cpu().numpy()
             if self.classes is not None:
                 result = np.roll(result[:, : len(self.classes)], -shift, axis=-1)

@@ -87,6 +87,7 @@ class GatedAttention(nn.MultiheadAttention):
                 dropout_p=self.dropout if self.training else 0.0,
                 backend=self.backend,
                 site="tabswift.icl.rows",
+                readout=self,
                 query_chunk_size=self.query_chunk_size,
                 fp8_min_context=self.fp8_min_context,
                 calibration_rows=support_length if rows.start == 0 else 0,
@@ -234,6 +235,13 @@ class SwiftICL(nn.Module):
         ))
         return parts[0] if len(parts) == 1 else torch.cat(parts).to(rows.dtype)
 
+    @staticmethod
+    def class_count(targets):
+        counts = {len(y.unique()) for y in targets}
+        if len(counts) != 1:
+            raise ValueError("TabSwift batches must have the same number of classes")
+        return counts.pop()
+
     def _classify(self, rows, targets, count):
         # The reference classification forward always uses CUDA autocast on CUDA.
         with torch.autocast("cuda", enabled=rows.is_cuda and not self.training):
@@ -248,10 +256,7 @@ class SwiftICL(nn.Module):
     ):
         if regression:
             return self._regression(rows, targets, use_amp)
-        counts = [len(y.unique()) for y in targets]
-        if len(set(counts)) != 1:
-            raise ValueError("TabSwift batches must have the same number of classes")
-        count = counts[0]
+        count = self.class_count(targets)
         if count <= self.max_classes:
             logits = self._classify(rows, targets, count)
             return logits if return_logits else (logits / temperature).softmax(-1)
@@ -296,10 +301,14 @@ class TabSwiftNetwork(nn.Module):
 
 
 class TabSwiftBackbone(TabModel):
+    config_class = TabSwiftConfig
     supports_input_grad = True
     icl_layer_path = "network.icl_predictor.tf_icl.blocks"
+    attention_readouts = {"last_icl": icl_layer_path + ".-1.attn"}
 
-    config_class = TabSwiftConfig
+    @property
+    def icl_prefix_tokens(self):
+        return self.network.icl_predictor.tf_icl.register_tokens
 
     def __init__(self, config):
         super().__init__(config)
@@ -327,6 +336,34 @@ class TabSwiftBackbone(TabModel):
 class _TabSwiftHead(SupportSetPredictionMixin, TabSwiftBackbone):
     tensor_query_requires = {}
     supports_member_cache = True
+
+    def _cache_mode(self, requested):
+        attention = self.network.icl_predictor.tf_icl.blocks[0].attn
+        return icl_cache_mode(requested, attention.num_heads, kv_dtype=attention.kv_cache_dtype)
+
+    def _cached_rows(self, values, *, labels=None, layers=None, mode):
+        rows = self.network.encode_rows(values)
+        predictor = self.network.icl_predictor
+        regression = self.task == "regression"
+        amp = self.config.use_amp if regression else not self.training
+        with torch.autocast("cuda", enabled=rows.is_cuda and amp):
+            if labels is not None:
+                return predictor.prefill(rows, labels, regression, mode)
+            return predictor.query(rows, layers, regression, mode)
+
+    def encode_support(self, support, labels, *, cache_mode="auto"):
+        mode = self._cache_mode(cache_mode)
+        count = None
+        if self.task == "classification":
+            count = self.network.icl_predictor.class_count(labels)
+            if count > self.network.icl_predictor.max_classes:
+                raise ValueError("Use forward_tables for hierarchical TabSwift classification")
+        return mode, count, self._cached_rows(support, labels=labels, mode=mode)
+
+    def decode_query(self, query, state):
+        mode, count, layers = state
+        scores = self._cached_rows(query, layers=layers, mode=mode)
+        return scores if count is None else scores[..., :count]
 
     def forward(self, x, y, *, return_logits=True, temperature=0.9):
         return self.network(
@@ -364,10 +401,7 @@ class _TabSwiftHead(SupportSetPredictionMixin, TabSwiftBackbone):
         state = TabSwiftSupport(
             self, x_context, y_context, categorical_columns, **options
         )
-        attention = self.network.icl_predictor.tf_icl.blocks[0].attn
-        mode = icl_cache_mode(
-            cache_mode, attention.num_heads, kv_dtype=attention.kv_cache_dtype
-        )
+        mode = self._cache_mode(cache_mode)
         kind = state.build_cache(stream_from_cpu, mode)
         return PreparedContext(state, kind=kind, rows=len(x_context), owner=self)
 

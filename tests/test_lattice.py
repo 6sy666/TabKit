@@ -12,6 +12,7 @@ from tabkit import (
     AutoModelForTabClassification,
     AutoModelForTabRegression,
     TabTensor,
+    record_inference,
 )
 
 
@@ -56,6 +57,30 @@ def test_release_scheduler_respects_shared_member_limit(monkeypatch):
         assert group == 2
 
 
+@torch.inference_mode()
+def test_column_replay_preserves_padding_and_dense_inplace_outputs():
+    from tabkit.models.lattice.layers.blocks import InducedSelfAttentionBlock, MultiheadAttentionBlock
+    from tabkit.models.lattice.layers.kv_cache import KVCache
+
+    block = InducedSelfAttentionBlock(
+        MultiheadAttentionBlock, 16, 2, 32, num_inds=3, zero_init=False,
+    ).eval()
+    x = torch.randn(2, 3, 9, 16)
+    cache = KVCache()
+    block.forward_with_cache(x[:, :, :5], cache, 0, train_size=5)
+    query = x[:, :, 5:].clone()
+    expected = block.replay_cached(query, cache.kv[0])
+    padded = query.clone()
+    padded[0, 1].fill_(block.skip_value)
+    block.replay_cached(padded, cache.kv[0], out=padded)
+    assert (padded[0, 1] == block.skip_value).all()
+    torch.testing.assert_close(padded[1], expected[1])
+
+    block.unpadded_replay = True
+    block.replay_cached(query, cache.kv[0], out=query)
+    torch.testing.assert_close(query, expected)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA fastpath")
 @torch.no_grad()
 def test_uncached_fastpath_preserves_column_attention():
@@ -76,14 +101,34 @@ def test_uncached_fastpath_preserves_column_attention():
         joint = block(x, train_size=5)
         support = block(x)
 
-    if not fastpath.install(model, fuse_qk=True, allow_kv_cache=False):
-        pytest.skip("Lattice kernel self-checks declined this device")
-    assert block.forward != original
+    with record_inference() as checks:
+        if not fastpath.install(model, use_amp=True, allow_kv_cache=False):
+            pytest.skip("Lattice kernel self-checks declined this device")
+    assert not checks.triton_ops
+    assert block.forward != original and block.share_kv_projection
     with torch.autocast("cuda", dtype=torch.float16):
         torch.testing.assert_close(block(x, train_size=5), joint)
         torch.testing.assert_close(block(x), support)
     fastpath.uninstall(model)
-    assert block.forward == original
+    assert block.forward == original and not block.share_kv_projection
+
+    # A fit on a small table uses FP32. Reinstall for cache replay without
+    # enabling AMP-only shortcuts or applying RoPE twice.
+    row = model.row_interactor
+    layer = row.row_blocks[0]
+    tokens = torch.randn(1, 3, 7, model.embed_dim, device="cuda")
+    expected = layer(tokens, rope=row.rope)
+    assert fastpath.install(model, use_amp=False, allow_kv_cache=True, unpadded_columns=True)
+    assert block.unpadded_replay == fastpath.HAS_FUSED_RMS_NORM
+    with record_inference() as trace:
+        actual = layer(tokens, rope=row._attention_rope)
+    torch.testing.assert_close(actual, expected)
+    assert actual.dtype == torch.float32 and block.forward == original
+    assert trace.operator_backends["rotary_rmsnorm"] == {"triton"}
+    assert fastpath.install(model, use_amp=False, allow_kv_cache=True)
+    assert not block.unpadded_replay
+    fastpath.uninstall(model)
+    assert row._attention_rope is row.rope
 
 
 @pytest.mark.parametrize("task", ["classification", "regression"])
@@ -156,6 +201,7 @@ def test_official_many_classes_refit_uses_uncached_hierarchy():
     y = np.arange(len(x)) % 5
     with head.prepare_context(x, y, recipe="official", stream_from_cpu=True) as ctx:
         assert ctx.kind == "support" and ctx.cache_bytes == 0
+        assert ctx.max_transfer_group_size is None
         result = ctx.predict(x.iloc[:3])
         np.testing.assert_array_equal(result.classes, np.arange(5))
         np.testing.assert_allclose(result.probabilities.sum(axis=1), 1.0, atol=1e-6)
@@ -222,7 +268,7 @@ def test_lattice_tensor_features_stay_encoded(lattice_checkpoint, mixed, backend
 
 
 @pytest.mark.parametrize("device,batch_size,placement", [
-    ("cpu", "auto", "cpu"), ("cuda", 2, "pinned"),
+    ("cpu", "auto", "cpu"), ("cuda", "auto", "pinned"), ("cuda", 2, "pinned"),
     ("cuda", 2, "over_budget"), ("cuda", 2, "allocation_failed"),
 ])
 def test_tabarena_reload_prepares_lattice_network_once(
@@ -264,6 +310,9 @@ def test_tabarena_reload_prepares_lattice_network_once(
     )
     x = pd.DataFrame({"n": np.arange(24, dtype=float)})
     model.fit(X=x, y=pd.Series(np.arange(24) % 2), num_cpus=1, num_gpus=int(device == "cuda"))
+    widths = [3] if batch_size == "auto" else [2, 1]
+    if device == "cuda":
+        assert model.get_info()["batch_plan"]["transfer_group_size"] == widths[0]
     expected = model.predict_proba(x[:4])
     with record_member_transfers() as preload:
         restored = type(model).load(model.save())
@@ -274,6 +323,9 @@ def test_tabarena_reload_prepares_lattice_network_once(
     assert est.fused_backend == "auto"
     caches = est.model_kv_cache_.copy()
     assert caches
+    limit = widths[0]
+    assert restored.model.context.max_transfer_group_size == limit
+    assert restored.model.info()["transfer_group_size"] == (limit if device == "cuda" else None)
     assert all(t.is_cpu and t.is_pinned() == expect_pin
                for cache in caches.values() for t in cache.tensors())
     if device == "cuda" and not expect_pin:
@@ -282,19 +334,28 @@ def test_tabarena_reload_prepares_lattice_network_once(
     restored.prepare_for_inference()
     assert all(est.model_kv_cache_[key] is cache for key, cache in caches.items())
     for _ in range(2):
-        with record_member_transfers() as transfer:
+        with record_inference() as trace:
             np.testing.assert_array_equal(restored.predict_proba(x[:4]), expected)
-        assert transfer.groups == (2 if device == "cuda" else 0)
+        assert trace.transfers.groups == (len(widths) if device == "cuda" else 0)
         if device == "cuda":
-            assert transfer.nbytes == sum(cache.size_bytes() for cache in caches.values())
+            assert trace.transfers.nbytes == sum(cache.size_bytes() for cache in caches.values())
+            assert trace.batches[-1]["staged_group_sizes"] == widths
+        else:
+            assert "staged_group_sizes" not in trace.batches[-1]
     # A short final batch uses the same group and the original batch normalization.
     query = x.iloc[:7]
     baseline = np.concatenate([restored.predict_proba(query.iloc[i:i+3]) for i in range(0, 7, 3)])
     with record_member_transfers() as transfers:
         prediction = restored._predict_proba_batch(query, 3)
     np.testing.assert_allclose(prediction, baseline, atol=2e-6)
-    assert transfers.groups == (2 if device == "cuda" else 0)
+    assert transfers.groups == (len(widths) if device == "cuda" else 0)
     assert est.model_ is network
+    if device == "cuda" and batch_size == "auto":
+        monkeypatch.setenv("LATTICE_MAX_BATCH_ROWS", "1")
+        with record_inference() as trace:
+            restored.predict_proba(x[:4])
+        assert trace.batches[-1]["transfer_group_size"] == limit
+        assert trace.batches[-1]["staged_group_sizes"] == [1, 1, 1]
 
 
 @pytest.mark.parametrize("explicit", [False, True])
@@ -440,16 +501,16 @@ def test_chunked_cache_only_and_explicit_replay(lattice_checkpoint, device):
         "ROW_CONFIG": {"max_batch_cells": 22},
         "ICL_CONFIG": {"max_batch_cells": 22},
     })
-    model.forward_with_cache(X_train=x[:, :11], y_train=y, inference_config=config)
-    cache = model._cache
-    model.clear_cache()
+    cache = model.encode_support(x[:, :11], y, inference_config=config)
+    # Interleave a different table on the same weights before replaying the first.
+    other = model.encode_support(-x[:, :11], y, inference_config=config)
+    model.decode_query(-x[:, 11:], other, inference_config=config)
     for _ in range(2):
-        actual = model.forward_with_cache(X_test=x[:, 11:], cache=cache, inference_config=config)
-        assert model._cache is None
+        actual = model.decode_query(x[:, 11:], cache, inference_config=config)
         torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)
 
     # The final group and last query can both be singletons.
     tokens = model.row_interactor.cls_tokens.clone()
-    last = model.forward_with_cache(X_test=x[:1, -1:], cache=cache.slice_batch(0, 1), inference_config=config)
+    last = model.decode_query(x[:1, -1:], cache.slice_batch(0, 1), inference_config=config)
     torch.testing.assert_close(last, expected[:1, -1:], rtol=1e-4, atol=1e-5)
     torch.testing.assert_close(model.row_interactor.cls_tokens, tokens, rtol=0, atol=0)

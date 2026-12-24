@@ -8,6 +8,7 @@ from tempfile import NamedTemporaryFile
 from typing import ClassVar
 
 from .compilation import CompileConfig
+from .preprocessing.context import MEMBER_SAMPLING
 from .processing_config import (
     PostprocessingConfig,
     PreprocessingConfig,
@@ -61,8 +62,9 @@ class TabConfig:
 
     @classmethod
     def members_with_preprocessing(cls):
-        """Permutations run after numerical transforms, independent of the input view."""
-        return tuple(k for k in cls.member_fields if k in ("feature_shuffle", "class_shuffle"))
+        """Member choices that remain meaningful with explicit numerical views."""
+        shared = ("feature_shuffle", "class_shuffle", "context_sampling")
+        return tuple(k for k in cls.member_fields if k in shared)
 
     def _member_defaults(self, key):
         return getattr(self, key)
@@ -183,6 +185,11 @@ class TabProcessingConfig(TabConfig):
     def output_defaults(self):
         return self.postprocessing_defaults
 
+    @property
+    def output_policy(self):
+        """Resolve the native pooling defaults even without an explicit override."""
+        return self.postprocessing or PostprocessingConfig(**self.output_defaults())
+
     preprocessing: PreprocessingConfig | None = None
     postprocessing: PostprocessingConfig | None = None
 
@@ -258,6 +265,11 @@ class NativeViewConfig(TabProcessingConfig):
             raise ValueError(f"{self.model_type} expects transforms from {self.transform_names}")
         object.__setattr__(self, "member_transforms", tuple(names))
 
+    @property
+    def member_view_indices(self):
+        """Translate an explicit cycle to indices in a family's native feature bank."""
+        return tuple(self.transform_names.index(name) for name in self.member_transforms or ())
+
 
 @dataclass(frozen=True, kw_only=True)
 class ReleasedNetworkConfig(TabProcessingConfig):
@@ -300,6 +312,19 @@ class ShiftedMemberConfig(TabProcessingConfig):
                 else "standard"
             ),
         }
+
+
+@dataclass(frozen=True, kw_only=True)
+class MemberSamplingMixin:
+    """Choose support rows independently of the feature and output recipes."""
+
+    sampling_strategies: ClassVar[tuple[str, ...]] = MEMBER_SAMPLING
+    context_sampling: str = "independent"
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.context_sampling not in self.sampling_strategies:
+            raise ValueError(f"Expected context_sampling from {self.sampling_strategies}")
 
 
 @dataclass(frozen=True, kw_only=True)

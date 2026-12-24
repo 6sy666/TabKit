@@ -56,6 +56,8 @@ def _processing(model, config, context):
     output.update(defaults.pop("output", {}))
     output.update(context_output_defaults(context))
     output.update(_policy(getattr(config, "postprocessing", None)))
+    if hasattr(config, "context_sampling"):
+        defaults["context_sampling"] = config.context_sampling
     native_features = defaults.pop("features", None) or {}
     features = {**_policy(getattr(config, "preprocessing", None)), **native_features}
     if getattr(config, "preprocessing", None) is not None:
@@ -188,6 +190,12 @@ class InferenceRecipe:
                 "N_ESTIMATORS", "auto"
             )
         return cls(name, model.task, deepcopy(profile), deepcopy(processing), options)
+
+    def check_capabilities(self, *requires, strict=False):
+        """Check the resolved recipe. Shape and checkpoint limits still apply at runtime."""
+        from .capabilities import check_capabilities
+
+        return check_capabilities(self, requires, strict=strict)
 
     @staticmethod
     def inspect_bundle(directory, **hub_options):

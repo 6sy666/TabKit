@@ -10,13 +10,22 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from ...._projection import project_once
 from ....modeling_outputs import record_query_layer
 from ....nn.attention import DEFAULT_FP8_MIN_CONTEXT, calibrated_queries
 from ....nn.kv_cache import LayerInputCache, cache_projections, projection_input
+from ....nn.residual import add_rms_norm_layer
+from ....nn.rmsnorm import large_norm_batch
 from .cache import LayerCache, StackCache
 from .normalize import RMSNorm
-from .ops import attend, rms_norm, swiglu
+from .ops import attend, rms_norm, swiglu, triton_disabled
 from .scaling import BoundedQueryScaling
+
+
+def _residual_norm(state, update, norm):
+    # Small FP32 states already have a fast native RMSNorm.
+    large_or_forced = large_norm_batch(state) or getattr(norm, "rmsnorm_backend", None) == "triton"
+    return add_rms_norm_layer(state, update, norm, enabled=large_or_forced and not triton_disabled())
 
 
 class FeedForward(nn.Module):
@@ -112,8 +121,8 @@ class TransformerLayer(nn.Module):
         self.feed_forward = FeedForward(width, hidden_width)
 
     def _residual(self, state: Tensor, attention_output: Tensor) -> Tensor:
-        state = state + attention_output
-        return state + self.feed_forward(self.feedforward_norm(state))
+        state, normalized = _residual_norm(state, attention_output, self.feedforward_norm)
+        return state + self.feed_forward(normalized)
 
     def self_forward(self, value: Tensor) -> Tensor:
         output = self.attention.self_attention(self.attention_norm(value))
@@ -323,14 +332,17 @@ class RoleLayer(nn.Module):
             calibration_rows=0 if support is None else support.size(-2),
             fp8_min_context=self.fp8_min_context,
         )
-        state = state + output_projection(self._merge(attention))
-        return state + self.feed_forward(self.feedforward_norm(state))
+        state, normalized = _residual_norm(state, output_projection(self._merge(attention)), self.feedforward_norm)
+        return state + self.feed_forward(normalized)
 
     kv_cache_dtype = "native"
 
-    def project(self, normalized: Tensor) -> LayerCache:
+    def project_pair(self, normalized: Tensor):
         key, value = self.kv(normalized).chunk(2, dim=-1)
-        return LayerCache(self._heads(key), self._heads(value))
+        return self._heads(key), self._heads(value)
+
+    def project(self, normalized: Tensor) -> LayerCache:
+        return LayerCache(*self.project_pair(normalized))
 
     def encode(self, context: Tensor, *, persist=False) -> Tuple[Tensor, LayerCache]:
         normalized = self.attention_norm(context)
@@ -382,8 +394,8 @@ class RoleStack(nn.Module):
         for index, layer in enumerate(self.layers):
             if isinstance(cache, LayerInputCache):
                 saved = cache.kv[index]
-                entry = layer.project(saved["rows"])
-                entry.query_scale = saved.get("query_scale")
+                pair = project_once(layer, saved["rows"], layer.project_pair)
+                entry = LayerCache(*pair, query_scale=saved.get("query_scale"))
             else:
                 entry = cache[index]
             output = layer.decode(output, entry)

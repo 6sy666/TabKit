@@ -387,6 +387,30 @@ def test_pinning_budget_counts_pool_and_outstanding_reservations(monkeypatch):
     assert pin.try_pin(1, object) is None
 
 
+def test_reload_rechecks_pinned_budget_once_after_completed_copies(monkeypatch):
+    from tabkit import _pinned_memory as pin
+
+    pool = {"allocated_bytes.current": 80}
+    released = []
+
+    def release():
+        released.append(pool["allocated_bytes.current"])
+        pool["allocated_bytes.current"] = 20  # still in use
+
+    monkeypatch.setattr(pin, "_pin_budget", lambda: 100)
+    monkeypatch.setattr(pin, "_configure_pinned_allocator", lambda: None)
+    monkeypatch.setattr(torch.cuda.memory, "host_memory_stats", lambda: pool, raising=False)
+    monkeypatch.setattr(torch.accelerator.memory, "empty_host_cache", release, raising=False)
+    assert pin.try_pin(40, object) is None and not released
+    with pin.reserve_pinned_memory(40, reclaim_on_pressure=True) as allowed:
+        assert allowed and released == [80]
+        assert pin.try_pin(1, object) is None
+    with pin.reserve_pinned_memory(40, reclaim_on_pressure=True) as allowed:
+        assert allowed and released == [80]
+    with pin.reserve_pinned_memory(41, reclaim_on_pressure=True) as allowed:
+        assert not allowed and released == [80, 20]
+
+
 def test_partial_host_copy_failure_does_not_append_or_retry(monkeypatch):
     import weakref
 
@@ -558,3 +582,89 @@ def test_window_prefetch_reuses_slots_only_within_one_request(groups, transfers)
                         assert totals.groups == 1 and totals.reads == 0
                     assert [g.item() for g in context.cache.iter_on(device)] == list(range(groups))
         assert totals.groups == transfers and totals.reads == groups * 3
+
+
+def test_support_projection_budget_and_staging_slot_reuse():
+    from tabkit._projection import next_projection_group, project_once, projection_window
+
+    rows = torch.ones(2, 3)
+    layer = object()
+    calls = 0
+
+    def project(x):
+        nonlocal calls
+        calls += 1
+        return (x + 1).chunk(2)
+
+    with projection_window(budget=rows.nbytes), torch.no_grad():
+        first = project_once(layer, rows, project)
+        assert project_once(layer, rows[:], project) is first
+        assert calls == 1  # both views share one allocation
+        next_projection_group()
+        rows.zero_()  # reuse the same transfer slot for the next member
+        assert project_once(layer, rows, project)[0].eq(1).all()
+        assert calls == 2
+        with projection_window(budget=rows.nbytes - 1):
+            project_once(layer, rows, project)
+            project_once(layer, rows, project)
+            assert calls == 4
+        with torch.enable_grad():
+            assert project_once(layer, rows.requires_grad_(), project)[0].requires_grad
+    with torch.no_grad():
+        project_once(layer, rows, project)
+    assert calls == 6
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA layer prefetch and replay")
+def test_layer_prefetch_oom_before_first_yield_replays_in_order(monkeypatch):
+    from tabkit.member_cache import stage_layers
+
+    source = torch.arange(12).reshape(3, 4).unbind()
+    allocate = torch.empty
+    attempts = 0
+
+    def fail_second_slot(*args, **kwargs):
+        nonlocal attempts
+        if kwargs.get("dtype") == torch.uint8:
+            attempts += 1
+            if attempts == 2:
+                raise torch.cuda.OutOfMemoryError
+        return allocate(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "empty", fail_second_slot)
+    with record_member_transfers() as totals:
+        outputs = [layer.clone() for layer in stage_layers(source, "cuda")]
+    torch.testing.assert_close(torch.stack(outputs).cpu(), torch.stack(source))
+    # Count the abandoned first prefetch as well as the three single-layer copies.
+    assert attempts == 2 and totals.groups == 0 and totals.nbytes == 4 * source[0].nbytes
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA layer prefetch and replay")
+@pytest.mark.parametrize("pin", [True, False])
+def test_layer_prefetch_reuses_two_slots_and_counts_member_payload(monkeypatch, pin):
+    from tabkit.member_cache import prefetch_first_group, stage_layers
+
+    if not pin:
+        monkeypatch.setattr("tabkit._pinned_memory._pin_budget", lambda: 0)
+    cache = MemberBatchCache(stream_from_cpu=True)
+    source = torch.arange(97 * 127, dtype=torch.float32, device="cuda").reshape(97, 127)
+    for group in range(3):
+        cache.append({"layers": [source + 10 * group + i for i in range(5)], "base": source + group},
+                     layer_key="layers")
+    assert cache.staging_buffer_bytes == 4 * source.nbytes
+    for store in (cache, pickle.loads(pickle.dumps(cache))):
+        for _ in range(2):
+            checks = []
+            with record_member_transfers() as transfers, prefetch_first_group([store], source.device):
+                for g, batch in enumerate(store.iter_on(source.device)):
+                    assert batch["base"].is_cuda
+                    assert all(t.is_cpu and t.is_pinned() == pin for t in batch["layers"])
+                    checks.append((batch["base"] - source - g).abs().max())
+                    slots = set()
+                    for i, layer in enumerate(stage_layers(batch["layers"], source.device)):
+                        slots.add(layer.data_ptr())
+                        checks.append((layer - source - 10 * g - i).abs().max())
+                    assert len(slots) == 2
+            assert transfers.groups == transfers.reads == 3
+            assert transfers.nbytes == store.transfer_bytes == 18 * source.nbytes
+            assert not torch.stack(checks).any()

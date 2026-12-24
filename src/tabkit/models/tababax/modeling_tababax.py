@@ -5,15 +5,23 @@ import torch
 from ...modeling_outputs import FeatureSite
 from ...context import PreparedContext
 from ...stage_batching import EncoderStages
+from .._quantile_icl import QuantileSupportMixin
 from .._released_table import ReleasedTabBackbone
 from .configuration_tababax import TabAbaxConfig
 
 
-class TabAbaxBackbone(ReleasedTabBackbone):
+class TabAbaxBackbone(QuantileSupportMixin, ReleasedTabBackbone):
+    default_cache_mode = "kv"
+
+    def _cache_mode(self, requested):
+        # The two-pass encoder supports a single row representation, not per-layer inputs.
+        return "kv" if requested == "auto" else requested
+
     tensor_query_requires = {}
     feature_embedding_site = FeatureSite("network.col_embedder", prefix_tokens=True)
     row_embedding_site = ("network.icl_predictor.decoder", 0)
     icl_layer_path = "network.icl_predictor.tf_icl.blocks"
+    attention_readouts = {"last_icl": icl_layer_path + ".-1.attn"}
 
     config_class = TabAbaxConfig
     supports_member_cache = True

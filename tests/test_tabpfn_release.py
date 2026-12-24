@@ -10,7 +10,21 @@ import pytest
 import torch
 
 import tabkit as tk
-from tiny_models import small_tabpfn3_architecture
+from tiny_models import small_tabpfn3_architecture, task_factory
+
+
+def test_tabpfn35_rmsnorm_keeps_half_output_without_overflow():
+    from tabkit.models.tabpfn_v3_5.layers import _DtypeMatchingRMSNorm
+
+    assert tk.resolve_inference_profile("TabPFN-3.5")["rmsnorm_backend"] == "torch"
+    assert tk.resolve_inference_profile("TabPFN-3.5-Fast", benchmark=True)["rmsnorm_backend"] == "auto"
+    layer = _DtypeMatchingRMSNorm(16)
+    layer.rmsnorm_backend = "auto"
+    x = torch.linspace(-2048, 2048, 48).view(3, 16).half().requires_grad_()
+    actual = layer(x)
+    torch.testing.assert_close(actual, torch.nn.functional.rms_norm(x.float(), (16,)).half())
+    actual[:, 0].sum().backward()
+    assert torch.isfinite(x.grad).all() and x.grad.abs().sum() > 0
 
 
 @pytest.fixture
@@ -262,7 +276,7 @@ def test_custom_processing_and_both_cache_formats(table, tiny_architecture, task
     y = targets(x, task)
     if task == "regression":
         y += 1e8  # A float32 inverse would lose the variation around the target mean.
-    factory = tk.AutoModelForTabClassification if task == "classification" else tk.AutoModelForTabRegression
+    factory = task_factory(task)
     head = factory.from_name(
         "TabPFN-3.5-Fast", interface="native", architecture=tiny_architecture,
         num_estimators=2, estimator_batch_size=2, preprocessing={"transforms": ["identity", "power"]},
@@ -293,11 +307,7 @@ def test_native_model_and_cache_without_sdk(table, tiny_architecture, task, monk
     x, q = table
     y = targets(x, task)
     arch = tiny_architecture
-    factory = (
-        tk.AutoModelForTabRegression
-        if task == "regression"
-        else tk.AutoModelForTabClassification
-    )
+    factory = task_factory(task)
     head = factory.from_name(
         "TabPFN-3.5-Fast", interface="native", architecture=arch
     ).eval()

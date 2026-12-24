@@ -86,6 +86,7 @@ class Causilo15Backbone(CausiloTaskHead):
     row_embedding_site = ("network.prediction.head", 0)
     feature_embedding_site = FeatureSite("network.columns.layers.-1", columns_first=True)
     icl_layer_path = "network.prediction.layers"
+    attention_readouts = {"last_icl": icl_layer_path + ".-1.attention"}
     classification_output = "logits"
     class_capacity = 10
     regression_output = "quantiles"
@@ -114,6 +115,17 @@ class Causilo15Backbone(CausiloTaskHead):
         if self.training and not mode:
             _refresh_projections(self)
         return super().train(mode)
+
+    def encode_support(self, support, labels, *, cache_mode="auto"):
+        with fused_kernels(self.config.fused_backend):
+            return ModelRunner(self.network, self.device).build_cache(
+                support.float(), labels.float(), num_classes=self.network.config.max_classes,
+                cache_mode=self._cache_mode(cache_mode),
+            )
+
+    def decode_query(self, query, state):
+        with fused_kernels(self.config.fused_backend):
+            return ModelRunner(self.network, self.device).predict_cached(query.float(), state)
 
     def forward(self, x, y_context):
         # Direct PyTorch calls can bypass forward_tables.

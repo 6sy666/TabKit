@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
-from tiny_models import small_icl_architecture
+from tiny_models import small_icl_architecture, task_factory
 
 import tabkit as tk
 
@@ -48,6 +48,23 @@ def test_numeric_category_steps_stay_on_device(step, monkeypatch):
     torch.testing.assert_close(codes[:, -1], codes.new_tensor([0, -1, -1]))
     torch.testing.assert_close(codes[:, 0], codes.new_ones(3).log1p())
     assert values.device == codes.device == ids.device
+
+
+@pytest.mark.parametrize("source,target", [(torch.int32, torch.int64), (torch.float64, torch.float32)])
+def test_category_alignment_widens_on_device(monkeypatch, source, target):
+    def table(values, dtype):
+        data = torch.tensor(values, device=DEVICE, dtype=dtype)
+        return tk.TabTensor.from_columns({"c": data}, categorical_columns=("c",))
+
+    support = table([4, 2, 2], source)
+    query = table([2, 4, 9], target)
+    levels, _ = support.category_histogram("c")
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "cpu", lambda *_: pytest.fail("unexpected host conversion"))
+        codes = query.category_codes("c", levels)
+        episode = support.episode_codes("c", query)
+    torch.testing.assert_close(codes, codes.new_tensor([0, 1, -1]))
+    torch.testing.assert_close(episode, codes.new_tensor([0, 1, 1, 1, 0, -1]))
 
 
 def test_target_pipeline_fits_support_and_inverts_after_pooling(monkeypatch):
@@ -146,9 +163,7 @@ def test_encoded_tensor_batches_match_forward_and_support_training(task):
     assert batch.episodes[1].classes == ((0, 1, 2) if task == "classification" else ())
     # Nonzero residual projections let the input receive gradients before the first step.
     config = tk.TabICLV2Config(task=task, architecture=small_icl_architecture(zero_init=False))
-    factory = (
-        tk.AutoModelForTabClassification if task == "classification" else tk.AutoModelForTabRegression
-    )
+    factory = task_factory(task)
     head = factory.from_config(config).to(DEVICE).eval()
     outputs = head.forward_batch(batch)
     for i, output in enumerate(outputs):

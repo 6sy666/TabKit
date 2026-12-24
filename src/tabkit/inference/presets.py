@@ -19,8 +19,9 @@ class InferencePreset:
     """Attach one preset to a registered native variant, independently of TabArena."""
 
     checkpoint: Callable[[str, str | Path | HubWeights | None], str | Path] = Checkpoint()
-    # "numeric" feeds a dense host array to release processors without pandas.
-    tensor_input: bool | Literal["numeric"] = False
+    # "numeric" allows dense numerical tables. "common" enables mixed tensors
+    # only when the common preprocessing recipe is selected.
+    tensor_input: bool | Literal["numeric", "common"] = False
     checkpoint_sidecars: tuple[str, ...] = ()
     weight_resolver_options: tuple[str, ...] = ()
     checkpoint_depends_on_shape: bool = False
@@ -51,6 +52,8 @@ class InferencePreset:
     max_context_rows: int | None = None
     # Families sampling their own support accept larger inputs than their per-member row budget.
     member_context_option: str | None = None
+    # Benchmarks can follow the upstream draw without changing everyday inference.
+    benchmark_context_sampling: str | None = None
     # Costs derived from this fitted task head's checkpoint dimensions.
     serving_batch_sizing: Callable[..., ServingBatchSizing] | None = None
     estimate_memory: (

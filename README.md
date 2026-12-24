@@ -8,8 +8,10 @@
 
 <p align="center">
   <a href="https://pypi.org/project/tfmkit/"><img src="https://img.shields.io/pypi/v/tfmkit?label=PyPI&amp;labelColor=374151&amp;color=0073b7" alt="PyPI version"></a>
-  <a href="docs/models.md"><img src="https://img.shields.io/badge/30_models-36_variants-6f42c1?labelColor=374151" alt="30 models, 36 variants"></a>
+  <a href="https://pepy.tech/projects/tfmkit"><img src="https://static.pepy.tech/personalized-badge/tfmkit?period=total&amp;units=INTERNATIONAL_SYSTEM&amp;left_color=BLACK&amp;right_color=GREEN&amp;left_text=downloads" alt="PyPI Downloads"></a>
+  <a href="docs/models.md"><img src="https://img.shields.io/badge/31_models-37_variants-6f42c1?labelColor=374151" alt="31 models, 37 variants"></a>
   <a href="https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/quickstart.ipynb"><img src="https://img.shields.io/badge/Try_in_Colab-374151?logo=googlecolab&amp;logoColor=F9AB00" alt="Try in Colab"></a>
+  <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/Contributions-Welcome-2ea44f?labelColor=374151" alt="Contributions Welcome"></a>
 </p>
 
 <p align="center">
@@ -33,8 +35,9 @@
 
 ## 📢 News
 
+- **Dec 23, 2026** — Compare 15 variants on [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results), including Elo, median time per 1,000 rows and cumulative fit and inference times.
+- **Dec 22, 2026** — Added [EXAONE-Tabular-1.5](docs/model-cards/exaone-tabular-1.5.md) for classification and regression.
 - **Dec 17, 2026** — The new [Trainer](docs/trainer.md) supports [pretraining from scratch](docs/develop-a-model.md) and [fine-tuning pretrained models](docs/finetuning.md).
-- **Dec 16, 2026** — Compare quality and runtime for 14 variants on [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results) and [BeyondArena Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart-results).
 - **Dec 15, 2026** — New [extensions](docs/extensions/README.md) cover model interpretation, unsupervised learning, many-class classification and TabEBM.
 - **Dec 12, 2026** — Added native PyTorch implementations of [30 models and 36 variants](docs/models.md), including TabPFN, TabICL, Kumo, and Lattice.
 
@@ -54,7 +57,7 @@ TabKit separates the network from [preprocessing, ensembling, and postprocessing
 
 ### Supported models
 
-TabKit supports **36 variants across 30 model families**. The [model catalog](docs/models.md) lists tasks, installation extras and checkpoint requirements for each variant, with links to the PyTorch forward passes. [Filter models by capability](docs/models.md#find-a-model) before downloading weights.
+TabKit supports **37 variants across 31 model families**. The [model catalog](docs/models.md) lists tasks, installation extras and checkpoint requirements for each variant, with links to the PyTorch forward passes. [Filter models by capability](docs/models.md#find-a-model) before downloading weights.
 
 <details>
 <summary><strong>Browse all models by architecture and release date</strong></summary>
@@ -75,7 +78,8 @@ Each model name links to its official repository. Pass the name to `tk.AutoModel
 |                                                                          | Jun 2026   | [TabDPT-Turbo](https://github.com/layer6ai-labs/TabDPT-inference)                                                                                                                                               |
 |                                                                          | Jun 2026   | [TabSwift](https://github.com/LAMDA-Tabular/TabSwift)                                                                                                                                                           |
 |                                                                          | Oct 2024   | [TabDPT](https://github.com/layer6ai-labs/TabDPT-inference)                                                                                                                                                     |
-| [Row-level ICL (two-stage)](docs/models.md#row-level-icl-two-stage)       | Dec 2026   | [LightPFN-2](https://github.com/GioOtto/LightPFN)                                                                                                                                                               |
+| [Row-level ICL (two-stage)](docs/models.md#row-level-icl-two-stage)       | Dec 2026   | [EXAONE-Tabular-1.5](https://github.com/LGAI-Research/EXAONE-Tabular/tree/v1.5)                                                                                                                                 |
+|                                                                           | Dec 2026   | [LightPFN-2](https://github.com/GioOtto/LightPFN)                                                                                                                                                               |
 |                                                                          | Dec 2026   | [TabSil-1.5](https://github.com/Aiden-Jeon/tabsil)                                                                                                                                                              |
 |                                                                          | Nov 2026   | [Causilo-1.5](https://github.com/nums-ai/causilo)                                                                                                                                                               |
 |                                                                          | Nov 2026   | [Lattice](https://github.com/hachure-ai/Lattice), [Lattice-tiny](https://github.com/hachure-ai/Lattice)                                                                                                          |
@@ -100,29 +104,7 @@ For Kumo, you can also use `Kumo-Small`, `Kumo-Medium` and `Kumo-Large`. The lar
 
 ### Pretrain and fine-tune models
 
-Use [`Trainer`](docs/trainer.md) to [pretrain from scratch](docs/develop-a-model.md) or [fine-tune a checkpoint](docs/finetuning.md) on your tables. Choose the architecture, data source and [optimizer](docs/trainer.md#choose-an-optimizer) independently.
-
-This CPU example builds a small Kumo classifier from scratch. `GaussianPrior` generates **four fresh tables per step**. Only the base package is required.
-
-```python
-import tabkit as tk
-
-config = tk.KumoConfig(
-    cell_channels=32, icl_channels=64, num_embedding_layers=1, num_icl_layers=1
-)
-model = tk.AutoModelForTabClassification.from_config(config)
-trainer = tk.Trainer(
-    model=model,
-    args=tk.TrainingArguments(max_steps=5, batch_size=4),
-    train_dataset=tk.GaussianPrior(task="classification", seed=42),
-)
-result = trainer.train()
-print(f"Completed {result.steps} updates")
-```
-
-- **Compare architectures.** Train small versions of TabPFNv2, TabICLv2 and Kumo with [one recipe](docs/develop-a-model.md#compare-architectures-with-one-recipe). Generate tasks online with the [Kumo](docs/develop-a-model.md#use-the-kumo-data-engine) or [TabICLv2](docs/develop-a-model.md#use-the-tabiclv2-data-engine) prior, or [mix both and customize the tasks](docs/priors.md).
-- **Track progress.** The [600-step pretraining example](examples/README.md#pretrain-a-model-from-scratch) compares Kumo with a random forest every 120 steps and logs learning curves in Trackio.
-- **Reuse a trained model.** [Save the processor and decoder](docs/trainer.md#save-and-reuse-the-processor) alongside the weights and reload them for prediction.
+Use [`Trainer`](docs/trainer.md) to [pretrain a model from scratch](#pretrain-a-model-from-scratch) or [fine-tune a checkpoint](docs/finetuning.md) on your own tables. Choose the architecture, [data prior](docs/priors.md) and [optimizer](docs/trainer.md#choose-an-optimizer) independently to [compare models under the same training recipe](docs/develop-a-model.md#compare-architectures-with-one-recipe).
 
 ### Build on shared PyTorch components
 
@@ -151,7 +133,7 @@ Set `attention_backend` and `kv_cache_dtype` independently in `tk.AutoModel.from
 | Per-member quantization | `int8_per_member` or `fp8_per_member`                                                                      |
 | Mixed precision         | `int8_key_fp8_value` (INT8 keys and FP8 values)                                                              |
 
-Support varies by model and layer. FP8 attention requires compatible CUDA hardware and falls back to SDPA for ineligible inputs. [Check model support and inspect which backend ran](docs/runtime.md#attention-compute-and-kv-storage).
+FP8 attention uses compatible CUDA kernels and falls back to SDPA for other inputs. [Check model support and inspect the active backend](docs/runtime.md#attention-compute-and-kv-storage).
 
 </details>
 
@@ -159,15 +141,15 @@ Support varies by model and layer. FP8 attention requires compatible CUDA hardwa
 
 ## 🚀 Quickstart
 
-TabKit requires **Python 3.12+** and **PyTorch 2.9+**. Install `tfmkit` from [PyPI](https://pypi.org/project/tfmkit/) and import it as `tabkit`.
+### Installation
 
-For the example below, include the [extras](docs/models.md) for Kumo-Small and Lattice-tiny. See [Installation](docs/installation.md) for virtual environments and CPU or CUDA builds.
+TabKit requires **Python 3.12+** and **PyTorch 2.9+**. For both examples, install [`tfmkit`](https://pypi.org/project/tfmkit/) with the [extras](docs/models.md) for Kumo-Small and Lattice-tiny. Import it as `tabkit`.
 
 ```bash
 python -m pip install 'tfmkit[kumo,lattice]'
 ```
 
-To run just the [CPU training example](#pretrain-and-fine-tune-models), install the base package with `python -m pip install tfmkit`.
+For the [CPU pretraining example](#pretrain-a-model-from-scratch) alone, run `python -m pip install tfmkit`. See the [installation guide](docs/installation.md) for virtual environments and CPU or CUDA builds.
 
 <details>
 <summary><strong>For developers · Install from source</strong></summary>
@@ -182,9 +164,9 @@ python -m pip install -e '.[kumo,lattice]'
 
 </details>
 
-### Compare two classifiers
+### One interface, multiple models
 
-Kumo-Small and Lattice-tiny predict flower species on the same Iris split. TabKit downloads the weights on first use unless you supply [local checkpoints](docs/inference.md#weights-and-inputs).
+Switch between Kumo-Small and Lattice-tiny by changing only the model name. Both use the same `fit` and `predict` calls to classify flowers in the Iris dataset. TabKit downloads the weights on first use unless you supply [local checkpoints](docs/inference.md#weights-and-inputs).
 
 ```python
 from sklearn.datasets import load_iris
@@ -205,50 +187,64 @@ for name in ("Kumo-Small", "Lattice-tiny"):
 
 Here `fit` prepares the labeled rows as context and keeps the weights fixed. Use `predict_proba` for probabilities in `model.classes_` order. For [regression](examples/regression.py), set `task="regression"` and supply a numerical target.
 
-> [!TIP]
-> To try TabKit without downloading weights, [train a small model on CPU](#pretrain-and-fine-tune-models) or run [`python -m examples.add_model`](examples/add_model.py) from the repository root.
+### Pretrain a model from scratch
+
+Train a small Kumo classifier on CPU without downloading weights or datasets. At each of five training steps, `GaussianPrior` generates four new tables and `Trainer` updates the model weights.
+
+```python
+import tabkit as tk
+
+config = tk.KumoConfig(
+    cell_channels=32, icl_channels=64, num_embedding_layers=1, num_icl_layers=1
+)
+model = tk.AutoModelForTabClassification.from_config(config)
+trainer = tk.Trainer(
+    model=model,
+    args=tk.TrainingArguments(max_steps=5, batch_size=4),
+    train_dataset=tk.GaussianPrior(task="classification", seed=42),
+)
+result = trainer.train()
+print(f"Completed {result.steps} updates")
+```
+
+For a longer run, try the [600-step example](examples/README.md#pretrain-a-model-from-scratch) with a random forest baseline and learning curves in Trackio. The [Trainer guide](docs/trainer.md#save-and-reuse-the-processor) shows how to save the weights, processor and decoder together for inference.
 
 <a id="compare-fit-and-inference-times-under-the-same-protocol"></a>
 <a id="benchmarks"></a>
 
 ## 📊 Benchmarks
 
-We compared TabKit with the upstream implementations on 51 [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results) datasets using the same RTX PRO 6000. All 14 variants scored **within one Elo point** of their upstream counterparts. TabKit had lower median inference time per 1,000 rows for **11 of 14** variants.
+On [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results), TabKit reduced median inference time per 1,000 rows for **11 of 15 models** and cumulative inference time for **13 of 15** compared with their upstream implementations. The median absolute Elo difference was **0.75**.
 
-Under the [shared timing protocol](benchmarks/README.md#compare-models-under-one-protocol), fit includes eight validation folds and a full refit. Inference includes any CPU-to-GPU cache transfers needed to answer the test queries.
+We ran each pair on the same RTX PRO 6000 across 51 datasets. Fit includes eight validation folds and a full refit. TabKit’s [shared timing protocol](benchmarks/README.md#compare-models-under-one-protocol) counts CPU-to-GPU context transfers as part of inference.
 
 <details>
-<summary><strong>TabArena-Lite results · Inference Pareto fronts, Elo and timings</strong></summary>
+<summary><strong>TabArena-Lite results · Inference Pareto fronts, Elo, timings and ensemble size</strong></summary>
 
 [![TabArena-Lite inference Pareto fronts on RTX PRO 6000. Upstream implementations on the left and TabKit on the right. Lower and farther left is better.](benchmarks/tabarena/results/tabarena-lite/inference-comparison.svg)](benchmarks/tabarena/README.md#quality-versus-time)
 
-Both panels use the same scales. Farther left means faster inference. Lower points are closer to the best results on each dataset.
+Both panels use the same scales. Farther left means faster inference. Lower points are closer to the best scores. Purple markers show the Pareto front.
 
-Each pair shows **upstream → TabKit**. Times are median seconds per 1,000 rows, with the faster time in bold. **Inference speedup** = upstream inference time ÷ TabKit inference time.
+Each pair shows **upstream → TabKit**, with the lower time in bold. Across the 51 datasets, **s/1k** reports the median seconds per 1,000 rows and **total** sums the measured seconds. **Speedup** is the ratio of upstream to TabKit median Infer s/1k.
 
-| Model      |             Elo ↑ |              Fit (s/1k) ↓ |              Infer (s/1k) ↓ | Inference speedup ↑ |
-| ---------- | -----------------: | -------------------------: | ---------------------------: | -------------------: |
-| Kumo-Large | 2059.55 → 2059.55 | 2.4681 → **2.0300** | 0.25402 → **0.17055** |               1.49× |
-| Seldon     | 1943.34 → 1943.34 | 1.5511 → **1.0375** | 0.11464 → **0.07685** |               1.49× |
-| TabPFN-3.5 | 1867.61 → 1868.50 | **1.0222** → 1.1553 | 0.27638 → **0.13992** |               1.98× |
-| Lattice    | 1834.25 → 1834.25 | 0.8915 → **0.8247** | 0.07741 → **0.05745** |               1.35× |
+| Model | Elo ↑ | Fit s/1k ↓ | Fit total (s) ↓ | Infer s/1k ↓ | Infer total (s) ↓ | Speedup ↑ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Causilo-1.5 | 2129.57 → 2129.57 | **0.8982** → 1.3517 | **1102.50** → 1428.12 | 0.24448 → **0.14454** | 207.16 → **72.63** | 1.69× |
+| Kumo-Large | 2059.55 → 2059.55 | 2.4681 → **1.8751** | 2855.00 → **2495.44** | 0.25402 → **0.14991** | 160.74 → **139.01** | 1.69× |
+| Seldon | 1943.34 → 1942.32 | 1.5511 → **1.0064** | 1406.25 → **1262.69** | 0.11464 → **0.06393** | 160.14 → **64.74** | 1.79× |
+| TabPFN-3.5 | 1867.61 → 1866.76 | **1.0222** → 1.1183 | 1305.08 → **1216.03** | 0.27638 → **0.08017** | 230.94 → **65.87** | 3.45× |
+| Lattice | 1834.25 → 1834.25 | 0.8915 → **0.7508** | 674.56 → **566.55** | 0.07741 → **0.06013** | 36.14 → **26.31** | 1.29× |
+| TabICLv2 | 1562.36 → 1563.23 | 0.8454 → **0.6765** | 857.49 → **506.13** | 0.12642 → **0.05042** | 89.08 → **24.79** | 2.51× |
 
-[See all 14 variants and the timing protocol](benchmarks/tabarena/README.md#tabarena-lite-results)
+[![TabArena-Lite inference time versus parameter count × ensemble size for 15 models. Upstream implementations are on the left and TabKit is on the right.](benchmarks/tabarena/results/tabarena-lite/parameters-ensemble-inference.svg)](benchmarks/tabarena/results/tabarena-lite/parameters-ensemble-inference.svg)
 
-</details>
+The horizontal axis shows [parameter count × configured ensemble size](benchmarks/tabarena/results/tabarena-lite/parameters.csv), averaged over 38 classification and 13 regression datasets. Lower points indicate faster median inference per 1,000 test rows. Across the 15 models, median inference time correlated more strongly with this product in TabKit (Spearman’s ρ = **0.946**) than in the upstream implementations (ρ = **0.879**).
 
-<details>
-<summary><strong>BeyondArena Quickstart results · Inference Pareto fronts</strong></summary>
-
-[![BeyondArena Quickstart inference time and Improvability for published methods and TabKit variants. Lower values are better on both axes.](benchmarks/tabarena/results/beyondarena-quickstart/inference.svg)](benchmarks/tabarena/README.md#beyondarena-quickstart-results)
-
-Quickstart covers 36 random and four grouped splits. Improvability measures the average percentage by which each model's error could fall if it matched the best method on each split. The published methods and TabKit runs used different environments.
-
-[Run Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart) · [See the method pool, fit times and end-to-end results](benchmarks/tabarena/README.md#beyondarena-quickstart-results)
+[See all 15 variants and the timing protocol](benchmarks/tabarena/README.md#tabarena-lite-results)
 
 </details>
 
-[Run TabArena-Lite](benchmarks/tabarena/README.md#run-a-benchmark) · [Run TabArena Full](benchmarks/tabarena/README.md#tabarena-full) · [Run BeyondArena Quickstart](benchmarks/tabarena/README.md#beyondarena-quickstart) · [Explore TALENT](benchmarks/talent/README.md)
+[Run TabArena-Lite](benchmarks/tabarena/README.md#run-a-benchmark) · [Run TabArena Full](benchmarks/tabarena/README.md#tabarena-full) · [Run BeyondArena Lite](benchmarks/tabarena/README.md#beyondarena-lite) · [Explore TALENT](benchmarks/talent/README.md)
 
 <a id="applications"></a>
 
@@ -277,13 +273,13 @@ The [research examples](examples/README.md#research-examples) show how to study 
 
 ## Contributing
 
-You can help by reproducing a bug, improving a guide, sharing a runnable example or reviewing a [pull request](https://github.com/LAMDA-Tabular/TabKit/pulls). [Open an issue](https://github.com/LAMDA-Tabular/TabKit/issues/new/choose) to discuss an idea, or [submit a PR directly](CONTRIBUTING.md#pull-requests) if your change is ready.
+**Contributions are welcome!** You can help by reproducing a bug, improving a guide, sharing a runnable example or reviewing a [pull request](https://github.com/LAMDA-Tabular/TabKit/pulls). [Open an issue](https://github.com/LAMDA-Tabular/TabKit/issues/new/choose) to discuss an idea, or [submit a PR directly](CONTRIBUTING.md#pull-requests) if your change is ready.
 
 - **Models.** [Propose an original architecture](https://github.com/LAMDA-Tabular/TabKit/issues/new?template=original-model.yml), [adapt a published model](docs/native-model-adaptation.md) or [register an external model](examples/add_model.py).
 - **Training and inference.** Contribute a [data prior](docs/trainer.md#register-a-generator), a [processing step](docs/processing.md) or a [runtime optimization](docs/runtime.md).
 - **Benchmarks.** [Add a benchmark](CONTRIBUTING.md#add-a-benchmark) or reproduce [published results](benchmarks/README.md).
 
-Every [new model or variant in the catalog](CONTRIBUTING.md#add-a-model) requires **released weights and reproducible TabKit results** on TabArena-Lite and BeyondArena Quickstart.
+Every [new model or variant in the catalog](CONTRIBUTING.md#add-a-model) requires **released weights and reproducible TabArena-Lite results** from TabKit. BeyondArena Lite results are optional.
 
 ## Licenses
 
@@ -331,3 +327,7 @@ If you use TabKit in your research, please cite the software using the following
   url    = {https://github.com/LAMDA-Tabular/TabKit.git}
 }
 ```
+
+## Contact
+
+For questions or collaborations, reach us at <yug@lamda.nju.edu.cn>, <liusy@lamda.nju.edu.cn>, or <yehj@lamda.nju.edu.cn>.

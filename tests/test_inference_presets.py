@@ -141,8 +141,11 @@ def test_registered_recipe_capabilities(name):
     automatic = dict.fromkeys(operators, "auto")
     benchmark = tk.resolve_inference_profile(name, benchmark=True)
     assert benchmark["cache_device"] == profile["benchmark_cache_device"] == "cpu_members"
-    assert benchmark == tk.resolve_inference_profile(name, cache_device="cpu_members") | automatic
-    assert tk.resolve_inference_profile(name, benchmark=True, cache_device="device") == daily | automatic
+    members = profile.get("benchmark_member_options", {})
+    expected = tk.resolve_inference_profile(name, cache_device="cpu_members", member_options=members)
+    assert benchmark == expected | automatic
+    on_device = tk.resolve_inference_profile(name, member_options=members)
+    assert tk.resolve_inference_profile(name, benchmark=True, cache_device="device") == on_device | automatic
     if operators:
         assert native["inference_profile"]["benchmark_operators"] == automatic
         assert tk.resolve_inference_profile(name, **automatic) == daily | automatic
@@ -158,10 +161,13 @@ def test_registered_recipe_capabilities(name):
         assert tuple(shared.processing["features"]["transforms"]) == ("identity", "power")
         assert shared.processing["output"] == base.processing["output"]
         assert shared.execution.get("forward_numerics") == base.execution.get("forward_numerics")
+        if native["native_transform_names"] and base.processing.get("features", {}).get("transforms"):
+            assert base.processing.get("transform_option")
         if base.processing.get("transform_option"):
             # TabPFN-3 can defer its schedule to the checkpoint.
             cycle = tuple(reversed(base.processing["features"]["transforms"])) or ("identity",)
             edited = base.with_transforms(*cycle)
+            assert edited.processing["view_source"] == "family"
             assert tuple(edited.processing["features"]["transforms"]) == cycle
             assert edited.processing["output"] == base.processing["output"]
             assert edited.execution["cache_device"] == base.execution["cache_device"]
@@ -174,6 +180,11 @@ def test_registered_recipe_capabilities(name):
 
         allowed = set(native["members_with_preprocessing"]) & set(native["member_options_by_task"][task])
         flags = dict.fromkeys(allowed & {"feature_shuffle", "class_shuffle"}, "none")
+        if "context_sampling" in allowed:
+            default = "native" if name == "EXAONE-Tabular-1.5" else "independent"
+            assert base.processing["context_sampling"] == default
+            assert "balanced_permutation" in native["context_sampling_strategies"]
+            flags["context_sampling"] = "balanced_permutation"
         if flags:
             assert shared.with_members(**flags).processing["members"] == flags
         if "sdpa" in native["attention_backends"]:
@@ -477,3 +488,16 @@ def test_named_profile_validates_context_capabilities_before_loading_weights(mon
     monkeypatch.setitem(official, name, {**official[name], "refit_context": "support"})
     with pytest.raises(ValueError, match="does not support refit_context='support'"):
         tk.resolve_inference_profile(name)
+
+
+def test_joint_plan_reduces_forwards_without_increasing_the_workspace():
+    sizing = tk.ServingBatchSizing(100, 10, 0, query_fixed_per_member=1000)
+    # Eight members at 64 rows need four passes. Four at 228 rows need two.
+    assert sizing.joint_query_plan(8, 200, 64) == (4, 228)
+    assert sizing.joint_query_plan(8, 100, 64) == (8, 64)
+    capped = tk.ServingBatchSizing(100, 10, 0, query_fixed_per_member=1000, max_query_rows=64)
+    assert capped.joint_query_plan(8, 200, 64) == (8, 64)
+    cpu = torch.device("cpu")
+    assert sizing.fit_plan(16, "auto", 2, "auto", cpu, 1300).member_batch_size == 8
+    assert sizing.fit_plan(16, 13, 13, "auto", cpu, 1300).member_batch_size == 13
+    assert sizing.fit_plan(16, "auto", 2, "auto", cpu, 900).member_batch_size == 9

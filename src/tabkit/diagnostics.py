@@ -1,18 +1,28 @@
 """Optional, scoped observations of real table inference calls."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, is_dataclass
 
 import torch
 
 from .member_cache import MemberTransfers, member_transfer_snapshot, record_member_transfers
+from .nn._attention_trace import attention_phase
+from .nn._backends import record_operator_backends, suspend_operator_recording
 from .nn.attention import AttentionCalls, record_attention_backends
 from .nn.kv_cache import record_kv_cache_formats
-from .nn._backends import record_operator_backends
 from .tab_tensor import record_table_conversions
 
 _batch_records = ContextVar("inference_batch_records", default=None)
+_active_batch = ContextVar("active_inference_batch", default=None)
+
+
+@contextmanager
+def inference_phase(phase, *, compiled=False):
+    """Track warmup attention separately and exclude it from operator summaries."""
+    operators = suspend_operator_recording() if phase == "warmup" else nullcontext()
+    with attention_phase(phase, compiled=compiled), operators:
+        yield
 
 
 @contextmanager
@@ -95,6 +105,14 @@ def fitted_inference_settings(head, context, cache_device, plan=None):
     return settings
 
 
+def record_staged_group(width):
+    """Record a query-dependent slice when it reaches the forward pass."""
+    batch = _active_batch.get()
+    if batch is not None:
+        batch.setdefault("staged_group_sizes", []).append(width)
+
+
+@contextmanager
 def record_prediction_batch(
     head,
     plan,
@@ -110,6 +128,7 @@ def record_prediction_batch(
 ):
     records = _batch_records.get()
     if records is None:
+        yield None
         return
     records.append(
         dict(
@@ -123,7 +142,12 @@ def record_prediction_batch(
             **_inference_settings(head, context, cache_device, plan),
         )
     )
-    return records[-1]
+    batch = records[-1]
+    token = _active_batch.set(batch)
+    try:
+        yield batch
+    finally:
+        _active_batch.reset(token)
 
 
 @dataclass
@@ -135,6 +159,12 @@ class InferenceTrace:
     transfers: MemberTransfers
     table_conversions: dict
     operator_backends: dict = field(default_factory=dict)
+
+    @property
+    def triton_ops(self) -> tuple[str, ...]:
+        """Distinct TabKit operations observed using Triton in this scope."""
+        names = (op for op, backends in self.operator_backends.items() if "triton" in backends)
+        return tuple(sorted(names))
 
     def metrics(self):
         """Flat observations with the same column names as the Lite runner."""
@@ -174,9 +204,12 @@ class InferenceTrace:
                 sorted(f"{s}={fmt}" for s, fmt in self.kv_formats if s is not None)
             ),
             "rmsnorm_backends_used": ",".join(sorted(self.rmsnorm)),
+            "triton_ops": ",".join(self.triton_ops),
+            # Keep model-specific names in the summary instead of widening each row.
             **{
                 f"{op}_backends_used": ",".join(sorted(backends))
-                for op, backends in self.operator_backends.items() if op != "rmsnorm"
+                for op, backends in self.operator_backends.items()
+                if op != "rmsnorm" and "." not in op
             },
         }
 

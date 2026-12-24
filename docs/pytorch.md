@@ -5,6 +5,7 @@ Use a [table estimator](inference.md) for preprocessing, ensembling and predicti
 | Goal | API |
 |---|---|
 | Run encoded tables through one ensemble member | [`forward_tables`](#run-a-single-member) |
+| Reuse one member's support across query batches | [`encode_support` and `decode_query`](#reuse-encoded-support) |
 | Process tasks with different shapes | [`forward_batch`](#batch-independent-tables) |
 | Inspect hidden states or feature embeddings | [`TabModelOutput`](#structured-outputs) |
 | Differentiate through a query or its context | [Input gradients](#input-gradients) |
@@ -54,6 +55,25 @@ Outputs can be class scores, bucket scores or quantiles. Inspect `tk.model_info(
 - `dense_tables` indicates support for this input layout. SAP-RPT-OSS accepts anonymous numeric episodes with zero text and column embeddings and up to 62 classes. Standardize features and regression labels before a dense forward. The semantic path uses the estimator or native `model(data)` interface for column names, dates and text.
 - `categorical_mask` indicates whether the network consumes a Boolean mask shaped `[batch, columns]`. Omitting it treats columns as numerical. Other networks consume encoded features.
 - `input_gradients` describes differentiation through encoded floats in evaluation mode. For weight updates check `trainable` and see [fine-tuning](finetuning.md).
+
+## Reuse encoded support
+
+Use `tk.list_models("classification", requires=["encoded_support"])` to find task heads that can encode a fixed support set once. With the tensors above, split the three query rows into two batches and reuse the same state.
+
+```python
+head = tk.AutoModelForTabClassification.from_native_checkpoint("Kumo-Small", device="cpu").eval()
+with torch.no_grad():
+    state = head.encode_support(x[:, :16], y_context)
+    first = head.decode_query(x[:, 16:18], state)
+    last = head.decode_query(x[:, 18:], state)
+    scores = torch.cat((first, last), dim=1)
+```
+
+Keep feature order and encoding fixed across batches. For heads that consume a `categorical_mask`, supply it at encoding time. The state belongs to this table and model. Rebuild it after changing weights, precision or device.
+
+Each head stores the state it can safely reuse. TabDPT and LimiX-2 keep support statistics alongside attention keys and values. OrionMSP reuses the ICL layers but still needs the support features for its column encoder. Use `forward_tables` when first-generation EXAONE needs the query to select features, or when a classifier requires a hierarchical pass. SAP-RPT-OSS accepts anonymous numerical inputs here. Its table estimator also encodes column names and text.
+
+This interface returns raw scores for one encoded member. Use `prepare_context` for fitted preprocessing, ensembles and outputs in the original units. Some table recipes select support rows or transform features based on the query, even when the underlying head supports a fixed encoded table.
 
 ## Batch independent tables
 
@@ -126,9 +146,10 @@ Both `fit` and `predict` accept `TabTensor`. Check `tk.model_info(name)["native"
 |---|---|
 | `True` | The family encoder accepts mixed tensors. It may still decode columns or build arrays on CPU. |
 | `"numeric"` | A custom model accepts numerical tensors. Mixed tables convert to DataFrames. |
-| `False` | LimiX-2-1016 processes support and query jointly. SAP-RPT-OSS encodes names and text. Both convert to DataFrames. |
+| `"common"` | LimiX-2-1016 accepts mixed tensors with the common recipe. The default release recipe uses a DataFrame for joint preprocessing. |
+| `False` | SAP-RPT-OSS converts the table to a DataFrame to encode names and text. |
 
-TabKit can run common transforms and categorical encoding directly on `TabTensor`. For numerical categories with matching support and query dtypes, ordinal, frequency and one-hot steps can keep the vocabulary and counts on the device. Kumo and Seldon also use this path for their numerical category dictionaries. Cached numerical queries in LightPFN, LightPFN-2, Causilo and TabSil-1.5 can stay on CUDA for point predictions and probabilities. String or mixed-type dictionaries, auxiliary classifiers, dates and distribution requests may still use the CPU.
+TabKit can run common transforms and categorical encoding directly on `TabTensor`. Ordinal, frequency and one-hot steps can align numerical categories on the device, including across different integer widths or floating-point precisions. Kumo, Seldon and EXAONE-Tabular-1.5 share the fitted column encoder. Cached numerical queries in LightPFN, LightPFN-2, Causilo and TabSil-1.5 can stay on CUDA for point predictions and probabilities. String or mixed-type dictionaries, auxiliary classifiers, dates and distribution requests may still use the CPU.
 
 Check `model.inference_info()["table_io"]` for conversions during the last successful fit and query. The reasons `feature_transform` and `family_input` identify pandas fallback at the table interface. Counts exclude copies inside models and processors. Encode dates, text and identifiers before calling `forward_tables` on dense inputs.
 
@@ -141,6 +162,8 @@ Check `model.inference_info()["table_io"]` for conversions during the last succe
 | `row_embeddings` | `[batch, queries, width]` at the prediction head |
 | `row_hidden_states` | Tuple of `[batch, queries, width]` tensors in ICL layer order |
 | `feature_embeddings` | `[batch, queries, features or groups, width]`. Read `feature_axis` before attributing a vector to one column. |
+
+All built-in heads provide row embeddings and hidden states. TabDPT variants and TabSwift project whole rows directly, so they expose no per-column embeddings. Use `tk.list_models(requires="feature_embeddings")` to select models with feature or group tokens.
 
 `native["feature_axis_by_task"].get(task)` returns `columns`, `groups` or `None` for unavailable features. To capture raw tensors, select names from `head.named_modules()` with `hidden_layers=("network.head.0",)`. `hidden_states` preserves each call's layout and order. Requesting multiple layers or per-feature representations increases memory usage.
 
@@ -159,6 +182,7 @@ info = tk.model_info(name)
 assert "tensor_query" in info["capabilities_by_task"][task]
 options = info["native"]["tensor_query_requires"].get(task, {})
 model = tk.AutoModel.from_name(name, task=task, device="cpu", **options)
+model.check_capabilities("tensor_query", strict=True)
 model.fit(torch.randn(32, 5), torch.arange(32) % 3)
 query = torch.randn(4, 5, requires_grad=True)
 result = model.predict_tensor(
