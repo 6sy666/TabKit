@@ -35,11 +35,11 @@
 
 ## 📢 News
 
-- **Dec 23, 2026** — Compare 15 variants on [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results), including Elo, median time per 1,000 rows and cumulative fit and inference times.
 - **Dec 22, 2026** — Added [EXAONE-Tabular-1.5](docs/model-cards/exaone-tabular-1.5.md) for classification and regression.
 - **Dec 17, 2026** — The new [Trainer](docs/trainer.md) supports [pretraining from scratch](docs/develop-a-model.md) and [fine-tuning pretrained models](docs/finetuning.md).
 - **Dec 15, 2026** — New [extensions](docs/extensions/README.md) cover model interpretation, unsupervised learning, many-class classification and TabEBM.
-- **Dec 12, 2026** — Added native PyTorch implementations of [30 models and 36 variants](docs/models.md), including TabPFN, TabICL, Kumo, and Lattice.
+- **Dec 14, 2026** — Compare predictive performance, fit time, and inference time across models on [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results) using the same evaluation protocol.
+- **Dec 12, 2026** — TabKit began with native PyTorch implementations of [36 variants across 30 model families](docs/models.md), including TabPFN, TabICL, Kumo, and Lattice.
 
 <a id="introduction"></a>
 
@@ -214,22 +214,24 @@ For a longer run, try the [600-step example](examples/README.md#pretrain-a-model
 
 ## 📊 Benchmarks
 
-On [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results), TabKit reduced median inference time per 1,000 rows for **11 of 15 models** and cumulative inference time for **13 of 15** compared with their upstream implementations. The median absolute Elo difference was **0.75**.
+We compared TabKit with the upstream implementations of 15 models on [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results). Each pair ran on the same RTX PRO 6000 across 51 datasets. The median absolute Elo difference was **0.75**.
 
-We ran each pair on the same RTX PRO 6000 across 51 datasets. Fit includes eight validation folds and a full refit. TabKit’s [shared timing protocol](benchmarks/README.md#compare-models-under-one-protocol) counts CPU-to-GPU context transfers as part of inference.
+Under TabKit’s [shared timing protocol](benchmarks/README.md#compare-models-under-one-protocol), fit time includes eight validation folds and a full refit. Inference time includes CPU-to-GPU context transfers.
 
 <details>
-<summary><strong>TabArena-Lite results · Inference Pareto fronts, Elo, timings and ensemble size</strong></summary>
+<summary><strong>TabArena-Lite results · Fit and inference Pareto fronts, Elo, timings and ensemble size</strong></summary>
 
-[![TabArena-Lite inference Pareto fronts on RTX PRO 6000. Upstream implementations on the left and TabKit on the right. Lower and farther left is better.](benchmarks/tabarena/results/tabarena-lite/inference-comparison.svg)](benchmarks/tabarena/README.md#quality-versus-time)
+Each chart compares upstream implementations (left) with TabKit (right) on the same axes. The horizontal axis shows median time per 1,000 rows. The vertical axis shows Improvability (%), where lower values indicate scores closer to the best observed results. Purple markers show the Pareto front.
 
-Both panels use the same scales. Farther left means faster inference. Lower points are closer to the best scores. Purple markers show the Pareto front.
+[![TabArena-Lite fit time Pareto fronts on RTX PRO 6000. Upstream implementations on the left and TabKit on the right.](benchmarks/tabarena/results/tabarena-lite/fit-comparison.svg)](benchmarks/tabarena/README.md#quality-versus-time)
 
-Each pair shows **upstream → TabKit**, with the lower time in bold. Across the 51 datasets, **s/1k** reports the median seconds per 1,000 rows and **total** sums the measured seconds. **Speedup** is the ratio of upstream to TabKit median Infer s/1k.
+[![TabArena-Lite inference time Pareto fronts on RTX PRO 6000. Upstream implementations on the left and TabKit on the right.](benchmarks/tabarena/results/tabarena-lite/inference-comparison.svg)](benchmarks/tabarena/README.md#quality-versus-time)
+
+Each pair shows **upstream → TabKit**, with the lower time in bold. Across the 51 datasets, **s/1k** reports the median seconds per 1,000 rows and **total** sums the measured seconds. **Speedup** is upstream Infer s/1k divided by TabKit Infer s/1k.
 
 | Model | Elo ↑ | Fit s/1k ↓ | Fit total (s) ↓ | Infer s/1k ↓ | Infer total (s) ↓ | Speedup ↑ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Causilo-1.5 | 2129.57 → 2129.57 | **0.8982** → 1.3517 | **1102.50** → 1428.12 | 0.24448 → **0.14454** | 207.16 → **72.63** | 1.69× |
+| Causilo-1.5 | 2129.57 → 2129.57 | **0.8982** → 1.3393 | **1102.50** → 1419.98 | 0.24448 → **0.13589** | 207.16 → **72.14** | 1.80× |
 | Kumo-Large | 2059.55 → 2059.55 | 2.4681 → **1.8751** | 2855.00 → **2495.44** | 0.25402 → **0.14991** | 160.74 → **139.01** | 1.69× |
 | Seldon | 1943.34 → 1942.32 | 1.5511 → **1.0064** | 1406.25 → **1262.69** | 0.11464 → **0.06393** | 160.14 → **64.74** | 1.79× |
 | TabPFN-3.5 | 1867.61 → 1866.76 | **1.0222** → 1.1183 | 1305.08 → **1216.03** | 0.27638 → **0.08017** | 230.94 → **65.87** | 3.45× |
