@@ -27,6 +27,7 @@ _MODULES = {
     "compilation": ("CompileConfig",),
     "callbacks": ("inference_callback", "InferenceEvent", "MemberOutput"),
     "diagnostics": ("record_inference",),
+    "order_audit": ("audit_prediction_order",),
     "distributions": ("PredictiveDistribution",),
     "distillation": ("distill",),
     "explain": ("context_influence",),

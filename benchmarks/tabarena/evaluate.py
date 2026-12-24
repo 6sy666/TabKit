@@ -13,7 +13,7 @@ import pandas as pd
 from tabarena.caching import CacheConfig
 from tabarena.contexts import BeyondArenaContext, TabArenaContext
 
-from benchmarks._common import read_run, timing_totals, write_json
+from benchmarks._common import imputation_summary, read_run, timing_totals, write_json
 from benchmarks.tabarena.suites import task_subset
 
 
@@ -158,13 +158,14 @@ def evaluate_snapshot(args):
     baseline_delta = (baseline.elo - baseline.published_elo).abs()
     baseline[["elo", "published_elo", "elo_rank", "imputed"]].to_csv(args.results / "reference-elo.csv")
     data.to_parquet(args.results / "reference-observed-r0f0.parquet", index=False)
+    expected = len(baseline) * int(data.dataset.nunique())
     summary = {
         "snapshot": SNAPSHOT,
         "pages_sha256": fingerprint,
         "single_model_entrants": len(baseline),
         "datasets": int(data.dataset.nunique()),
         "observed_splits": len(data),
-        "imputed_splits": int(len(baseline) * data.dataset.nunique() - len(data)),
+        **imputation_summary(expected, expected - len(data)),
         "calibration": {"method": CALIBRATION, "elo": 1000},
         "max_abs_delta_from_published_rounded_elo": float(baseline_delta.max()),
         "models": {

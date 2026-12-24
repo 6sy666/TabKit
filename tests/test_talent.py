@@ -107,6 +107,9 @@ def test_talent_binary_threshold_and_regression_scale(tmp_path, tiny_weights):
     ]
     main(args)
     run = json.loads((out / "run.json").read_text())
+    status = json.loads((out / "run_status.json").read_text())
+    assert status["completed"] == status["expected_splits"] == 2
+    assert not status["failed"] and status["imputed_fraction"] == 0
     assert run["resolved_profile"]["query_batch_size"] == 3
     assert run["resolved_profile"]["rmsnorm_backend"] == "torch"
     with (out / "scores.csv").open() as stream:

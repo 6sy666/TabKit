@@ -46,6 +46,20 @@ TabArena and BeyondArena use each dataset's mean row counts. TALENT uses the fix
 
 For TabArena and BeyondArena, `run_status.json` tracks progress (`completed`, `total`) and cumulative seconds (`fit_total_s`, `infer_total_s`). Both totals appear in the evaluated model's `leaderboard.csv` row and in `lite-summary.json` for paired TabArena-Lite runs.
 
+## Check prediction order
+
+Run [prediction order checks](../docs/extensions/prediction-order.md) separately
+from timed evaluation. Pass the raw split to a fresh feature pipeline and keep
+query labels outside it. The batch report records the evaluation version,
+failed tasks, skipped temporal splits and sensitivity by axis.
+
+The local TALENT and arena runners report `expected_splits`, `imputed_splits`
+and `imputed_fraction` in `run_status.json`. Read them alongside the version
+and protocol in `run.json`. Local failures leave scores missing. The fixed Lite
+snapshot reports actual replacements across the entire reference method ×
+dataset grid in `lite-summary.json`. Its fraction counts the slots filled with
+the calibration method divided by the size of that grid.
+
 ## Context cache benchmark
 
 To isolate cache costs, use [context_cache.py](context_cache.py) on a synthetic mixed-type table. This requires CUDA, a [model with movable context](../docs/models.md) and a local checkpoint for the selected task.

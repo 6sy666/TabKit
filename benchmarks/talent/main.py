@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from datetime import datetime
 from pathlib import Path
 
-from benchmarks._common import run_metadata, timing, write_json, write_scores
+from benchmarks._common import imputation_summary, run_metadata, timing, write_json, write_scores
 from benchmarks._inference import add_inference_options, inference_overrides
 
 EXAMPLES = ("bank", "mfeat-factors", "cpu_act")
@@ -208,6 +208,9 @@ def main(argv=None):
             print(f"{dataset} failed ({type(exc).__name__}) {exc}", file=sys.stderr, flush=True)
     if rows:
         write_scores(output, settings, rows)
+    write_json(output / "run_status.json", dict(
+        completed=len(rows), total=len(names), failed=failed, **imputation_summary(len(names)),
+    ))
     if failed:
         raise SystemExit(f"Failed {len(failed)}/{len(names)} datasets: {', '.join(failed)}")
 

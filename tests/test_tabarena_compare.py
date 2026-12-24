@@ -88,6 +88,7 @@ def test_tabarena_timers_and_resume(arena_runner, tmp_path, monkeypatch, capsys,
             arena_runner.main([*args, "--subset", "all", "--continue-on-error"])
         status = json.loads((out / "run_status.json").read_text())
         assert status["completed"] == count - 1 and status["pending"] == [dataset]
+        assert status["expected_splits"] == count and status["imputed_fraction"] == 0
         assert status["fit_total_s"] == (count - 1) * 1.25
         assert status["infer_total_s"] == (count - 1) * 0.25
         assert status["pending_splits"] == [{"dataset": dataset, "repeat": 1, "fold": 1}]
@@ -99,6 +100,7 @@ def test_tabarena_timers_and_resume(arena_runner, tmp_path, monkeypatch, capsys,
         arena_runner.main(args)
     status = json.loads((out / "run_status.json").read_text())
     assert not status["pending_splits"]
+    assert status["expected_splits"] == count and status["imputed_splits"] == 0
     assert status["fit_total_s"] == count * 1.25
     assert status["infer_total_s"] == count * 0.25
     run = json.loads((out / "run.json").read_text())

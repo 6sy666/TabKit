@@ -12,7 +12,7 @@ import torch
 from autogluon.core.utils.exceptions import TimeLimitExceeded
 from tabarena.contexts import BeyondArenaContext, TabArenaContext
 
-from benchmarks._common import timing_totals, write_json, write_scores
+from benchmarks._common import imputation_summary, timing_totals, write_json, write_scores
 from benchmarks._inference import add_inference_options, batch_size, json_object
 from benchmarks.tabarena.models import benchmark_model, official_adapter_report
 from benchmarks.tabarena.records import (
@@ -177,6 +177,7 @@ def run_jobs(ctx, jobs, splits, run, yamls, args):
     totals = timing_totals((r["time_train_s"] for r in rows), (r["time_infer_s"] for r in rows))
     write_json(out / "run_status.json", dict(
         backend=args.backend, completed=len(rows), total=len(jobs), **totals,
+        **imputation_summary(len(splits)),
         pending_splits=[dict(dataset=d, repeat=r, fold=f) for d, r, f in remaining],
         deferred=sorted(set(args.defer_datasets) & pending), failed=failures, pending=sorted(pending),
     ))

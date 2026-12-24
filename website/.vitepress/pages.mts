@@ -67,6 +67,7 @@ export const sidebar = [
       page('Out-of-fold learning', 'extensions/oof'),
       page('Prediction tools', 'extensions/prediction-tools'),
       page('Context tools', 'extensions/context-tools'),
+      page('Prediction order checks', 'extensions/prediction-order'),
       page('Ensemble weights', 'extensions/ensemble-weights'),
       page('Ensemble disagreement', 'extensions/ensemble-disagreement'),
       page('Adaptive ensembles', 'extensions/adaptive-ensemble'),

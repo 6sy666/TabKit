@@ -57,6 +57,16 @@ def timing_totals(fit_seconds, infer_seconds):
     return {"fit_total_s": math.fsum(fit_seconds), "infer_total_s": math.fsum(infer_seconds)}
 
 
+def imputation_summary(total, imputed=0):
+    """Count actual score replacements over the requested grid, including missing slots."""
+    if not 0 <= imputed <= total:
+        raise ValueError("Imputed splits must be a subset of the evaluation grid.")
+    return dict(
+        expected_splits=total, imputed_splits=imputed,
+        imputed_fraction=imputed / total if total else None,
+    )
+
+
 def write_json(path, data):
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
