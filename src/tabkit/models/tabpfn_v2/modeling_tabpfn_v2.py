@@ -14,6 +14,10 @@ from .configuration_tabpfn_v2 import TabPFNV2Config
 
 
 class TabPFNV2Model(TabPFNBackbone):
+    component_paths = {
+        "feature_encoder": "network.feature_group_embedder",
+        "head": "network.output_projection",
+    }
     config_class = TabPFNV2Config
     architecture_module = network
 
@@ -196,10 +200,11 @@ class _TabPFNV2Head(TabPFNTaskMixin, TabPFNV2Model):
         return PreparedContext(state, kind=kind, rows=len(x_context), owner=self)
 
     def _episode_support(self, task):
-        return self.prepare_exclusive_support(
+        return self.prepare_support(
             task.x_context,
             task.y_context,
             categorical_columns=task.categorical_columns,
+            exclusive_network=True,
         )
 
 

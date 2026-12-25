@@ -84,6 +84,12 @@ def test_member_cache_options_reach_tabarena_recipe(arena_model):
         )
     selected = arena_model("TabPFN-3.5-Fast", kv_cache_dtype="int8").manual_configs[0]
     assert selected["kv_cache_dtype"] == "int8"
+    assert selected["cache_traversal"] == "member_first"
+    for name in ("Lattice-tiny", "TabPFN-3.5-Fast"):
+        default = arena_model(name).manual_configs[0]
+        external = arena_model(name, cache_traversal="query_first").manual_configs[0]
+        assert default["cache_traversal"] == "member_first"
+        assert external == default | {"cache_traversal": "query_first"}
     with pytest.raises(ValueError, match="requires cache_mode"):
         arena_model("TabPFN-3.5-Fast", cache_mode="repr", kv_cache_dtype="int8")
     assert arena_model("TabPFN-3", kv_cache_dtype="fp8").manual_configs[0]["kv_cache_dtype"] == "fp8"
@@ -455,15 +461,25 @@ def test_default_processing_reaches_prediction(arena_model, name, phase, tmp_pat
     assert np.isfinite(model.predict_proba(query)).all()
 
 
-@pytest.mark.parametrize("mode, policy", [("repr", "cpu_members"), ("kv", "cpu_members"), ("auto", "device")])
-def test_named_table_profile_matches_refit_and_trace(arena_model, tmp_path, monkeypatch, tiny_weights, mode, policy):
+@pytest.mark.parametrize("mode, policy, traversal", [
+    ("repr", "cpu_members", "member_first"),
+    ("kv", "cpu_members", "member_first"),
+    ("kv", "cpu_members", "query_first"),
+    ("auto", "device", "query_first"),
+])
+def test_named_table_profile_matches_refit_and_trace(
+    arena_model, tmp_path, monkeypatch, tiny_weights, mode, policy, traversal
+):
     import tabkit as tk
 
-    options = dict(num_estimators=4, member_batch_size=2, query_batch_size=3, cache_device=policy, cache_mode=mode)
+    options = dict(
+        num_estimators=4, member_batch_size=2, query_batch_size=3,
+        cache_device=policy, cache_mode=mode, cache_traversal=traversal,
+    )
     if policy != "cpu_members":
         options["column_types"] = "category_codes"
         options["context_selector"] = {"kind": "stratified", "size": 12, "seed": 9}
-    else:
+    elif mode == "repr":
         from tabkit import postprocessing
 
         monkeypatch.setattr(postprocessing, "_OUTPUT_TRANSFORMS", {})
@@ -481,6 +497,7 @@ def test_named_table_profile_matches_refit_and_trace(arena_model, tmp_path, monk
     x = pd.DataFrame({"n": np.arange(18.0), "kind": pd.Categorical(["a", "b", "c"] * 6)})
     y = pd.Series(np.arange(len(x)) % 3)
     query = x.iloc[:7].copy()
+    query.index = [14, 6, 5, 21, 3, 1, 2]
     query["kind"] = pd.Categorical(["new", "a", "b", "c", "a", "b", "a"],
                                    categories=["c", "new", "a", "b"])
     hp = generated.manual_configs[0].copy()
@@ -490,8 +507,12 @@ def test_named_table_profile_matches_refit_and_trace(arena_model, tmp_path, monk
     adapter.fit(X=x, y=y, num_cpus=1, num_gpus=0)
     with tk.record_inference() as reference:
         expected = adapter.predict_proba(query)
-    if policy == "cpu_members":
+    if "output_transform" in options:
         np.testing.assert_allclose(expected, 1 / 3, atol=1e-6)
+    else:
+        # A non-contiguous index must not change how AutoGluon slices query rows.
+        chunks = [adapter.predict_proba(query.iloc[i:i+3]) for i in range(0, len(query), 3)]
+        np.testing.assert_allclose(expected, np.concatenate(chunks), atol=1e-6)
 
     model = tk.AutoModel.from_name("Kumo-Small", task="classification", weights=path,
                                    device="cpu", n_jobs=1, seed=adapter.random_seed, **options)
@@ -503,7 +524,7 @@ def test_named_table_profile_matches_refit_and_trace(arena_model, tmp_path, monk
     assert observed.batches == reference.batches
     assert observed.batches[0]["model_name"] == "Kumo-Tabular-Small"
     rows = [b["query_rows"] for b in observed.batches]
-    assert rows == ([7] if policy == "cpu_members" else [3, 3, 1])
+    assert rows == ([7] if traversal == "member_first" else [3, 3, 1])
     with tk.record_inference() as small:
         model.predict_proba(query.iloc[:2])
     assert small.batches[0]["internal_query_batch_size"] is None

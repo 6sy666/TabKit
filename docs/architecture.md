@@ -39,7 +39,9 @@ For `tk.AutoModel.from_name("Kumo-Small", task="classification")`, follow these 
 | Prepare the context | Load the task head, plan member groups and retain reusable support state. | [Loading](../src/tabkit/inference/loading.py) · [TabInferenceState](../src/tabkit/inference/runtime.py) |
 | Predict | Batch queries, run the network, pool members and restore class order or target units. | [Kumo](../src/tabkit/models/kumo/modeling_kumo.py) · [Pooling](../src/tabkit/postprocessing.py) |
 
-The [TabArena adapter](../src/tabkit/integrations/tabarena.py) adds validation, refit and AutoGluon output conventions. See [cache policies](../benchmarks/tabarena/README.md#default-refit-caches) for differences between stages.
+Table estimators and the [TabArena adapter](../src/tabkit/integrations/tabarena.py) both call [`TabInferenceState.fit` and `predict`](../src/tabkit/inference/runtime.py). Fit selects support rows and learns transforms before sizing the network and building the context. Prediction plans one request. It either splits query rows at the table boundary or reuses each staged member group across row batches.
+
+TabArena supplies validation and refit settings, AutoGluon preprocessing and output conventions. The two entry points can use different [cache policies](../benchmarks/tabarena/README.md#default-refit-caches) and operator defaults.
 
 ## Query interfaces
 
@@ -121,7 +123,15 @@ Each family defines its computation in `modeling_<family>.py` and local PyTorch 
 
 ## Choose a reusable context
 
-For tensor-only work, implement the [forward contract](native-model-adaptation.md#forward-contract). To support table estimators, start with the closest input and caching pattern.
+For tensor-only work, implement the [forward contract](native-model-adaptation.md#forward-contract). For table estimators, choose the smallest interface that fits the model.
+
+| Context mode | What the head supplies |
+|---|---|
+| `raw` | `predict(task)` processes the original support and query together. |
+| `support` | `prepare_support` fits the table recipe once. Queries reuse its transforms and labels. |
+| `cache` | `prepare_context` also retains query-independent network state when available. |
+
+A family can implement both prepared modes with one [mixin](../src/tabkit/modeling_utils.py). Use `OptionalCacheMixin` when `prepare_context(..., cache=False)` can skip building the cache, as in [TabICL](../src/tabkit/models/_tabicl_shared/modeling.py). Use `CachedSupportMixin` when the fitted state returned by `prepare_support` can build its cache in a second step, as in [OrionMSP](../src/tabkit/models/orionmsp/modeling_orionmsp.py).
 
 | Model behavior | Shared implementation | Family supplies |
 |---|---|---|
@@ -141,7 +151,9 @@ For [encoded tensors](pytorch.md#reuse-encoded-support), the caller holds the st
 
 - `fit_groups` exposes a cache once all groups succeed. Check placement with `resident_groups`.
 - Consume a staged group inside `replay_groups`. With member-first traversal, `iter_group_queries` reuses it across chunks of the same request.
-- For fixed groups with their own inner row loop, use `ManagedCache.map_query_windows` and pass the estimated bytes per row. Supply `device` when retaining scores or inputs on the GPU. Use `forward_query_batches` for member-major tensor inputs, or cap an existing loop with `request_batch_rows()`.
+- For selectable traversal, add `CacheTraversalMixin` to the config. The [profile resolver](../src/tabkit/inference/profiles.py) chooses the default from cache placement. Only put exceptions in `profiles.json`.
+- A fitted adapter with its own row loop sets `supports_query_windows` to whether it can replay fixed groups across batches. Return `False` for query-dependent layouts. `PreparedContext` uses this flag for planning, retries and diagnostics.
+- For whole-window preprocessing, implement `query_window_options(frame)` with `bytes_per_row` and the `device` holding the buffers. Call `ManagedCache.map_query_windows(frame, predict)`. Inside the forward, use `forward_query_batches` for member-major tensors or `request_batch_rows(limit)` to cap an existing loop.
 - For smaller encoder batches, mark destinations with `cache_outputs` and write slices with `store_batch`. Read and write batch sizes can differ.
 
 ## Reuse boundaries

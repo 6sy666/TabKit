@@ -19,9 +19,9 @@ from sklearn.utils.validation import check_is_fitted, validate_data
 
 from tabkit.models.lightpfn.device import kind, resolve_device
 
+from ....batching import request_batch_rows
 from ....callbacks import grouped_members
 from ....inference.threads import estimator_threads
-from ..._lightpfn_shared.batching import bounded_query_rows
 from ..._lightpfn_shared.classification import LightPFNClassifierMixin
 from ..._lightpfn_shared.layers import fuse_enabled
 from ..._lightpfn_shared.precision import (
@@ -49,10 +49,6 @@ from ..._lightpfn_shared.preprocessing import (
 )
 from ..checkpoint import weights as release_weights
 
-# Inference pieces, in cells (rows x features, times the estimators of a batch); measured on an 8-core
-# CPU and an RTX 5090 (inference section of the technical report).
-CPU_CHUNK_CELLS_PER_THREAD = 1024
-GPU_CHUNK_CELLS = 1 << 20
 CPU_BATCH_CELLS = 0  # one estimator at a time: batching saves nothing once pieces fit the cache
 GPU_BATCH_CELLS = 1 << 22
 FP16_MIN_CELLS = 2048  # context rows x features of one estimator; RTX 5090 crossover 1600-3000 cells (2026-11-09)
@@ -193,11 +189,6 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
         if value != "auto":
             return value
         return cpu if kind(self.fit_device_) == "cpu" else gpu
-
-    def _chunk_cells(self):
-        """Cells per piece of the cell stages: small pieces stay in the CPU cache (about 3x faster on
-        wide tables), large pieces bound GPU memory. The predictions do not depend on it."""
-        return self._auto(self.chunk_cells, CPU_CHUNK_CELLS_PER_THREAD * torch.get_num_threads(), GPU_CHUNK_CELLS)
 
     def _group(self, n, m):
         """Estimators encoded together as one batch: as many as fit in batch_cells training cells
@@ -421,7 +412,7 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
         net = self._inference_net()
         P = self._class_accumulator(X)
         n_members = 0
-        step = bounded_query_rows(self.chunk_rows)
+        step = request_batch_rows(self.chunk_rows)
         for feats, ctx in self.members_:
             n_members += len(np.atleast_2d(feats))
             for i in range(0, len(X), step):

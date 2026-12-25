@@ -239,6 +239,19 @@ Use `--list-datasets` to preview the scope. `--all-datasets` runs every supporte
 
 The runner downloads Data Foundry tasks on demand and uses the official cache for text features. `scores.csv` records the repeat, fold, split and validation fold count. `leaderboard.csv` compares methods on matching splits and includes cumulative times for the evaluated model.
 
+### Single fit per outer split
+
+Add `--no-cv` to any BeyondArena subset to skip inner validation and bagging. The official [outer experiment](https://github.com/autogluon/tabarena/blob/main/examples/beyondarena/advanced/run_quickstart_beyondarena_without_bagging.py) keeps the original random, grouped or temporal train/test split. TabKit applies the refit configuration once, including the model's ensemble and cache policy.
+
+```bash
+python -m benchmarks.tabarena.main --arena beyondarena --subset quickstart \
+    --model Kumo-Small --no-cv --all-datasets \
+    --cache-root "$CACHE_ROOT" --output results/quickstart-no-cv
+python -m benchmarks.tabarena.evaluate results/quickstart-no-cv --cache-root "$CACHE_ROOT"
+```
+
+Report these results separately from the official validation protocol. The runner marks the run, scores and leaderboard entry with `no-cv`. Use the same flag on both sides of a paired comparison. Upstream adapters keep their direct-fit defaults, which can differ from their refit settings.
+
 ### BeyondArena Lite
 
 This evaluation is **optional for model PRs**. Follow the [BeyondArena setup](#beyondarena) above, then preview the supported splits with the first command. Add `--filter temporal` to inspect time-based splits only.
@@ -360,7 +373,7 @@ done
 - [Batch sizing](../../src/tabkit/batching.py) considers architecture, table shape and available memory, then accounts for staging buffers after fitting. Transfer group size, parallel members and query batch size can differ. Joint decoders, distinct feature views and hierarchical classifiers constrain batching.
 - `refit_transfer_group_size` in `scores.csv` is the fitted upper bound on members per CPU-to-GPU transfer group. For Lattice and Lattice-tiny, inspect `staged_group_sizes` in `batch_sizes.jsonl` for the actual slices used by each prediction batch.
 - `--member-options '{"feature_shuffle":"random"}'` changes the [member schedule](../../docs/processing.md#member-options) in validation and refit. The recipe still determines the count.
-- With `member_first`, a staged group can serve multiple batches within one request. The [window budget](../../docs/runtime.md#reusing-a-member-group) limits how many batches share a transfer. Set separate limits with `--member-batch-size`, `--query-batch-size` and `--validation-query-batch-size`. Report overrides and fallback reasons.
+- With `member_first`, a staged group can serve multiple batches within one request. The [window budget](../../docs/runtime.md#reusing-a-member-group) limits how many batches share a transfer. Compare schedules with `--cache-traversal query_first` or `--cache-traversal member_first`. Set separate limits with `--member-batch-size`, `--query-batch-size` and `--validation-query-batch-size`. Report overrides and fallback reasons.
 - [CUDA query retries](../../docs/runtime.md#cuda-memory-recovery) run inside the original timer. In `scores.csv`, `query_oom_retries` counts shared retries across all phases and `test_query_oom_retries` counts only timed test prediction. Check `batch_sizes.jsonl` for reduced limits. The original row count excludes repeated work.
 
 ## CPU integration tests

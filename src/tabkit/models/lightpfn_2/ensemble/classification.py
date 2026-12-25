@@ -27,7 +27,6 @@ from ....callbacks import grouped_members
 from ....inference.threads import estimator_threads
 from ....modeling_outputs import collecting_fitted_rows, collecting_readout
 from ....nn.kv_cache import QuantizedProjection, map_projection
-from ..._lightpfn_shared.batching import bounded_query_rows
 from ..._lightpfn_shared.classification import LightPFNClassifierMixin
 from ..._lightpfn_shared.layers import fuse_enabled
 from ..._lightpfn_shared.precision import (
@@ -72,10 +71,6 @@ from .views import (
     update_stats_for_view,
 )
 
-# Inference pieces, in cells (rows x features, times the estimators of a batch); measured on an 8-core
-# CPU and an RTX 5090 / RTX PRO 6000.
-CPU_CHUNK_CELLS_PER_THREAD = 1024
-GPU_CHUNK_CELLS = 1 << 20
 CPU_BATCH_CELLS = 0  # one estimator at a time: batching saves nothing once pieces fit the cache
 BIG_TABLE_CELLS = 1 << 26  # CUDA: context tables from here share one uploaded table and their statistics, without copies
 GPU_BATCH_CELLS = 1 << 22
@@ -592,11 +587,6 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
         if value != "auto":
             return value
         return cpu if kind(self.fit_device_) == "cpu" else gpu
-
-    def _chunk_cells(self):
-        """Cells per piece of the cell stages: small pieces stay in the CPU cache (about 3x faster on
-        wide tables), large pieces bound GPU memory. The predictions do not depend on it."""
-        return self._auto(self.chunk_cells, CPU_CHUNK_CELLS_PER_THREAD * torch.get_num_threads(), GPU_CHUNK_CELLS)
 
     def _group(self, n, m, n_members=None):
         """Estimators encoded together as one batch, scaling dynamically with spare VRAM on CUDA/ROCm."""
@@ -2121,7 +2111,7 @@ class LightPFNClassifier(LightPFNClassifierMixin, ClassifierMixin, BaseEstimator
         B_max = max((len(np.atleast_2d(feats)) for feats, _ in self.members_), default=1)
         q_rows = _gpu_query_rows(len(X), X.shape[1], B_max, self.chunk_rows, 2048, net,
                                  self.fit_device_, getattr(self, "_oom_query_rows", None))
-        q_rows = bounded_query_rows(q_rows)
+        q_rows = request_batch_rows(q_rows)
         X_chunks_gpu, X_iqr_chunks_gpu = self._query_chunks(X, on_cuda, need_iqr, chunk_rows=q_rows)
         X_iqr = view.transform_np(X) if (X_chunks_gpu is None and need_iqr) else None
         n_members = 0

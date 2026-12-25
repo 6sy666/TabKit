@@ -62,16 +62,21 @@ class SupportSetPredictionMixin:
             return context.predict_point(task.x_query)
 
 
+class OptionalCacheMixin(SupportSetPredictionMixin):
+    """Use one context builder for uncached support and cached queries."""
+
+    def prepare_support(self, *args, **options):
+        return self.prepare_context(*args, cache=False, **options)
+
+
 class CachedSupportMixin(SupportSetPredictionMixin):
     """Promote fitted support to a member cache when that table permits reuse."""
 
     supports_member_cache = True
 
     @torch.no_grad()
-    def prepare_context(
-        self, x, y, *, categorical_columns=None, stream_from_cpu=False, **options
-    ):
-        fitted = self.prepare_support(x, y, categorical_columns=categorical_columns, **options)
+    def prepare_context(self, *args, stream_from_cpu=False, **options):
+        fitted = self.prepare_support(*args, **options)
         build = getattr(fitted._state, "build_cache", None)
         if build is not None:
             fitted.kind = build(stream_from_cpu)
@@ -93,6 +98,7 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
     uses_categorical_mask = False
     row_embedding_site = None
     feature_embedding_site = None
+    component_paths = {}
     icl_layer_path = None
     # Optional submodule exposing rows when the whole block returns a cell grid.
     icl_row_path = ""
@@ -128,6 +134,46 @@ class TabModel(torch.nn.Module, HubMixin, FineTuningMixin):
         target = model if whole_model else model.network
         target.load_state_dict(weights, strict=True, assign=assign)
         return model.eval()
+
+    def _component_paths(self):
+        paths = {
+            role: path[self.config.task] if isinstance(path, dict) else path
+            for role, path in self.component_paths.items()
+        }
+        if self.icl_layer_path:
+            paths["icl_layers"] = self.icl_layer_path
+        return paths
+
+    @property
+    def components(self):
+        """Resolve family roles to live modules without registering duplicate weights."""
+        return {role: self.get_submodule(path) for role, path in self._component_paths().items()}
+
+    def replace_component(self, role, module):
+        """Install a compatible module, invalidate prepared contexts and return the old module."""
+        paths = self._component_paths()
+        if role not in paths:
+            raise ValueError(f"Unknown component {role!r}. Available roles: {', '.join(paths)}")
+        if not isinstance(module, torch.nn.Module):
+            raise TypeError("A replacement component must be a torch.nn.Module")
+        path = paths[role]
+        previous = self.get_submodule(path)
+        if previous is module:
+            return previous
+        parent = self.get_submodule(path.rpartition(".")[0])
+        if any(child is parent for child in module.modules()):
+            raise ValueError("A replacement component cannot contain its parent module")
+        if isinstance(previous, torch.nn.ModuleList) and (
+            not isinstance(module, torch.nn.ModuleList) or len(module) != len(previous)
+        ):
+            raise ValueError(f"{role} requires a ModuleList with {len(previous)} layers")
+        for attr in ("in_features", "out_features"):
+            size = getattr(previous, attr, None)
+            if size is not None and getattr(module, attr, size) != size:
+                raise ValueError(f"{role} requires {attr}={size}")
+        self.set_submodule(path, module.train(previous.training), strict=True)
+        self.invalidate_contexts()
+        return previous
 
     def invalidate_contexts(self):
         """Invalidate previously prepared handles after out-of-band weight changes."""

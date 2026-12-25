@@ -96,6 +96,7 @@ The public tensor interface is [`forward_tables`](pytorch.md#run-a-single-member
 | Forward pass | Use `model(x, y_context)`. Set `uses_categorical_mask = True` for a third mask argument. Call `self(...)` to preserve PyTorch hooks. |
 | Layout | Override `_forward_tables` to adapt batch-first inputs, as in [TabPFN](../src/tabkit/models/_tabpfn_shared/modeling.py) or [FTFM](../src/tabkit/models/ftfm/modeling_ftfm.py). Set `supports_dense_tables = False` for named tables only. |
 | Outputs | Declare `classification_output` and `regression_output`. Use `output_levels` for nondefault quantiles and `output_borders` for bucket edges. See [readouts](../src/tabkit/nn/readout.py). |
+| [Components](pytorch.md#model-components) | Map each available role in `component_paths` to a PyTorch submodule path. Use a task-to-path mapping for separate heads. `icl_layer_path` supplies the `icl_layers` role automatically. |
 | Representations | Set `row_embedding_site`, `icl_layer_path` and optional `icl_row_path` and `feature_embedding_site`. Exclude support rows, targets and prefixes. Record reassembled chunks with `record_query_features` and skipped blocks with `record_query_layer`. Use `embedding_networks()` for network copies. |
 | Gradients | Verify [input gradients](pytorch.md#input-gradients) with frozen parameters before enabling `supports_input_grad`. Respect `input_grad_enabled()` when reusing buffers. Set `tensor_query_requires` to the required options, `{}` for defaults or `None` if unsupported. |
 | Training | For [fine-tuning](finetuning.md), verify finite gradients and updates with `head.train().batch_loss(batch).backward()`. Return per-row losses from `_regression_loss`. Set `supports_training = False` when unsupported. |
@@ -113,7 +114,7 @@ Choose the smallest component that matches the computation. A variant can reuse 
 | Processing | Set `processing_defaults`, `transform_option` and `InferencePreset.tensor_input`. Fit [encoders](../src/tabkit/preprocessing/sklearn.py) and [views](../src/tabkit/preprocessing/transforms.py) on support rows. Preserve query gradients in `transform_tensor`. |
 | Members | Declare `member_fields`, `member_choices` and `members_with_preprocessing()`. Preserve [member order](../src/tabkit/preprocessing/ensemble.py) and [column permutations](../src/tabkit/preprocessing/column_ops.py) across joint and cached calls. |
 | Pooling | Set `output_defaults()`, `fixed_native_outputs` and `reducer_requires_views`. Pass `member_reducer` to [postprocessing](../src/tabkit/postprocessing.py). Test output changes independently. |
-| Context | Use `predict` for joint inference, `prepare_support` for support data and `prepare_context` for [reusable state](architecture.md#choose-a-reusable-context). Cache only query-independent, repeatable results. |
+| Context | Choose a [context mode and mixin](architecture.md#choose-a-reusable-context). Implement one builder for cached and uncached queries when they share a recipe. Cache only query-independent state. |
 | Scheduling | Enable `independent_queries` only when safe. Declare `serving_batch_sizing` and reuse [batch planning](../src/tabkit/batching.py), [member transfers](../src/tabkit/member_cache.py) and [CPU scheduling](../src/tabkit/inference/threads.py). |
 
 ### Reusable query inputs

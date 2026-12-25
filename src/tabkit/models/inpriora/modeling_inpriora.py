@@ -14,7 +14,7 @@ from torch import Tensor, nn
 
 from ...context import PreparedContext, icl_cache_mode
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from ...modeling_utils import OptionalCacheMixin, TabModel
 from ...nn.attention import configure_attention_layer, group_setting
 from ...nn.embeddings import InputDtypeLinear
 from ...nn.readout import hierarchical_probabilities
@@ -280,6 +280,12 @@ class InprioraNetwork(nn.Module):
 
 
 class InprioraBackbone(TabModel):
+    component_paths = {
+        "column_encoder": "network.column_stage",
+        "row_encoder": "network.row_mixer",
+        "icl_predictor": "network.icl_stage",
+        "head": "network.icl_stage.head",
+    }
     supports_input_grad = True
     config_class = InprioraConfig
 
@@ -307,7 +313,7 @@ class InprioraBackbone(TabModel):
         return self.network.query_embeddings(x, y.float(), ranks)
 
 
-class _InprioraHead(SupportSetPredictionMixin, InprioraBackbone):
+class _InprioraHead(OptionalCacheMixin, InprioraBackbone):
     tensor_query_requires = {}
     row_embedding_site = ("network.icl_stage.head", 0)
     feature_embedding_site = FeatureSite("network.column_stage", grouped=True)
@@ -369,11 +375,6 @@ class _InprioraHead(SupportSetPredictionMixin, InprioraBackbone):
             **options,
         )
         return PreparedContext(state, kind=state.kind, rows=len(x_context), owner=self)
-
-    def prepare_support(self, x_context, y_context, *, categorical_columns=None):
-        return self.prepare_context(
-            x_context, y_context, categorical_columns=categorical_columns, cache=False
-        )
 
 
 class InprioraForTabClassification(_InprioraHead):

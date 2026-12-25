@@ -2,9 +2,24 @@
 
 import torch
 
-from ...batching import ServingBatchSizing, request_batch_rows
+from ...batching import ServingBatchSizing, request_batch_rows, transformer_chunk_cells
 from ...modeling_outputs import fitted_tensor_output
+from ..lightpfn.device import kind
 from .regression import TAUS
+
+
+GPU_CHUNK_CELLS = 1 << 20
+
+
+def cell_chunk_size(setting, device, model):
+    """Size the automatic cell tile independently of ensemble and query batching."""
+    if setting != "auto":
+        return setting
+    if kind(device) == "cpu":
+        return 1024 * torch.get_num_threads()
+    if kind(device) == "cuda":
+        return transformer_chunk_cells(torch.device(device), model.cfg.col_dim, GPU_CHUNK_CELLS)
+    return GPU_CHUNK_CELLS
 
 
 def release_members(rows, columns, members):
@@ -27,22 +42,14 @@ def serving_batch_sizing(head, shape, classes, device, *, joint_targets=False):
     )
 
 
-def bounded_query_rows(rows):
-    """Respect both the family's own tiling and the shared request or retry limit."""
-    return min(rows, request_batch_rows() or rows)
-
-
 class LightPFNQueryMixin:
     """Replay fixed groups over a window, keeping the release's inner row loops."""
 
     @property
-    def uses_query_windows(self):
-        return (
-            self.max_query_group_size is not None
-            and self.fitted.model.head.config.cache_traversal == "member_first"
-        )
+    def supports_query_windows(self):
+        return self.max_query_group_size is not None
 
-    def _window_options(self, frame):
+    def query_window_options(self, frame):
         model = self.fitted.model
         width = len(model.classes_) if model.head.task == "classification" else len(TAUS)
         # Encoded queries, transformed views and unpooled logits or quantiles.
@@ -54,25 +61,18 @@ class LightPFNQueryMixin:
     def _run(self, frame, point, options):
         return self.fitted.predict_point(frame) if point else self.fitted.predict(frame, **options)
 
-    def _predict_windows(self, frame, point, options):
-        if request_batch_rows() is None:
-            return self._run(frame, point, options)
-        return self.map_query_windows(
-            frame, lambda rows: self._run(rows, point, options), **self._window_options(frame)
-        )
-
     def predict(self, frame, **options):
-        return self._predict_windows(frame, False, options)
+        return self.map_query_windows(frame, self._run, point=False, options=options)
 
     def predict_point(self, frame):
-        return self._predict_windows(frame, True, {})
+        return self.map_query_windows(frame, self._run, point=True, options={})
 
     def predict_tensor(self, frame):
         size = request_batch_rows()
         if size is None or len(frame) <= size:
             return self._predict_tensor(frame)
         with self.replay_windows(
-            len(frame), size, member_first=True, **self._window_options(frame)
+            len(frame), size, member_first=True, **self.query_window_options(frame)
         ) as windows:
             outputs = [self._predict_tensor(frame[window.span]) for window in windows]
         return fitted_tensor_output(torch.cat([o.scores for o in outputs]), outputs[0].classes)
