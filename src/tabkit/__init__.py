@@ -1,9 +1,27 @@
 """PyTorch models and table inference for tabular foundation models."""
 
 from importlib.metadata import PackageNotFoundError, version
+from typing import TYPE_CHECKING
 
 from ._imports import lazy_exports
 from .models.registry import EXPORTS as _MODEL_EXPORTS
+
+if TYPE_CHECKING:
+    # Keep public factory signatures visible to editors without eager imports.
+    from .auto import (
+        AutoConfig as AutoConfig,
+        AutoModel as AutoModel,
+        AutoModelForTabClassification as AutoModelForTabClassification,
+        AutoModelForTabRegression as AutoModelForTabRegression,
+    )
+    from .estimator import NativeTabEstimator as NativeTabEstimator, TabEstimator as TabEstimator
+    from .modeling_utils import TabModel as TabModel
+    from .processing_config import (
+        PostprocessingConfig as PostprocessingConfig,
+        PreprocessingConfig as PreprocessingConfig,
+        ProcessingRecipe as ProcessingRecipe,
+    )
+    from .weights import HubWeights as HubWeights
 
 try:
     __version__ = version("tfmkit")
@@ -12,6 +30,7 @@ except PackageNotFoundError:
 
 
 _MODULES = {
+    "analysis": ("PredictionAnalysis", "analyze"),
     "plugins": ("list_plugins", "load_plugin", "register_variant"),
     "auto": (
         "AutoConfig",
@@ -28,17 +47,18 @@ _MODULES = {
     "callbacks": ("inference_callback", "InferenceEvent", "MemberOutput"),
     "diagnostics": ("record_inference",),
     "order_audit": ("audit_prediction_order",),
-    "distributions": ("PredictiveDistribution",),
+    "distributions": ("PredictiveDistribution", "acquisition_scores"),
     "distillation": ("distill",),
     "explain": ("context_influence",),
     "uncertainty": (
+        "ConditionalRandomizationResult", "conditional_randomization_test",
         "PairedComparison", "UncertaintyReport", "label_quality",
         "paired_comparison", "uncertainty_report",
     ),
     "ensemble": (
         "CalibratedClassifier", "PriorCorrectionClassifier",
         "OOFClassifierEnsemble", "OOFRegressorEnsemble",
-        "OOFResult", "ProbabilityCalibrator", "mix_distributions", "oof_predict",
+        "OOFResult", "ProbabilityCalibrator", "member_disagreement", "mix_distributions", "oof_predict",
     ),
     "conditional": ("TabConditionalPredictor",),
     "monotone": ("MonotoneClassifier", "MonotoneRegressor"),

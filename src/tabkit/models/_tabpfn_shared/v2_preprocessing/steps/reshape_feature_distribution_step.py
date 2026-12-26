@@ -8,10 +8,8 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 from typing import TYPE_CHECKING, Literal, NamedTuple
-from typing_extensions import override
 
 import numpy as np
-from scipy.stats import shapiro
 from sklearn.compose import ColumnTransformer, make_column_selector
 from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.preprocessing import (
@@ -20,12 +18,14 @@ from sklearn.preprocessing import (
     PowerTransformer,
     RobustScaler,
 )
+from typing_extensions import override
 
+from .....preprocessing.ensemble import infer_random_state
+from ...feature_names import make_names_unique
+from ...scaling import wrap_with_safe_standard_scaler
 from ..datamodel import (
     FeatureModality,
     FeatureSchema,
-    GPUTransformType,
-    make_names_unique,
 )
 from ..pipeline_interface import (
     PreprocessingStep,
@@ -44,11 +44,7 @@ from ..steps.kdi_transformer import (
 )
 from ..steps.safe_power_transformer import SafePowerTransformer
 from ..steps.squashing_scaler_transformer import SquashingScaler
-from ..steps.utils import (
-    is_identity_transformer,
-    wrap_with_safe_standard_scaler,
-)
-from ..utils import infer_random_state
+from .preprocessing_helpers import is_identity_transformer
 
 if TYPE_CHECKING:
     from sklearn.base import TransformerMixin
@@ -161,13 +157,6 @@ def _skew(x: np.ndarray) -> float:
 class ReshapeFeatureDistributionsStep(PreprocessingStep):
     """Reshape feature distributions using various transformations.
 
-    This step should receive ALL columns (not modality-sliced) because it:
-    1. Applies different logic based on `apply_to_categorical` flag
-    2. Can append transformed features to originals (`append_to_original`)
-
-    When using with PreprocessingPipeline, register as a bare step (no modalities):
-        pipeline = PreprocessingPipeline(steps=[ReshapeFeatureDistributionsStep()])
-
     Configuration options:
         - transform_name: The transformation to apply (e.g., "squashing_scaler_default",
             "quantile_uni_coarse")
@@ -190,32 +179,6 @@ class ReshapeFeatureDistributionsStep(PreprocessingStep):
     """Threshold to allow appending the original features if append_to_original is
     auto. This is used to reduce computational cost."""
 
-    @staticmethod
-    def get_column_types(X: np.ndarray) -> list[str]:
-        """Returns a list of column types for the given data, that indicate how
-        the data should be preprocessed.
-        """
-        # TODO(eddiebergman): Bad to keep calling skew again and again here...
-        column_types = []
-        for col in range(X.shape[1]):
-            if np.unique(X[:, col]).size < 10:
-                column_types.append(f"ordinal_{col}")
-            elif (
-                _skew(X[:, col]) > 1.1
-                and np.min(X[:, col]) >= 0
-                and np.max(X[:, col]) <= 1
-            ):
-                column_types.append(f"skewed_pos_1_0_{col}")
-            elif _skew(X[:, col]) > 1.1 and np.min(X[:, col]) > 0:
-                column_types.append(f"skewed_pos_{col}")
-            elif _skew(X[:, col]) > 1.1:
-                column_types.append(f"skewed_{col}")
-            elif shapiro(X[0:3000, col]).statistic > 0.95:
-                column_types.append(f"normal_{col}")
-            else:
-                column_types.append(f"other_{col}")
-        return column_types
-
     def __init__(
         self,
         *,
@@ -224,7 +187,6 @@ class ReshapeFeatureDistributionsStep(PreprocessingStep):
         append_to_original: bool | Literal["auto"] = False,
         max_features_per_estimator: int = 500,
         random_state: int | np.random.Generator | None = None,
-        schedule_gpu_transform: GPUTransformType | None = None,
     ):
         """Initialize the step.
 
@@ -233,9 +195,7 @@ class ReshapeFeatureDistributionsStep(PreprocessingStep):
                 :func:`get_all_reshape_feature_distribution_preprocessors`
                 selecting the transform to apply (e.g. ``"safepower"``,
                 ``"quantile_uni_coarse"``, ``"squashing_scaler_default"``).
-                Use ``"none"`` to disable the transform itself while still
-                running this step's schema logic (e.g. when the actual
-                transform will run on GPU — see ``schedule_gpu_transform``).
+                Use ``"none"`` to keep values unchanged while updating the schema.
             apply_to_categorical: If True, the transform is applied to
                 categorical columns as well as numerical ones. If False,
                 categorical columns pass through unchanged.
@@ -249,11 +209,6 @@ class ReshapeFeatureDistributionsStep(PreprocessingStep):
                 ``"auto"`` decision for ``append_to_original``.
             random_state: Random state used by stochastic transforms (e.g.
                 quantile transformers).
-            schedule_gpu_transform: When set, marks the output numerical
-                columns with this :class:`GPUTransformType` so the GPU
-                preprocessing pipeline picks them up. The CPU transform
-                itself is not skipped — pass ``transform_name="none"`` to
-                let the GPU side do the actual work.
         """
         super().__init__()
 
@@ -265,7 +220,6 @@ class ReshapeFeatureDistributionsStep(PreprocessingStep):
         self.append_to_original = append_to_original
         self.random_state = random_state
         self.max_features_per_estimator = max_features_per_estimator
-        self.schedule_gpu_transform = schedule_gpu_transform
         self.transformer_: Pipeline | ColumnTransformer | None = None
         self.data_is_unchanged_: bool | None = None
         """Whether this step's transformer would hand the data back untouched, in which
@@ -384,10 +338,7 @@ class ReshapeFeatureDistributionsStep(PreprocessingStep):
         self._set_ancestors(new_schema, feature_schema, layout)
         self._keep_group_flag(new_schema, feature_schema, layout)
 
-        # A transform scheduled onto the GPU leaves "none" behind on this side, which
-        # the registry maps to the identity `FunctionTransformer`. Then the only thing
-        # the ColumnTransformer still does to the data is move columns, and it pays two
-        # full-size arrays to do it: one for the blocks, one for the hstack.
+        # An identity transform can gather columns without materializing each block.
         passes_values_through = is_identity_transformer(_transformer)
         source_order = [column.source_ix for column in layout]
         self.data_is_unchanged_ = passes_values_through and source_order == all_feats_ix
@@ -407,22 +358,6 @@ class ReshapeFeatureDistributionsStep(PreprocessingStep):
             if self.data_is_unchanged_ or self.column_order_ is not None
             else transformer
         )
-
-        if self.schedule_gpu_transform is not None:
-            if self.append_to_original_decision_:
-                # Output: [original_all, transformed_copies]
-                # The appended copies are the GPU transform targets.
-                gpu_target = range(n_features, n_output_features)
-            else:
-                # All NUMERICAL columns in the output are the targets.
-                # (Using schema indices rather than trans_ixs because the
-                # ColumnTransformer may reorder columns, e.g. cats first.)
-                gpu_target = new_schema.indices_for(FeatureModality.NUMERICAL)
-            for idx in gpu_target:
-                f = new_schema.features[idx]
-                new_schema.features[idx] = dataclasses.replace(
-                    f, scheduled_gpu_transform=self.schedule_gpu_transform
-                )
 
         return self.transformer_, new_schema
 

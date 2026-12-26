@@ -9,6 +9,12 @@ from .processing_causilo import CausiloContext
 
 
 class CausiloBackbone(CausiloTaskHead):
+    component_paths = {
+        "column_encoder": "network.columns",
+        "row_encoder": "network.row",
+        "icl_predictor": "network.prediction",
+        "head": "network.head",
+    }
     feature_embedding_site = FeatureSite("network.feature_embedding", grouped=True)
 
     row_embedding_site = ("network.head", 0)
@@ -42,9 +48,9 @@ class CausiloBackbone(CausiloTaskHead):
         self.network = Model(ModelConfig(**architecture))
         self._configure_prediction_attention()
 
-    def encode_support(self, support, labels, *, cache_mode="auto"):
+    def encode_support(self, support, labels, *, cache_content="auto"):
         return ModelRunner(self.network).build_cache(
-            support.float(), labels.float(), cache_mode=self._cache_mode(cache_mode)
+            support.float(), labels.float(), cache_content=self._cache_content(cache_content)
         )
 
     def decode_query(self, query, state):

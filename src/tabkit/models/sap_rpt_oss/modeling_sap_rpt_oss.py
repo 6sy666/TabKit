@@ -3,7 +3,7 @@
 import torch
 
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from ...modeling_utils import OptionalCacheMixin, TabModel
 from .._table_views import with_table_views
 from .configuration_sap_rpt_oss import SAPRPTOSSConfig
 from .constants import QUANTILE_DIMENSION_DEFAULT
@@ -12,6 +12,13 @@ from .constants import QUANTILE_DIMENSION_DEFAULT
 class SAPRPTOSSBackbone(TabModel):
     """Target-column embeddings for a tokenized support/query table."""
 
+    component_paths = {
+        "feature_encoder": "network.embeddings",
+        "head": {
+            "classification": "network.output_head_classif",
+            "regression": "network.output_head_reg",
+        },
+    }
     config_class = SAPRPTOSSConfig
     serial_table_layers = True
     feature_embedding_site = FeatureSite("network.embeddings", suffix_tokens=1)
@@ -33,16 +40,18 @@ class SAPRPTOSSBackbone(TabModel):
         return hidden[data["target"] <= -99]
 
     @staticmethod
-    def _numeric_inputs(features, labels):
-        """Anonymous numeric episodes use a masked target column and empty semantic channels."""
+    def _numeric_inputs(features, labels, *, column_embeddings=None):
+        """Mask query labels and use the fitted column embeddings when available."""
         from .data.tokenizer import Tokenizer
 
         rows, columns = len(features), features.size(1) + 1
+        if column_embeddings is None:
+            column_embeddings = features.new_zeros(columns, Tokenizer.embedding_dim)
         numbers = torch.nan_to_num(features, nan=-100, posinf=-100, neginf=-100)
         return {
             "number_normalized": torch.nn.functional.pad(numbers, (0, 1), value=-100),
             "target": torch.nn.functional.pad(labels, (0, rows - len(labels)), value=-100),
-            "column_embeddings": features.new_zeros(columns, Tokenizer.embedding_dim),
+            "column_embeddings": column_embeddings,
             "text_embeddings": features.new_zeros(rows, columns, Tokenizer.embedding_dim),
             "date_year_month_day_weekday": features.new_zeros(rows, columns, 4, dtype=torch.long),
         }
@@ -85,7 +94,9 @@ class SAPRPTOSSBackbone(TabModel):
         return model.to(device=device, dtype=dtype)
 
 
-class _SAPRPTTaskHead(SupportSetPredictionMixin, SAPRPTOSSBackbone):
+class _SAPRPTTaskHead(OptionalCacheMixin, SAPRPTOSSBackbone):
+    tensor_query_requires = {}
+
     def encode_support(self, support, labels):
         self._check_targets(labels)
         layers = [
@@ -105,21 +116,18 @@ class _SAPRPTTaskHead(SupportSetPredictionMixin, SAPRPTOSSBackbone):
     def forward(self, data):
         return self.network(data, self.task == "regression")
 
-    @with_table_views
-    def prepare_support(self, x, y, *, categorical_columns=None, recipe="official", query_chunk_size=None):
-        from .processing_sap_rpt_oss import prepare_support
-
-        return prepare_support(self, x, y, categorical_columns, recipe, query_chunk_size)
-
     supports_member_cache = True
 
     @with_table_views
-    def prepare_context(self, x, y, *, categorical_columns=None, recipe="official",
-                        query_chunk_size=None, stream_from_cpu=False):
+    def prepare_context(
+        self, x, y, *, categorical_columns=None, recipe="official",
+        max_query_rows=None, cache=True, stream_from_cpu=False,
+    ):
         from .processing_sap_rpt_oss import prepare_support
 
-        fitted = prepare_support(self, x, y, categorical_columns, recipe, query_chunk_size)
-        fitted.kind = fitted._state.build_cache(stream_from_cpu)
+        fitted = prepare_support(self, x, y, categorical_columns, recipe, max_query_rows)
+        if cache:
+            fitted.kind = fitted._state.build_cache(stream_from_cpu)
         return fitted
 
 

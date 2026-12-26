@@ -4,41 +4,44 @@
 Members combine feature permutations, distinct categorical ordered-statistics permutations and symmetric
 target views: cycling (y, log(y), -y, -log(y)) for positive targets with sample skewness >= log_skew,
 otherwise (y, -y). Member quantile curves are mapped back to original target units and averaged.
-Decoder moments use float32 and target units float64; CPU and Vulkan inference use float32.
-On Vulkan, category statistics, target normalization and quantile head readout run on the host;
-cell embeddings, categorical-statistics projections, column/row stages, ICL and decoder attention run on the GPU.
+Decoder moments use float32 and target units float64.
 """
 
-import copy
 import dataclasses
 import gc
 import os
-import warnings
 from numbers import Integral
 
 import numpy as np
 import torch
 from sklearn.base import BaseEstimator, RegressorMixin
-from sklearn.utils.validation import check_array, check_consistent_length, check_is_fitted, column_or_1d
+from sklearn.utils.validation import (
+    check_array,
+    check_consistent_length,
+    check_is_fitted,
+    column_or_1d,
+)
 
-from tabkit.models.lightpfn.device import kind, resolve_device
-
-from ....batching import cuda_available_bytes, query_window_budget, query_windows, request_batch_rows
+from ....batching import (
+    QueryWindow,
+    cuda_available_bytes,
+    query_window_budget,
+    query_windows,
+    request_batch_rows,
+)
 from ....callbacks import grouped_members, member_block, observing_members
 from ....inference.threads import estimator_threads
 from ....nn.kv_cache import QuantizedProjection
 from ....postprocessing import mean_members
 from ....tab_tensor import TabTensor
-from ..._lightpfn_shared.batching import bounded_query_rows
+from ..._lightpfn_shared.device import kind, resolve_device
 from ..._lightpfn_shared.layers import fuse_enabled
 from ..._lightpfn_shared.precision import (
+    RegressionBackendMixin,
     RegressionPrecisionMixin,
     context_isfinite,
     fast_fp16,
     owned_for_move,
-    resolve_device_was_auto,
-    shared_inference_nets,
-    source_state,
 )
 from ..._lightpfn_shared.preprocessing import column_index
 from ..._lightpfn_shared.regression import TAUS
@@ -49,11 +52,9 @@ from ..member_groups import CachedMembers, prediction_members
 from .classification import (
     BIG_TABLE_CELLS,
     CPU_BATCH_CELLS,
-    CPU_CHUNK_CELLS_PER_THREAD,
     FP16_MIN_CELLS,
     GPU_BATCH_CELLS,
     GPU_BATCH_ROWS,
-    GPU_CHUNK_CELLS,
     _apply_array_origins,
     _as_torch_array,
     _auto_gpu_max_context,
@@ -74,9 +75,9 @@ from .classification import (
     retry_smaller_queries,
 )
 from .views import (
-    _EMPTY_CAT_PERM,
     _EMPTY_VIEW,
     MAX_FEATURES,
+    IQRViewMixin,
     active_columns,
     fit_cat_permuter,
     fit_iqr4s,
@@ -104,18 +105,6 @@ def _fp32_cache(obj):
     if isinstance(obj, (list, tuple)):
         return type(obj)(_fp32_cache(v) for v in obj)
     return obj
-
-
-def load_regression_model(path, device="cpu"):
-    """The EMA weights of a training checkpoint, or a weights file, with the quantiles head; None otherwise
-    (a v2 checkpoint, or a model without the head)."""
-    from ..checkpoint import weights as release_weights
-
-    ck = torch.load(path, map_location="cpu", weights_only=True) if str(path).endswith(".pt") else None
-    if ck is not None and "unique_blocks" in ck.get("config", {}):
-        return None
-    model = release_weights.load_model(path, device)
-    return model if model.reg is not None else None
 
 
 def _reduce_member_means_gpu(q_norm, y_mean, y_scale, modes, y_range, *, members=None):
@@ -213,13 +202,18 @@ def _finalize_quantiles_gpu(acc, n_members, clip_zero=False):
     return q
 
 
+def _trapezoid_mean(q):
+    integrate = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
+    return .001 * q[:, 0] + integrate(q, dx=.001, axis=1) + .001 * q[:, -1]
+
+
 def _trapezoid_mean_gpu(q):
     """Exact GPU equivalent of .001*q[:,0] + np.trapezoid(q, dx=.001, axis=1) + .001*q[:,-1]."""
     with torch.autocast(q.device.type, enabled=False):
         return (0.001 * (q.sum(-1) + 0.5 * (q[:, 0] + q[:, -1]))).cpu().numpy()
 
 
-class V15Regressor(RegressionPrecisionMixin):
+class V15Regressor(IQRViewMixin, RegressionPrecisionMixin):
     def __init__(self, model, device="cpu", max_context=50000, seed=0, query_rows=4096, chunk_cells="auto",
                  n_estimators=4, precision="auto", log_skew=1.0, cache_context=True, batch_cells="auto",
                  feature_views="auto", icl_anchors="auto", oom_retry=False, max_features=None):
@@ -258,17 +252,9 @@ class V15Regressor(RegressionPrecisionMixin):
         self.n_estimators = int(n_estimators)
         self.precision = precision
         self.model = model
-        self.device = torch.device(device) if isinstance(device, torch.device) or (
-            isinstance(device, str) and kind(device.strip().lower()) in ("cpu", "cuda", "mps")) else device
+        self.device = torch.device(device)
         self.max_context, self.seed, self.query_rows = max_context, seed, query_rows
         self.chunk_cells, self.batch_cells = chunk_cells, batch_cells
-
-    def _chunk_cells(self):
-        """Same frontend budget as LightPFNClassifier; None disables chunking."""
-        if self.chunk_cells != "auto":
-            return self.chunk_cells
-        dev = getattr(self, "fit_device_", None) or self.device
-        return CPU_CHUNK_CELLS_PER_THREAD * torch.get_num_threads() if kind(str(dev).strip().lower()) == "cpu" else GPU_CHUNK_CELLS
 
     def _group(self, n, m, n_members=None):
         """Members encoded together as one batch, scaling dynamically with spare VRAM on CUDA/ROCm."""
@@ -283,10 +269,7 @@ class V15Regressor(RegressionPrecisionMixin):
         g = bc // max(1, n * m)
         if self.batch_cells == "auto" and not is_cpu:
             g = min(g, GPU_BATCH_ROWS // max(1, n))
-        g = max(1, min(total, g))
-        if dev_kind == "vulkan":
-            g = max(1, min(g, self._vk_net.train_capacity(n, m)))
-        return g
+        return max(1, min(total, g))
 
     def _eff_query_rows(self, n_q, m, B):
         rows = _gpu_query_rows(
@@ -294,7 +277,7 @@ class V15Regressor(RegressionPrecisionMixin):
             getattr(self, "fit_device_", None) or self.device,
             getattr(self, "_oom_query_rows", None),
         )
-        return bounded_query_rows(rows)
+        return request_batch_rows(rows)
 
     def _validate_x(self, X):
         origins = getattr(self, "column_origins_", None)
@@ -315,13 +298,6 @@ class V15Regressor(RegressionPrecisionMixin):
         # the only place query columns are selected: every encoded-table path starts here
         return X if cols is None else np.ascontiguousarray(X[:, cols])
 
-    def _use_cpu(self, msg):
-        if not resolve_device_was_auto(self.device):
-            raise MemoryError(msg)
-        warnings.warn(msg + ": running this fit on the CPU", RuntimeWarning, stacklevel=2)
-        self.fit_device_ = "cpu"
-        self.model = self.model.cpu()
-
     def _cat_perms(self, n):
         """Deterministic per-member row permutations for ordered categorical statistics (zero O(n) pickle state)."""
         if not self.cat_.any():
@@ -335,10 +311,7 @@ class V15Regressor(RegressionPrecisionMixin):
         DataFrame categories are encoded with the fit-time levels; unseen levels become NaN."""
         if self.precision not in ("auto", "fp32", "fp16"):
             raise ValueError('precision must be "auto", "fp32" or "fp16".')
-        self.device_ = self.fit_device_ = (
-            "cpu" if (isinstance(self.device, torch.device) and self.device.type == "cpu")
-            else resolve_device(self.device)
-        )
+        self.device_ = self.fit_device_ = resolve_device(self.device)
         if self.precision == "fp16" and kind(self.device_) != "cuda":
             raise ValueError('precision="fp16" requires a CUDA/ROCm fit device.')
         detect = isinstance(cat, str) and self.model.cfg.cat_adapter
@@ -490,24 +463,6 @@ class V15Regressor(RegressionPrecisionMixin):
         self._member_views = np.array([False] * split + [not self._iqr4s.empty] * (self._members - split), dtype=bool)
         self._group_views_ = []
         self._group_slices_ = []
-        if kind(self.device_) == "vulkan":
-            from tabkit.models.lightpfn.device import DEVICE_ENV
-            from tabkit.models.lightpfn.vulkan import VulkanLightPFN
-
-            index = self.device_.partition(":")[2]
-            if getattr(self, "_vk_key", None) != (id(self.model), self.device_):
-                try:
-                    self._vk_net = VulkanLightPFN(self.model, adapter=int(index) if index else None)
-                    self._vk_key = (id(self.model), self.device_)
-                except NotImplementedError as exc:
-                    if not resolve_device_was_auto(self.device) or os.environ.get(DEVICE_ENV, "").strip():
-                        raise
-                    warnings.warn(f"{exc}: falling back to CPU", RuntimeWarning, stacklevel=2)
-                    self.device_ = self.fit_device_ = "cpu"
-                    self.model = self.model.cpu()
-            if kind(self.fit_device_) == "vulkan" and self._vk_net.train_capacity(n_ctx, m) < 1:
-                self._use_cpu(f"{n_ctx} x {m} training cells exceed a Vulkan "
-                              "cache/scratch buffer limit; lower max_context or use device='cpu'")
         self.precision_ = "fp16" if kind(self.fit_device_) == "cuda" and (
             self.precision == "fp16" or self.precision == "auto" and fast_fp16(self.fit_device_) and
             n_ctx * m >= FP16_MIN_CELLS) else "fp32"
@@ -523,15 +478,7 @@ class V15Regressor(RegressionPrecisionMixin):
             if self._oom_retry_enabled():
                 self._uncached_y = y_fit.copy()  # the targets, to redo the plans after an out-of-memory
             return
-        self._build_members(X_fit, ys)
-
-    def _view_obj(self):
-        v = getattr(self, "_iqr4s", None)
-        return _EMPTY_VIEW if v is None else v
-
-    def _cat_perm_obj(self):
-        p = getattr(self, "_cat_perm_", None)
-        return _EMPTY_CAT_PERM if p is None else p
+        self._encode_members(X_fit, ys)
 
     def _n_ctx(self, X):
         rs = getattr(self, "_row_sets", None)
@@ -582,9 +529,6 @@ class V15Regressor(RegressionPrecisionMixin):
         return (X.size >= BIG_TABLE_CELLS and group == 1 and not self.cat_.any() and fuse_enabled("bigtable")
                 and fuse_enabled("sharestats") and isinstance(net, LightPFN))
 
-    def _icl_bytes(self, net, n):
-        return 6 * n * net.cfg.icl_dim + (4 << 30)
-
     def _offload_contexts(self, keep, shared_ids=None):
         memo = dict(getattr(self, "_host_memo", {})) if shared_ids else {}
         for i in range(len(self.members_) - keep):
@@ -592,48 +536,6 @@ class V15Regressor(RegressionPrecisionMixin):
             if ctx.dec_k.device.type == "cuda":
                 self.members_[i] = (feats, modes, _to_device(ctx, "cpu", memo=memo if shared_ids else None))
         self._host_memo = {k: v for k, v in memo.items() if k in shared_ids} if shared_ids else {}
-
-    def _iqr_table(self, net, X_gpu, raw_stats):
-        view = self._view_obj()
-        tdev = self._tensor_device()
-        if X_gpu.device.type == "cpu":
-            X_gpu = torch.from_numpy(view.transform_np(X_gpu.numpy()))
-        else:
-            view.transform_gpu_(X_gpu)
-        srt = raw_stats["sorted"]
-        srt_on_cpu = srt.device.type == "cpu"
-        if srt_on_cpu:
-            srt = srt.clone()
-        else:
-            need = srt.numel() * srt.element_size() + self._icl_bytes(net, X_gpu.shape[0])
-            if cuda_available_bytes(tdev) < 1.15 * need:
-                self._offload_contexts(0)
-            else:
-                srt = srt.clone()
-        self._host_memo = {}
-        stats = dict(mean=raw_stats["mean"].clone(), std=raw_stats["std"].clone(), cnt=raw_stats["cnt"].clone(), sorted=srt)
-        has_r = "r_train" in raw_stats
-        if has_r:
-            stats["r_train"] = raw_stats["r_train"]
-            r_cpu = stats["r_train"].device.type == "cpu"
-        step = max(1, (1 << 24) // max(1, X_gpu.shape[0]))
-        for i in range(0, len(view.cols), step):
-            cols_i = view.cols[i : i + step]
-            idx_dev = torch.as_tensor(cols_i, device=X_gpu.device, dtype=torch.long)
-            idx_tdev = idx_dev if X_gpu.device == torch.device(tdev) else idx_dev.to(tdev)
-            idx_srt = idx_dev if X_gpu.device == srt.device else idx_dev.to(srt.device)
-            part = net.cells.stats_streaming(
-                X_gpu[:, idx_dev], tdev, offload_sorted=srt_on_cpu, compute_r_train=has_r,
-                r_train_cpu=has_r and r_cpu,
-            )
-            stats["mean"][:, idx_tdev] = part["mean"]
-            stats["std"][:, idx_tdev] = part["std"]
-            stats["cnt"][:, idx_tdev] = part["cnt"]
-            stats["sorted"][:, idx_srt] = part["sorted"]
-            if has_r:
-                idx_r = idx_dev if X_gpu.device == stats["r_train"].device else idx_dev.to(stats["r_train"].device)
-                stats["r_train"].view(torch.int16)[:, idx_r] = part["r_train"].view(torch.int16)
-        return X_gpu, stats
 
     def _prepare_shared_encode(self, X, group):
         """Upload X once and compute column statistics (+ uint16 r_train) once per homogeneous view on CUDA."""
@@ -886,28 +788,6 @@ class V15Regressor(RegressionPrecisionMixin):
             gc.collect()
             torch.cuda.empty_cache()
 
-    def _build_members(self, X, ys):
-        try:
-            self._encode_members(X, ys)
-        except MemoryError as exc:
-            if kind(self.fit_device_) != "vulkan":
-                raise
-            msg = str(exc)
-            exc.__traceback__ = None
-            self.members_.clear()
-            self._group_views_.clear()
-            self._group_slices_.clear()
-            self.__dict__.pop("ctx_", None)
-            eng = self._vk_net.eng
-            eng.ops.clear()
-            eng.pending = 0.0
-            eng.scratch.clear()
-            eng.finish()
-            self._use_cpu(msg)
-            self._encode_members(X, ys)
-        if kind(self.fit_device_) == "vulkan":
-            self._vk_net.eng.finish()
-
     def _invert_member(self, q_i, mode):
         """Map one member's (M, 999) quantiles back to original target units."""
         if mode == "id":
@@ -1040,9 +920,9 @@ class V15Regressor(RegressionPrecisionMixin):
             else:
                 yield self._finalize_quantiles(acc)
             return
-        if group >= self._members or kind(self.fit_device_) == "vulkan":
-            # Single group (or Vulkan): encode, stream query chunks, release immediately.
-            self._build_members(Xc, ys)
+        if group >= self._members:
+            # Single group: encode, stream query chunks, release immediately.
+            self._encode_members(Xc, ys)
             try:
                 yield from self._cached_blocks(X_np)
             finally:
@@ -1184,7 +1064,7 @@ class V15Regressor(RegressionPrecisionMixin):
             uncached = getattr(self, "_uncached_data", None)
             try:
                 if uncached is not None:
-                    self._build_members(*uncached)
+                    self._encode_members(*uncached)
                 yield from self._reduced_blocks(X_np)
             finally:
                 if uncached is not None:
@@ -1193,67 +1073,71 @@ class V15Regressor(RegressionPrecisionMixin):
         if getattr(self, "_uncached_data", None) is not None:
             yield from self._uncached_blocks(X_np)
             return
-        if not getattr(self, "members_", None):
-            raise ValueError("fit the regressor first")
         yield from self._cached_blocks(X_np)
 
-    def _fits_quantile_grid(self, rows):
-        return request_batch_rows() is not None or rows * len(TAUS) * 8 <= query_window_budget(self._tensor_device())
+    def _cached_blocks(self, features, *, point=False):
+        """Replay each fitted group once per window for both means and quantiles."""
+        if not getattr(self, "members_", None):
+            raise ValueError("fit the regressor first")
+        device = self._tensor_device()
+        cuda = kind(self.fit_device_) == "cuda"
+        views = self._group_views_list()
+        slices = self._group_slices_list()
+        group_size = max(s.stop - s.start for s in slices)
+        batch = self._eff_query_rows(len(features), features.shape[1], group_size)
+        requested = request_batch_rows() is not None
+        streamed = requested or (cuda and any(
+            (ctx.y if ctx.dec_k is None else ctx.dec_k).device.type == "cpu" for _, _, ctx in self.members_
+        ))
+        need_shared_iqr = not streamed and any(view.any() for view in views)
+        clip = bool(getattr(self, "_clip_zero_", False))
+        # Clipping applies to pooled quantiles, so only unclipped means can skip the grid.
+        scalar = point and not clip
+        gpu_grid = not scalar and cuda and fuse_enabled("gpured")
+        if gpu_grid and streamed and not requested:
+            gpu_grid = len(features) * len(TAUS) * 8 <= query_window_budget(device)
 
-    def _cached_blocks(self, X_np):
-        tdev = self._tensor_device()
-        on_cuda = kind(self.fit_device_) == "cuda"
-        use_gpu_q = on_cuda and fuse_enabled("gpured")
-        clip_zero = bool(getattr(self, "_clip_zero_", False))
-        view = self._view_obj()
-        gviews_list = self._group_views_list()
-        gslices_list = self._group_slices_list()
-        need_iqr = any(bool(g.any()) for g in gviews_list)
-        B_max = max((len(feats) for feats, _, _ in self.members_), default=1)
-        qr = self._eff_query_rows(len(X_np), X_np.shape[1], B_max)
-        any_offloaded = on_cuda and any(ctx.dec_k.device.type == "cpu" for _, _, ctx in self.members_)
-        if any_offloaded or request_batch_rows() is not None:
-            stream_gpu_q = use_gpu_q and self._fits_quantile_grid(len(X_np))
-            acc_gpu = torch.zeros((len(X_np), len(TAUS)), device=tdev, dtype=torch.float64) if stream_gpu_q else None
-            acc = None if stream_gpu_q else np.zeros((len(X_np), len(TAUS)), dtype=np.float64)
-            memo = {}
-            for (feats, modes, ctx), gviews, idx in zip(prediction_members(self.members_, tdev), gviews_list, gslices_list):
-                ctx_g, memo = self._restore_ctx_gpu(ctx, memo)
-                need_i = bool(gviews.any())
-                for i in range(0, len(X_np), qr):
-                    X_chunk = X_np[i:i + qr]
-                    query = self._query_chunk(X_chunk, need_i)
-                    if stream_gpu_q:
-                        self._predict_group_chunk_gpu(
-                            feats, modes, gviews, ctx_g, X_chunk, *query,
-                            idx=idx, acc=acc_gpu[i:i + qr])
-                    else:
-                        acc[i:i + qr] += self._predict_group_chunk(
-                            feats, modes, gviews, ctx_g, X_chunk, *query, idx=idx)
-                del ctx_g
-            for i in range(0, len(X_np), qr):
-                if stream_gpu_q:
-                    yield _finalize_quantiles_gpu(acc_gpu[i:i + qr], self._members, clip_zero=clip_zero).cpu().numpy()
-                else:
-                    yield self._finalize_quantiles(acc[i:i + qr])
-            return
-        for i in range(0, len(X_np), qr):
-            X_chunk = X_np[i:i + qr]
-            Xq_gpu = _to_gpu(X_chunk, tdev) if on_cuda else None
-            Xq_iqr_gpu = view.transform_gpu(Xq_gpu) if (Xq_gpu is not None and need_iqr) else None
-            X_iqr_chunk = view.transform_np(X_chunk) if (Xq_gpu is None and need_iqr) else None
-            if use_gpu_q:
-                acc_gpu = None
-                for (feats, modes, ctx), gviews, idx in zip(prediction_members(self.members_, tdev), gviews_list, gslices_list):
-                    acc_gpu = self._predict_group_chunk_gpu(
-                        feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, X_iqr_chunk, idx=idx, acc=acc_gpu)
-                yield _finalize_quantiles_gpu(acc_gpu, self._members, clip_zero=clip_zero).cpu().numpy()
+        # The outer context has already bounded the request window. Resident groups
+        # can instead finish one batch at a time and share its transformed query.
+        for window in query_windows(len(features), batch, bytes_per_row=0, member_first=streamed):
+            rows = features[window.span]
+            chunks = QueryWindow(0, len(rows), batch)
+            if scalar:
+                acc = np.zeros(len(rows), dtype=np.float64)
+            elif gpu_grid:
+                acc = torch.zeros((len(rows), len(TAUS)), device=device, dtype=torch.float64)
             else:
-                acc = np.zeros((len(X_chunk), len(TAUS)), dtype=np.float64)
-                for (feats, modes, ctx), gviews, idx in zip(prediction_members(self.members_, tdev), gviews_list, gslices_list):
-                    acc += self._predict_group_chunk(
-                        feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, X_iqr_chunk, idx=idx)
-                yield self._finalize_quantiles(acc)
+                acc = np.zeros((len(rows), len(TAUS)), dtype=np.float64)
+
+            shared = None if streamed else self._query_chunk(rows, need_shared_iqr)
+            memo = {}
+            groups = prediction_members(self.members_, device)
+            for (feats, modes, ctx), view, idx in zip(groups, views, slices, strict=True):
+                if streamed:
+                    ctx, memo = self._restore_ctx_gpu(ctx, memo)
+                need_iqr = bool(view.any())
+                for section in chunks:
+                    x = rows[section]
+                    query = shared if shared is not None else self._query_chunk(x, need_iqr)
+                    if scalar:
+                        acc[section] += self._predict_group_chunk_mean(feats, modes, view, ctx, x, *query, idx=idx)
+                    elif gpu_grid:
+                        self._predict_group_chunk_gpu(feats, modes, view, ctx, x, *query, idx=idx, acc=acc[section])
+                    else:
+                        acc[section] += self._predict_group_chunk(feats, modes, view, ctx, x, *query, idx=idx)
+                del ctx
+            if scalar:
+                yield acc / self._members
+            elif point and gpu_grid:
+                yield _trapezoid_mean_gpu(_finalize_quantiles_gpu(acc, self._members, clip_zero=clip))
+            else:
+                for section in chunks:
+                    if gpu_grid:
+                        yield _finalize_quantiles_gpu(acc[section], self._members, clip_zero=clip).cpu().numpy()
+                    else:
+                        quantiles = self._finalize_quantiles(acc[section])
+                        yield _trapezoid_mean(quantiles) if point else quantiles
+            del acc
 
     def _query_chunk(self, X_chunk, need_iqr):
         """(raw GPU, IQR GPU, IQR NumPy) forms of a query block for _gather_view_batch on this device."""
@@ -1264,153 +1148,100 @@ class V15Regressor(RegressionPrecisionMixin):
         return Xq, view.transform_gpu(Xq) if need_iqr else None, None
 
     def _predict_mean_scalar(self, X_np):
-        """Exact scalar mean across cached, one-pass, and multi-group uncached streaming (CUDA; CPU without
-        clip_zero)."""
+        """Reduce scalar means in target units, retaining the grid only for clipping."""
+        if getattr(self, "_uncached_data", None) is None:
+            blocks = list(self._cached_blocks(X_np, point=True))
+            return blocks[0] if len(blocks) == 1 else np.concatenate(blocks)
         tdev = self._tensor_device()
         view = self._view_obj()
         clip_zero = bool(getattr(self, "_clip_zero_", False))
         has_iqr = not view.empty and getattr(self, "_member_views", np.zeros(1, bool)).any()
-        if getattr(self, "_uncached_data", None) is not None:
-            Xc, ys = self._uncached_data
-            n, m = self._n_ctx(Xc), Xc.shape[1]
-            group = self._group(n, m)
-            if self._one_pass(n, len(X_np), m):
-                X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np = self._prepare_shared_encode(Xc, group)
-                Xq_gpu = _to_gpu(X_np, tdev) if X_gpu is not None else None
-                Xq_iqr_gpu = view.transform_gpu(Xq_gpu) if (Xq_gpu is not None and has_iqr) else None
-                Xq_iqr_np = view.transform_np(X_np) if (Xq_gpu is None and has_iqr) else None
-                cat_perms = self._cat_perms(n)
-                acc_q = None
-                acc = None if clip_zero else np.zeros(len(X_np), dtype=np.float64)
-                for idx in self._group_slices(group, n_cells=n * m):
-                    feats, modes, gviews, Xt, yt, kw = self._group_tensors(
-                        Xc, ys, idx, X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np, cat_perms)
-                    kw.pop("regression", None)
-                    Xq, _ = self._gather_view_batch(feats, gviews, X_np, Xq_iqr_np, Xq_gpu, Xq_iqr_gpu,
-                                                    idx=idx, allow_perm_tbl=isinstance(Xt, PermutedTable),
-                                                    view_t=Xt.view if isinstance(Xt, PermutedTable) else None)
-                    if clip_zero:
-                        with self._autocast():
-                            q = self._inference_net().encode_predict_quantiles(Xt, yt, Xq, **kw)
-                        if self.precision_ == "fp16" and not torch.isfinite(q).all():
-                            self._precision_fallback("one-pass group")
-                            with torch.autocast("cuda", enabled=False):
-                                q = self.model.encode_predict_quantiles(Xt, yt, Xq, **kw)
-                        acc_q = _invert_accumulate_gpu(q, modes, self.y_range_, acc_q, members=idx)
-                        del q
-                    else:
-                        with self._autocast():
-                            q_norm, ym, ys_ = self._inference_net().encode_predict_quantiles(
-                                Xt, yt, Xq, normalized=True, sort=False, **kw)
-                        if self.precision_ == "fp16" and not torch.isfinite(q_norm).all():
-                            self._precision_fallback("one-pass group")
-                            with torch.autocast("cuda", enabled=False):
-                                q_norm, ym, ys_ = self.model.encode_predict_quantiles(
-                                    Xt, yt, Xq, normalized=True, sort=False, **kw)
-                        acc += _reduce_member_means_gpu(q_norm, ym, ys_, modes, self.y_range_, members=idx)
-                if clip_zero:
-                    return _trapezoid_mean_gpu(_finalize_quantiles_gpu(acc_q, self._members, clip_zero=True))
-                return acc / self._members
-            if clip_zero and len(X_np) > 16384:
-                integrate = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
-                return np.concatenate([.001 * q[:, 0] + integrate(q, dx=.001, axis=1) + .001 * q[:, -1]
-                                       for q in self._uncached_blocks(X_np)])
-            # Uncached streaming (single or multi-group): encode one group at a time, reduce scalar mean on GPU.
-            on_cuda_s = kind(str(self.fit_device_)) == "cuda"
-            while True:
-                X_gpu = X_iqr_gpu = raw_stats = iqr_stats = X_iqr_np = None
-                try:
-                    X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np = self._prepare_shared_encode(Xc, group)
-                    cat_perms = self._cat_perms(n)
-                    net = self._inference_net()
-                    views = getattr(self, "_member_views", None)
-                    big = X_gpu is not None and self._big_table(net, Xc, group)
-                    acc_q = torch.zeros((len(X_np), len(TAUS)), device=tdev, dtype=torch.float64) if clip_zero else None
-                    acc = None if clip_zero else np.zeros(len(X_np), dtype=np.float64)
-                    qr_s = self._eff_query_rows(len(X_np), m, group)
-                    for idx in self._group_slices(group, n_cells=n * m):
-                        gviews_s = np.zeros(len(self._feats[idx]), dtype=bool) if views is None else views[idx]
-                        if big and gviews_s.any() and X_iqr_gpu is None:
-                            X_iqr_gpu, iqr_stats = self._iqr_table(net, X_gpu, raw_stats)
-                            X_gpu, raw_stats = X_iqr_gpu, None
-                        feats, modes, gviews, ctx = self._encode_group(
-                            Xc, ys, idx, X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np, cat_perms)
-                        try:
-                            need_iqr = bool(gviews.any())
-                            for i in range(0, len(X_np), qr_s):
-                                X_chunk = X_np[i:i + qr_s]
-                                Xq_gpu, Xq_iqr_gpu, X_iqr_q = self._query_chunk(X_chunk, need_iqr)
-                                if clip_zero:
-                                    self._predict_group_chunk_gpu(
-                                        feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, None,
-                                        idx=idx, acc=acc_q[i:i + qr_s])
-                                else:
-                                    acc[i:i + qr_s] += self._predict_group_chunk_mean(
-                                        feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, X_iqr_q, idx=idx)
-                        finally:
-                            del ctx
-                    if clip_zero:
-                        return _trapezoid_mean_gpu(_finalize_quantiles_gpu(acc_q, self._members, clip_zero=True))
-                    return acc / self._members
-                except RuntimeError as exc:
-                    if not (on_cuda_s and _is_oom(exc) and group > 1):
-                        raise
-                    del X_gpu, X_iqr_gpu, raw_stats, iqr_stats
-                group = max(1, group // 2)
-                gc.collect()
-                torch.cuda.empty_cache()
-        if not getattr(self, "members_", None):
-            raise ValueError("fit the regressor first")
-        gviews_list = self._group_views_list()
-        gslices_list = self._group_slices_list()
-        need_iqr = any(bool(g.any()) for g in gviews_list)
-        on_cuda = kind(str(self.fit_device_)) == "cuda"
-        B_max = max((len(feats) for feats, _, _ in self.members_), default=1)
-        qr_m = self._eff_query_rows(len(X_np), X_np.shape[1], B_max)
-        any_offloaded = on_cuda and any(ctx.dec_k.device.type == "cpu" for _, _, ctx in self.members_)
-        if any_offloaded or request_batch_rows() is not None:
-            if clip_zero and not self._fits_quantile_grid(len(X_np)):
-                integrate = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
-                return np.concatenate([.001 * q[:, 0] + integrate(q, dx=.001, axis=1) + .001 * q[:, -1]
-                                       for q in self._cached_blocks(X_np)])
-            acc_q = torch.zeros((len(X_np), len(TAUS)), device=tdev, dtype=torch.float64) if clip_zero else None
+        Xc, ys = self._uncached_data
+        n, m = self._n_ctx(Xc), Xc.shape[1]
+        group = self._group(n, m)
+        if self._one_pass(n, len(X_np), m):
+            X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np = self._prepare_shared_encode(Xc, group)
+            Xq_gpu = _to_gpu(X_np, tdev) if X_gpu is not None else None
+            Xq_iqr_gpu = view.transform_gpu(Xq_gpu) if (Xq_gpu is not None and has_iqr) else None
+            Xq_iqr_np = view.transform_np(X_np) if (Xq_gpu is None and has_iqr) else None
+            cat_perms = self._cat_perms(n)
+            acc_q = None
             acc = None if clip_zero else np.zeros(len(X_np), dtype=np.float64)
-            memo = {}
-            for (feats, modes, ctx), gviews, idx in zip(prediction_members(self.members_, tdev), gviews_list, gslices_list):
-                ctx_g, memo = self._restore_ctx_gpu(ctx, memo)
-                need_i = bool(gviews.any())
-                for i in range(0, len(X_np), qr_m):
-                    X_chunk = X_np[i:i + qr_m]
-                    query = self._query_chunk(X_chunk, need_i)
-                    if clip_zero:
-                        self._predict_group_chunk_gpu(
-                            feats, modes, gviews, ctx_g, X_chunk, *query,
-                            idx=idx, acc=acc_q[i:i + qr_m])
-                    else:
-                        acc[i:i + qr_m] += self._predict_group_chunk_mean(
-                            feats, modes, gviews, ctx_g, X_chunk, *query, idx=idx)
-                del ctx_g
+            for idx in self._group_slices(group, n_cells=n * m):
+                feats, modes, gviews, Xt, yt, kw = self._group_tensors(
+                    Xc, ys, idx, X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np, cat_perms)
+                kw.pop("regression", None)
+                Xq, _ = self._gather_view_batch(feats, gviews, X_np, Xq_iqr_np, Xq_gpu, Xq_iqr_gpu,
+                                                idx=idx, allow_perm_tbl=isinstance(Xt, PermutedTable),
+                                                view_t=Xt.view if isinstance(Xt, PermutedTable) else None)
+                if clip_zero:
+                    with self._autocast():
+                        q = self._inference_net().encode_predict_quantiles(Xt, yt, Xq, **kw)
+                    if self.precision_ == "fp16" and not torch.isfinite(q).all():
+                        self._precision_fallback("one-pass group")
+                        with torch.autocast("cuda", enabled=False):
+                            q = self.model.encode_predict_quantiles(Xt, yt, Xq, **kw)
+                    acc_q = _invert_accumulate_gpu(q, modes, self.y_range_, acc_q, members=idx)
+                    del q
+                else:
+                    with self._autocast():
+                        q_norm, ym, ys_ = self._inference_net().encode_predict_quantiles(
+                            Xt, yt, Xq, normalized=True, sort=False, **kw)
+                    if self.precision_ == "fp16" and not torch.isfinite(q_norm).all():
+                        self._precision_fallback("one-pass group")
+                        with torch.autocast("cuda", enabled=False):
+                            q_norm, ym, ys_ = self.model.encode_predict_quantiles(
+                                Xt, yt, Xq, normalized=True, sort=False, **kw)
+                    acc += _reduce_member_means_gpu(q_norm, ym, ys_, modes, self.y_range_, members=idx)
             if clip_zero:
                 return _trapezoid_mean_gpu(_finalize_quantiles_gpu(acc_q, self._members, clip_zero=True))
             return acc / self._members
-        out = np.empty(len(X_np), dtype=np.float64)
-        for i in range(0, len(X_np), qr_m):
-            X_chunk = X_np[i:i + qr_m]
-            Xq_gpu, Xq_iqr_gpu, X_iqr_q = self._query_chunk(X_chunk, need_iqr)
-            if clip_zero:
-                acc_q = None
-                for (feats, modes, ctx), gviews, idx in zip(prediction_members(self.members_, tdev), gviews_list, gslices_list):
-                    acc_q = self._predict_group_chunk_gpu(
-                        feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, None, idx=idx, acc=acc_q)
-                out[i:i + qr_m] = _trapezoid_mean_gpu(
-                    _finalize_quantiles_gpu(acc_q, self._members, clip_zero=True))
-            else:
-                acc = np.zeros(len(X_chunk), dtype=np.float64)
-                for (feats, modes, ctx), gviews, idx in zip(prediction_members(self.members_, tdev), gviews_list, gslices_list):
-                    acc += self._predict_group_chunk_mean(
-                        feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, X_iqr_q, idx=idx)
-                out[i:i + qr_m] = acc / self._members
-        return out
+        if clip_zero and len(X_np) > 16384:
+            return np.concatenate([_trapezoid_mean(q) for q in self._uncached_blocks(X_np)])
+        # Uncached streaming (single or multi-group): encode one group at a time, reduce scalar mean on GPU.
+        on_cuda_s = kind(str(self.fit_device_)) == "cuda"
+        while True:
+            X_gpu = X_iqr_gpu = raw_stats = iqr_stats = X_iqr_np = None
+            try:
+                X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np = self._prepare_shared_encode(Xc, group)
+                cat_perms = self._cat_perms(n)
+                net = self._inference_net()
+                views = getattr(self, "_member_views", None)
+                big = X_gpu is not None and self._big_table(net, Xc, group)
+                acc_q = torch.zeros((len(X_np), len(TAUS)), device=tdev, dtype=torch.float64) if clip_zero else None
+                acc = None if clip_zero else np.zeros(len(X_np), dtype=np.float64)
+                qr_s = self._eff_query_rows(len(X_np), m, group)
+                for idx in self._group_slices(group, n_cells=n * m):
+                    gviews_s = np.zeros(len(self._feats[idx]), dtype=bool) if views is None else views[idx]
+                    if big and gviews_s.any() and X_iqr_gpu is None:
+                        X_iqr_gpu, iqr_stats = self._iqr_table(net, X_gpu, raw_stats)
+                        X_gpu, raw_stats = X_iqr_gpu, None
+                    feats, modes, gviews, ctx = self._encode_group(
+                        Xc, ys, idx, X_gpu, X_iqr_gpu, raw_stats, iqr_stats, X_iqr_np, cat_perms)
+                    try:
+                        need_iqr = bool(gviews.any())
+                        for i in range(0, len(X_np), qr_s):
+                            X_chunk = X_np[i:i + qr_s]
+                            Xq_gpu, Xq_iqr_gpu, X_iqr_q = self._query_chunk(X_chunk, need_iqr)
+                            if clip_zero:
+                                self._predict_group_chunk_gpu(
+                                    feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, None,
+                                    idx=idx, acc=acc_q[i:i + qr_s])
+                            else:
+                                acc[i:i + qr_s] += self._predict_group_chunk_mean(
+                                    feats, modes, gviews, ctx, X_chunk, Xq_gpu, Xq_iqr_gpu, X_iqr_q, idx=idx)
+                    finally:
+                        del ctx
+                if clip_zero:
+                    return _trapezoid_mean_gpu(_finalize_quantiles_gpu(acc_q, self._members, clip_zero=True))
+                return acc / self._members
+            except RuntimeError as exc:
+                if not (on_cuda_s and _is_oom(exc) and group > 1):
+                    raise
+                del X_gpu, X_iqr_gpu, raw_stats, iqr_stats
+            group = max(1, group // 2)
+            gc.collect()
+            torch.cuda.empty_cache()
 
     @torch.no_grad()
     def predict_quantiles(self, X, quantiles=None):
@@ -1445,9 +1276,7 @@ class V15Regressor(RegressionPrecisionMixin):
             where == "cuda" or where == "cpu" and not getattr(self, "_clip_zero_", False)
         ):
             return self._predict_mean_scalar(Xe)
-        integrate = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
-        return np.concatenate([.001 * q[:, 0] + integrate(q, dx=.001, axis=1) + .001 * q[:, -1]
-                               for q in self._quantile_blocks_encoded(Xe)])
+        return np.concatenate([_trapezoid_mean(q) for q in self._quantile_blocks_encoded(Xe)])
 
 
 def _check_input(X):
@@ -1463,34 +1292,13 @@ def _check_input(X):
     return X.shape
 
 
-class LightPFNRegressor(RegressorMixin, BaseEstimator):
-    """Pretrained tabular in-context quantile regressor with the scikit-learn estimator interface.
-
-    Core parameters (matching LightPFNClassifier; defaults tuned for best out-of-the-box accuracy):
-    - device: "auto" (CUDA/ROCm, else Vulkan GPU, else CPU; LIGHTPFN_DEVICE overrides it), or "cuda[:i]",
-      "vulkan[:i]", "cpu".
-    - n_estimators: ensemble size (default 8). Members combine feature permutations, robust feature views,
-      categorical code bijections, and symmetric/log target views.
-    - max_context: "auto" (200,000 on CUDA/ROCm, scaling up to 500,000 by VRAM and active table width on
-      28+ GiB GPUs with 75% complementary bagging and automatic OOM recovery; 50,000 on CPU/Vulkan),
-      None (never subsample), or a positive integer.
-    - random_state: RNG seed (default 0).
-    - cache_context: True keeps encoded contexts between fit() and predict(); False encodes on each predict.
-    - max_features (keyword-only): column budget, default 500. Drops constant/all-NaN columns and on wider
-      tables keeps the max_features columns with the highest chance-corrected train-only relevance; None
-      keeps every column.
-
-    predict_quantiles(X) returns 999 levels (.001..0.999) or interpolates caller-supplied levels in [0, 1];
-    predict(X) returns the integrated predictive mean. Keyword-only options cover weight loading (model,
-    checkpoint, repo_id, revision, cache_dir, local_files_only) and low-level execution overrides
-    (precision, n_threads, query_rows, chunk_cells, batch_cells, fold, log_skew).
-    """
+class LightPFNRegressor(RegressionBackendMixin, RegressorMixin, BaseEstimator):
+    """Bind the LightPFN-2 regression views to the shared inference network."""
 
     def __init__(self, device="auto", n_estimators=8, max_context="auto", random_state=0,
-                 cache_context=True, *, max_features=MAX_FEATURES, model=None, checkpoint=None,
+                 cache_context=True, *, max_features=MAX_FEATURES, model,
                  precision="auto", n_threads=None, query_rows=4096, chunk_cells="auto",
-                 batch_cells="auto", fold="auto", log_skew=1.0, repo_id=None,
-                 revision=None, cache_dir=None, local_files_only=False):
+                 batch_cells="auto", fold="auto", log_skew=1.0):
         self.device = device
         self.n_estimators = n_estimators
         self.max_context = max_context
@@ -1498,7 +1306,6 @@ class LightPFNRegressor(RegressorMixin, BaseEstimator):
         self.cache_context = cache_context
         self.max_features = max_features
         self.model = model
-        self.checkpoint = checkpoint
         self.precision = precision
         self.n_threads = n_threads
         self.query_rows = query_rows
@@ -1506,70 +1313,10 @@ class LightPFNRegressor(RegressorMixin, BaseEstimator):
         self.batch_cells = batch_cells
         self.fold = fold
         self.log_skew = log_skew
-        self.repo_id = repo_id
-        self.revision = revision
-        self.cache_dir = cache_dir
-        self.local_files_only = local_files_only
 
     def __sklearn_is_fitted__(self):
         # model_ and max_context_ survive a failed fit; only a published base regressor makes it fitted
         return "regressor_" in self.__dict__
-
-    def __sklearn_tags__(self):
-        tags = super().__sklearn_tags__()
-        tags.input_tags.allow_nan = True
-        tags.regressor_tags.poor_score = True
-        return tags
-
-    def _initialize_backend(self):
-        """Load the data-independent network once, also usable by AutoGluon SharedWeights.
-
-        A weightless AutoGluon pickle retains the key but needs the network rebuilt.
-        Fitted contexts belong to each estimator, never to the shared network.
-        """
-        from tabkit.models.lightpfn.device import kind, resolve_device
-
-        from ..checkpoint import weights as release_weights
-
-        if self.model is not None and self.checkpoint is not None:
-            raise ValueError("Provide either model or checkpoint, not both.")
-        # Same device policy as the classifier: auto (or LIGHTPFN_DEVICE) tries CUDA/ROCm, then Vulkan, then CPU.
-        # On Vulkan the torch network stays on the CPU and V15Regressor builds its Vulkan copy at fit.
-        device = resolve_device(self.device)
-        torch_device = "cpu" if kind(device) == "vulkan" else device
-        state, signature = source_state(self.model)
-        key = (id(self.model), self.checkpoint, device, self.fold, self.repo_id,
-               self.revision, self.cache_dir, self.local_files_only,
-               os.environ.get("LIGHTPFN_WEIGHTS_DIR"), state)
-        if getattr(self, "_backend_key", None) == key and getattr(self, "model_", None) is not None:
-            return
-        if isinstance(self.model, torch.nn.Module) and kind(device) != "vulkan":
-            # one inference copy per source network, device and folding, shared by the estimators built from it
-            use_fold = (kind(device) == "cuda") if self.fold == "auto" else bool(self.fold)
-            self.model_ = shared_inference_nets(self.model, torch_device, use_fold, signature=signature)[1]
-            self.device_ = device
-            self._backend_key = key
-            return
-        if self.model is not None:
-            model = copy.deepcopy(self.model).to(torch_device).eval()
-        elif self.checkpoint is not None:
-            model = release_weights.load_model(self.checkpoint, torch_device)
-        else:
-            model = release_weights.load_pretrained(task="regressor", repo_id=self.repo_id, revision=self.revision,
-                                    device=torch_device, cache_dir=self.cache_dir,
-                                    local_files_only=self.local_files_only)
-        if kind(device) == "vulkan" and getattr(model.cfg, "icl_mode", "dense") != "dense":
-            from tabkit.models.lightpfn.device import DEVICE_ENV
-
-            msg = (f"Vulkan backend supports icl_mode='dense' only, got {model.cfg.icl_mode!r}; "
-                   "use device='cpu' or device='cuda'")
-            if not resolve_device_was_auto(self.device) or os.environ.get(DEVICE_ENV, "").strip():
-                raise NotImplementedError(msg)
-            warnings.warn(f"{msg}: falling back to CPU", RuntimeWarning, stacklevel=2)
-            device = "cpu"
-        use_fold = (kind(device) == "cuda") if self.fold == "auto" else bool(self.fold)
-        self.model_, self.device_ = model.folded() if use_fold and kind(device) != "vulkan" else model, device
-        self._backend_key = key
 
     @estimator_threads("n_threads")
     def fit(self, X, y, cat="auto"):
@@ -1593,13 +1340,8 @@ class LightPFNRegressor(RegressorMixin, BaseEstimator):
         check_consistent_length(X, y)
         self._initialize_backend()
         max_ctx = len(y) if self.max_context is None else ("auto" if self.max_context == "auto" else int(self.max_context))
-        seed = 0 if self.random_state is None else self.random_state
-        if isinstance(seed, np.random.RandomState):
-            seed = seed.randint(2**32)
-        # auto stays auto only when still on Vulkan, so a fit too large for Vulkan buffers falls back to CPU
-        eng_dev = "auto" if (resolve_device_was_auto(self.device) and kind(self.device_) == "vulkan") else self.device_
-        engine = V15Regressor(self.model_, device=eng_dev,
-                              max_context=max_ctx, seed=seed,
+        engine = V15Regressor(self.model_, device=self.device_,
+                              max_context=max_ctx, seed=self.random_state,
                               query_rows=self.query_rows, chunk_cells=self.chunk_cells,
                               batch_cells=self.batch_cells,
                               n_estimators=self.n_estimators, precision=self.precision, log_skew=self.log_skew,
@@ -1618,8 +1360,6 @@ class LightPFNRegressor(RegressorMixin, BaseEstimator):
         return self
 
     def _move_engine(self, engine, device):
-        from tabkit.models.lightpfn.device import kind
-
         from .classification import _to_device
 
         engine.model = self.model_
@@ -1638,14 +1378,8 @@ class LightPFNRegressor(RegressorMixin, BaseEstimator):
 
     def to(self, device):
         """Move this estimator's network and fitted contexts to an explicit torch device."""
-        from tabkit.models.lightpfn.device import kind, resolve_device
-
         device = resolve_device(device)
-        if kind(device) == "vulkan":
-            raise ValueError("to() moves between torch devices; refit with device='vulkan' to use Vulkan.")
         check_is_fitted(self, "regressor_")
-        if kind(self.regressor_.fit_device_) == "vulkan":
-            raise ValueError("Vulkan contexts live in GPU buffers; refit with the device you need.")
         # a network shared with other estimators (shared_inference_nets) is copied, never moved in place
         self.model_ = owned_for_move(self.model_).to(device)
         self._move_engine(self.regressor_, device)

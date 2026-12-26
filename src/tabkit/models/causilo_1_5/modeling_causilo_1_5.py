@@ -83,6 +83,12 @@ def _refresh_projections(head, incompatible_keys=None):
 
 
 class Causilo15Backbone(CausiloTaskHead):
+    component_paths = {
+        "column_encoder": "network.columns",
+        "row_encoder": "network.row",
+        "icl_predictor": "network.prediction",
+        "head": "network.prediction.head",
+    }
     row_embedding_site = ("network.prediction.head", 0)
     feature_embedding_site = FeatureSite("network.columns.layers.-1", columns_first=True)
     icl_layer_path = "network.prediction.layers"
@@ -116,11 +122,11 @@ class Causilo15Backbone(CausiloTaskHead):
             _refresh_projections(self)
         return super().train(mode)
 
-    def encode_support(self, support, labels, *, cache_mode="auto"):
+    def encode_support(self, support, labels, *, cache_content="auto"):
         with fused_kernels(self.config.fused_backend):
             return ModelRunner(self.network, self.device).build_cache(
                 support.float(), labels.float(), num_classes=self.network.config.max_classes,
-                cache_mode=self._cache_mode(cache_mode),
+                cache_content=self._cache_content(cache_content),
             )
 
     def decode_query(self, query, state):

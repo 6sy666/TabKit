@@ -5,7 +5,7 @@
 from dataclasses import dataclass, field, fields
 
 from ...nn.attention import FP8ICLConfigMixin
-from .._tabpfn_shared.cache import TABPFN_KV_CACHE_DTYPES
+from .._tabpfn_shared.cache import TABPFN_KV_CACHE_FORMATS
 from .._tabpfn_shared.configuration import TabPFNProcessingConfig
 
 
@@ -103,19 +103,16 @@ class TabPFNV3p5Config:
     train-row count to rank every table exactly."""
 
     cell_embed_row_chunk_size: int | None = 2048
-    """Row-chunk size for the Fourier cell embedder. When set, the embedder splits
-    the row axis into chunks of this size, bounding the peak memory of the Fourier
-    expansion's `(..., G, 2F)` features to one chunk. Matters most on tall tables,
-    where the per-column inducing-hidden pass embeds all train rows at once. None
-    disables chunking. Ignored under torch.compile, which plans its own
-    recomputation."""
+    """Maximum rows per Fourier projection. CUDA inference may use fewer rows
+    to fit the operation budget. None disables this inner split. The compiled
+    path leaves the projection to the compiler."""
 
     # ---- Memory-efficient inference ----
     inference_chunk_cells: int = 2048 * 768
-    """Cells per Stage 0-2 chunk during inference, summed over the batch.
+    """Maximum cells per Stage 0-2 inference chunk, summed over the batch.
 
-    Rows per chunk are this divided by the batch size times the column count, so
-    narrower inputs and smaller batches get more rows per chunk.
+    CUDA inference can lower this ceiling to fit the operation budget. Rows
+    per chunk depend on the batch size and input column count.
     """
 
     max_batched_estimator_rows: int = 32_768
@@ -184,7 +181,7 @@ class TabPFNV3p5Config:
 
 @dataclass(frozen=True, kw_only=True)
 class TabPFN35Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
-    kv_cache_dtypes = TABPFN_KV_CACHE_DTYPES
+    kv_cache_formats = TABPFN_KV_CACHE_FORMATS
     model_type = "tabpfn_v3_5"
     size: str = "standard"
     rmsnorm_backend: str = "torch"
@@ -192,7 +189,7 @@ class TabPFN35Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
     rotary_backend: str = "torch"
     architecture: dict = field(default_factory=dict)
     inference_config: dict = field(default_factory=dict)
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
 
     def __post_init__(self):
         # Programmatically constructed heads use the released table recipe too.
@@ -203,9 +200,9 @@ class TabPFN35Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
         defaults["N_ESTIMATORS"] = 4 if self.size == "fast" else 8
         object.__setattr__(self, "inference_config", defaults | self.inference_config)
         super().__post_init__()
-        if self.size not in ("standard", "fast") or self.estimator_batch_size < 1:
+        if self.size not in ("standard", "fast") or self.member_batch_size < 1:
             raise ValueError(
-                "Expected standard or fast and a positive estimator batch size"
+                "Expected standard or fast and a positive member batch size"
             )
 
     def network_config(self):

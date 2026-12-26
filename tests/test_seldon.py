@@ -1,5 +1,7 @@
 """Native Seldon decoding and serialization."""
 
+import pickle
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -58,12 +60,21 @@ def test_seldon_preset():
         1,
     ]
 
+    model = AutoModelForTabClassification.from_name(
+        "Seldon-Mini", query_batch_size=128, max_query_rows=64, attention_chunk_size=16
+    )
+    execution = model.recipe.execution
+    assert execution["query_batch_size"] == 128
+    assert execution["max_query_rows"] == 64
+    assert execution["attention_chunk_size"] == 16
+
 
 @pytest.mark.parametrize("num_classes", [5, 0])
 def test_seldon_cache_and_snapshot(tmp_path, num_classes, monkeypatch, block_model_sdks):
     block_model_sdks("sdm", "neuralk_oss")
-    import pickle
-    from dataclasses import replace
+    from tabkit.member_cache import record_member_transfers
+    from tabkit.models.seldon import modeling_seldon
+    from tabkit.nn import attention
 
     x, y, query = example(num_classes)
     factory = (
@@ -76,7 +87,7 @@ def test_seldon_cache_and_snapshot(tmp_path, num_classes, monkeypatch, block_mod
         task=task,
         size="seldon",
         num_estimators=3,
-        estimator_batch_size=2,
+        member_batch_size=2,
         max_context_size=100,
         cache_traversal="member_first",
         architecture=small_seldon_architecture(task),
@@ -84,65 +95,46 @@ def test_seldon_cache_and_snapshot(tmp_path, num_classes, monkeypatch, block_mod
     torch.manual_seed(41)
     head = factory.from_config(config).eval()
     head.save_pretrained(tmp_path)
-    from tabkit.nn import attention
 
     calls = []
 
     def record_attention(q, k, v, **options):
+        assert options["chunk_size"] == 16
         calls.append((q.shape, k.shape, options["site"]))
         return attention.chunked_sdpa(q, k, v, **options)
 
     monkeypatch.setattr(attention, "_BACKENDS", dict(attention._BACKENDS))
     attention.register_attention_backend("test_seldon", record_attention)
     restored = factory.from_pretrained(
-        tmp_path, attention_backend="test_seldon", query_chunk_size=16
+        tmp_path, attention_backend="test_seldon", attention_chunk_size=16
     )
+    assert restored.config.max_query_rows == config.max_query_rows
     with head.prepare_context(x, y) as ctx:
         expected = ctx.predict(query)
         assert ctx.cache_bytes > 0
-    joint = head.predict(TabTask(x, y, query))
-    if num_classes:
-        np.testing.assert_allclose(
-            expected.probabilities, joint.probabilities, atol=1e-6
-        )
-    else:
-        np.testing.assert_allclose(expected.mean, joint.mean, atol=1e-6)
-        np.testing.assert_allclose(expected.quantiles, joint.quantiles, atol=1e-6)
-    with head.prepare_context(x, y, cache_mode="kv", stream_from_cpu=True) as ctx:
-        assert ctx.kind == "kv" and ctx.cache_bytes > 0
-        reloaded = pickle.loads(pickle.dumps(ctx))
-        from tabkit.member_cache import record_member_transfers
 
-        with record_member_transfers() as stats:
-            result = reloaded.predict(query, query_batch_size=6)
-        assert stats.reads == 2
+    def check(actual):
         if num_classes:
-            np.testing.assert_allclose(expected.probabilities, result.probabilities, atol=1e-6)
-        else:
-            np.testing.assert_allclose(expected.mean, result.mean, atol=1e-6)
-
-    with head.prepare_context(x, y, cache_mode="kv", max_cache_gb=0) as limited:
-        assert limited.kind == "support"
-        actual = limited.predict(query)
-        if num_classes:
+            np.testing.assert_array_equal(actual.classes, expected.classes)
             np.testing.assert_allclose(actual.probabilities, expected.probabilities, atol=1e-6)
         else:
             np.testing.assert_allclose(actual.mean, expected.mean, atol=1e-6)
+            np.testing.assert_allclose(actual.quantiles, expected.quantiles, atol=1e-6)
 
-    # A zero encoding budget keeps raw contexts and re-encodes each group.
-    restored.config = replace(restored.config, max_cache_gb=0)
-    with restored.prepare_context(x, y, stream_from_cpu=True) as ctx:
+    check(head.predict(TabTask(x, y, query)))
+    with head.prepare_context(x, y, cache_content="kv", stream_from_cpu=True) as ctx:
+        assert ctx.kind == "kv" and ctx.cache_bytes > 0
+        # Use smaller Fourier tiles than the reference for both replay paths.
+        monkeypatch.setattr(modeling_seldon, "fourier_chunk_rows", lambda *args, **kwargs: 3)
+        with pickle.loads(pickle.dumps(ctx)) as reloaded, record_member_transfers() as stats:
+            check(reloaded.predict(query, query_batch_size=6))
+        assert stats.reads == 2
+
+    with restored.prepare_context(x, y, max_cache_gb=0, stream_from_cpu=True) as ctx:
+        assert ctx.kind == "support"
         ctx.offload()
-        ctx = pickle.loads(pickle.dumps(ctx))
-        actual = ctx.predict(query[query.columns[::-1]])
-        if num_classes:
-            np.testing.assert_array_equal(expected.classes, actual.classes)
-            np.testing.assert_allclose(
-                expected.probabilities, actual.probabilities, atol=1e-6
-            )
-        else:
-            np.testing.assert_allclose(expected.mean, actual.mean, atol=1e-6)
-            np.testing.assert_allclose(expected.quantiles, actual.quantiles, atol=1e-6)
+        with pickle.loads(pickle.dumps(ctx)) as replay:
+            check(replay.predict(query[query.columns[::-1]]))
 
     assert calls and all(
         k[-2] == 100 and site == "seldon.icl.rows" for _, k, site in calls

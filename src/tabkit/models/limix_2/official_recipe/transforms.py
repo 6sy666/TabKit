@@ -27,7 +27,8 @@ from sklearn.utils import resample
 from sklearn.utils.validation import check_is_fitted
 from typing_extensions import override
 
-MAXINT_RANDOM_SEED = int(np.iinfo(np.int32).max)
+from ....preprocessing.ensemble import infer_random_state
+
 DATETIME_FEATURES = ("unix_ns", "year", "month", "day", "dayofweek")
 
 
@@ -370,23 +371,6 @@ class BasePreprocess:
         """Fit, then transform."""
         self.fit(x, categorical_features, seed, **kwargs)
         return self.transform(x, **kwargs)
-
-
-def infer_random_state(
-    random_state: int | np.random.RandomState | np.random.Generator | None,
-) -> tuple[int, np.random.Generator]:
-    """Normalize several random-source types into (integer seed, numpy Generator)."""
-    if random_state is None:
-        np_rng = np.random.default_rng()
-        return (int(np_rng.integers(0, MAXINT_RANDOM_SEED)), np_rng)
-    if isinstance(random_state, (int, np.integer)):
-        return (int(random_state), np.random.default_rng(random_state))
-    if isinstance(random_state, np.random.RandomState):
-        seed = int(random_state.randint(0, MAXINT_RANDOM_SEED))
-        return (seed, np.random.default_rng(seed))
-    if isinstance(random_state, np.random.Generator):
-        return (int(random_state.integers(0, MAXINT_RANDOM_SEED)), random_state)
-    raise ValueError(f"Invalid random_state {random_state}")
 
 
 class FilterValidFeatures(BasePreprocess):
@@ -1182,7 +1166,7 @@ def float_hash_arr(input_array: np.ndarray) -> float:
 class FingerprintFeatureEncoder(BasePreprocess):
     """Append a per-row hash fingerprint column. Collisions are resolved across training rows only; each query row is hashed against that frozen state."""
 
-    def __init__(self, rng_seed: int | np.random.Generator | None = None):
+    def __init__(self):
         """Initialize salt and categorical indices to empty."""
         super().__init__()
         self.salt_value = None
@@ -1289,7 +1273,6 @@ class PolynomialInteractionGenerator(BasePreprocess):
         self,
         *,
         max_interaction_features: int | None = None,
-        random_generator: int | np.random.Generator | None = None,
     ):
         """Store the interaction-column cap and enable runtime interaction generation by default."""
         super().__init__()

@@ -5,7 +5,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections import UserDict
+from collections.abc import Callable, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -25,7 +26,7 @@ MEMBER_KV_DTYPES = {
     "fp8_per_member": torch.float8_e4m3fn,
 }
 _SYMMETRIC_FORMATS = ("fp8_per_head", *MEMBER_KV_DTYPES)
-KV_CACHE_DTYPES = (
+KV_CACHE_FORMATS = (
     "native",
     *_SYMMETRIC_FORMATS,
     "fp8_per_head_centered",
@@ -199,11 +200,6 @@ def _mixed_bytes(rows, heads, head_dim, dtype):
     return 2 * rows * heads * head_dim + 4 * heads * (blocks + head_dim)
 
 
-def _restore_fp8(bits, scale):
-    # Referenced by pickles written before per-member formats shared the reducer.
-    return FP8PerHeadTensor(bits.view(torch.float8_e4m3fn), scale)
-
-
 def map_projection(fn, value, *others):
     """Apply a layout or batch operation to dense storage or both packed components."""
     if isinstance(value, QuantizedProjection):
@@ -372,35 +368,35 @@ _pack_kv_op = torch.library.custom_op(
 _pack_kv_op.register_fake(_pack_kv_tensors)
 
 
-def cache_projections(kv, dtype, *, row_dim=-3, site=None):
-    if dtype != "native":
-        codec = _KV_FORMATS[dtype]
+def cache_projections(kv, storage_format, *, row_dim=-3, site=None):
+    if storage_format != "native":
+        codec = _KV_FORMATS[storage_format]
         if (
             torch.compiler.is_compiling()
             and not torch.is_grad_enabled()
             and codec.projection_types is not None
         ):
-            kd, ks, vd, vs = _pack_kv_op(*kv, dtype, row_dim)
+            kd, ks, vd, vs = _pack_kv_op(*kv, storage_format, row_dim)
             kt, vt = codec.projection_types
             k, v = kt(kd, ks), vt(vd, vs)
         else:
             k, v = codec.pack(*kv, row_dim=row_dim)
-        if dtype not in KV_CACHE_DTYPES:
+        if storage_format not in KV_CACHE_FORMATS:
             for packed, source in zip((k, v), kv):
                 head_axis = -2 if row_dim % source.ndim == source.ndim - 3 else -3
                 if (
                     not isinstance(packed, QuantizedProjection)
-                    or packed.storage_format != dtype
+                    or packed.storage_format != storage_format
                     or packed.shape != source.shape
                     or packed.scale.shape[:-3] != source.shape[:-3]
                     or packed.scale.ndim != source.ndim
                     or packed.scale.size(head_axis) not in (1, source.size(head_axis))
                 ):
                     raise ValueError(
-                        f"Invalid projection or scale layout from KV format {dtype!r}"
+                        f"Invalid projection or scale layout from KV format {storage_format!r}"
                     )
         kv = (k, v)
-    record_kv_cache_format(dtype, site)
+    record_kv_cache_format(storage_format, site)
     return kv
 
 
@@ -529,11 +525,41 @@ class ReplayedQueryScale(KVCacheEntry):
     rows_normalized: bool = False
 
 
+class _BatchLayers(UserDict):
+    """Route layer assignments to one batch slice and keep only views for local reads."""
+
+    def __init__(self, cache, indices, batch_shape, device):
+        super().__init__()
+        self.cache = cache
+        self.indices = indices
+        self.batch_shape = batch_shape
+        self.device = device
+
+    def __setitem__(self, index, entry):
+        # The first non-padded slice determines the layout of this layer.
+        cache = self.cache
+        part = type(cache)(kv={index: entry})
+        if not part.is_populated():
+            return
+        if index not in cache.kv:
+            cache.preallocate(part, self.batch_shape, device=self.device)
+        cache[self.indices] = part
+        full = cache.kv[index]
+        if isinstance(full, KVCacheEntry):
+            self.data[index] = full[self.indices]
+        else:
+            self.data[index] = {name: t[self.indices] for name, t in full.items()}
+
+
 @dataclass
 class KVCache:
     """Base class for key-value caches used across model components."""
 
-    kv: dict[int, KVCacheEntry] = field(default_factory=dict)
+    kv: MutableMapping[int, KVCacheEntry] = field(default_factory=dict)
+
+    def batch_writer(self, indices, batch_shape, *, device) -> KVCache:
+        """Return an empty, typed cache that writes each layer into its final slice."""
+        return type(self)(kv=_BatchLayers(self, indices, tuple(batch_shape), device))
 
     @classmethod
     def concat(cls, caches: list[KVCache], dim: int = 0) -> KVCache:
@@ -665,19 +691,19 @@ class LayerInputCache(KVCache):
                 (*batch_shape, *tensor.shape[len(batch_shape) :]), device=device
             )
 
-        self.kv = tree_map_only(Tensor, allocate, reference.kv)
+        self.kv.update(tree_map_only(Tensor, allocate, reference.kv))
 
 
 register_dataclass(LayerInputCache)
 
 
 def context_projections(
-    block, rows, ncontext, cache, name, *, dtype="native", site=None
+    block, rows, ncontext, cache, name, *, storage_format="native", site=None
 ):
     """Record or replay projections of the context prefix for one attention layer."""
     if cache is not None and name in cache:
         return cache[name]
     kv = block.projections(rows[..., :ncontext, :])
     if cache is not None:
-        kv, cache[name] = prepare_context_kv(kv, dtype, site=site)
+        kv, cache[name] = prepare_context_kv(kv, storage_format, site=site)
     return kv

@@ -239,6 +239,19 @@ Use `--list-datasets` to preview the scope. `--all-datasets` runs every supporte
 
 The runner downloads Data Foundry tasks on demand and uses the official cache for text features. `scores.csv` records the repeat, fold, split and validation fold count. `leaderboard.csv` compares methods on matching splits and includes cumulative times for the evaluated model.
 
+### Single fit per outer split
+
+Add `--no-cv` to any BeyondArena subset to skip inner validation and bagging. The official [outer experiment](https://github.com/autogluon/tabarena/blob/main/examples/beyondarena/advanced/run_quickstart_beyondarena_without_bagging.py) keeps the original random, grouped or temporal train/test split. TabKit applies the refit configuration once, including the model's ensemble and cache policy.
+
+```bash
+python -m benchmarks.tabarena.main --arena beyondarena --subset quickstart \
+    --model Kumo-Small --no-cv --all-datasets \
+    --cache-root "$CACHE_ROOT" --output results/quickstart-no-cv
+python -m benchmarks.tabarena.evaluate results/quickstart-no-cv --cache-root "$CACHE_ROOT"
+```
+
+Report these results separately from the official validation protocol. The runner marks the run, scores and leaderboard entry with `no-cv`. Use the same flag on both sides of a paired comparison. Upstream adapters keep their direct-fit defaults, which can differ from their refit settings.
+
 ### BeyondArena Lite
 
 This evaluation is **optional for model PRs**. Follow the [BeyondArena setup](#beyondarena) above, then preview the supported splits with the first command. Add `--filter temporal` to inspect time-based splits only.
@@ -331,11 +344,11 @@ Validation retains support rows or fitted preprocessing. Full refit builds reusa
 | Causilo / Causilo-1.5 | 8 for v1, 4 classification and 8 regression for v1.5 | MHA in prediction layers | Layer inputs for prediction, column K/V and additional column statistics for v1.5 |
 | LightPFN / LightPFN-2 | 4 classification and 2 regression for v1, 8 for v2 | Encoder groups | Support context and ICL cache. First-generation regression needs joint decoding. |
 
-Where available, `--cache-mode auto` chooses the smaller of per-layer inputs (`repr`) and projected keys and values (`kv`) for storage and transfer. Ties and explicit KV quantization select `kv`. See [cache contents](../../docs/runtime.md#cache-contents-and-placement).
+Where available, `--cache-content auto` chooses the smaller of per-layer inputs (`repr`) and projected keys and values (`kv`) for storage and transfer. Ties and explicit KV quantization select `kv`. See [cache contents](../../docs/runtime.md#cache-contents-and-placement).
 
 ### Compare attention and KV precision
 
-Use `--attention-backend fp8 --kv-cache-dtype auto` for FP8 attention and per-head cache compression. Omit both for family defaults. Fix `--cache-mode kv` to isolate [compute precision from storage](../../docs/runtime.md#attention-compute-and-kv-storage).
+Use `--attention-backend fp8 --kv-cache-format auto` for FP8 attention and per-head cache compression. Omit both for family defaults. Fix `--cache-content kv` to isolate [compute precision from storage](../../docs/runtime.md#attention-compute-and-kv-storage).
 
 Set `WEIGHTS_DIR` to the checkpoint directory. Each variant uses a separate compilation cache and runs regression before classification. For a warm-cache repeat, keep the cache and change output directories.
 
@@ -345,13 +358,13 @@ for variant in sdpa-native sdpa-fp8_per_head_centered fp8-native fp8-auto; do
     TORCHINDUCTOR_CACHE_DIR="$PWD/results/compile/$variant/inductor" \
     python -m benchmarks.tabarena.main --model Kumo-Small --backend native \
         --datasets houses HR_Analytics_Job_Change_of_Data_Scientists \
-        --weights-dir "$WEIGHTS_DIR" --cache-root "$CACHE_ROOT" --cache-mode kv \
-        --attention-backend "${variant%-*}" --kv-cache-dtype "${variant#*-}" \
+        --weights-dir "$WEIGHTS_DIR" --cache-root "$CACHE_ROOT" --cache-content kv \
+        --attention-backend "${variant%-*}" --kv-cache-format "${variant#*-}" \
         --output "results/kumo-$variant" || break
 done
 ```
 
-`run.json` records resolved `kv_cache_dtype` and, when different, `requested_kv_cache_dtype`. Check `predict_fp8_coverage`, `predict_kv_packed_reads`, `predict_kv_dequantized_reads` and `predict_kv_requantizations` in `scores.csv`. Use `validation_` and `refit_` for other phases. Short contexts can fall back. On the native runner, `--strict-attention` raises on registered backend fallback, including with `--compile`. Compiled internals can hide calls, so coverage is left blank for compiled phases.
+`run.json` records resolved `kv_cache_format` and, when different, `requested_kv_cache_format`. Check `predict_fp8_coverage`, `predict_kv_packed_reads`, `predict_kv_dequantized_reads` and `predict_kv_requantizations` in `scores.csv`. Use `validation_` and `refit_` for other phases. Short contexts can fall back. On the native runner, `--strict-attention` raises on registered backend fallback, including with `--compile`. Compiled internals can hide calls, so coverage is left blank for compiled phases.
 
 ### Batching and timing
 
@@ -360,7 +373,7 @@ done
 - [Batch sizing](../../src/tabkit/batching.py) considers architecture, table shape and available memory, then accounts for staging buffers after fitting. Transfer group size, parallel members and query batch size can differ. Joint decoders, distinct feature views and hierarchical classifiers constrain batching.
 - `refit_transfer_group_size` in `scores.csv` is the fitted upper bound on members per CPU-to-GPU transfer group. For Lattice and Lattice-tiny, inspect `staged_group_sizes` in `batch_sizes.jsonl` for the actual slices used by each prediction batch.
 - `--member-options '{"feature_shuffle":"random"}'` changes the [member schedule](../../docs/processing.md#member-options) in validation and refit. The recipe still determines the count.
-- With `member_first`, a staged group can serve multiple batches within one request. The [window budget](../../docs/runtime.md#reusing-a-member-group) limits how many batches share a transfer. Set separate limits with `--member-batch-size`, `--query-batch-size` and `--validation-query-batch-size`. Report overrides and fallback reasons.
+- With `member_first`, a staged group can serve multiple batches within one request. The [window budget](../../docs/runtime.md#reusing-a-member-group) limits how many batches share a transfer. Compare schedules with `--cache-traversal query_first` or `--cache-traversal member_first`. Set separate limits with `--member-batch-size`, `--query-batch-size` and `--validation-query-batch-size`. Report overrides and fallback reasons.
 - [CUDA query retries](../../docs/runtime.md#cuda-memory-recovery) run inside the original timer. In `scores.csv`, `query_oom_retries` counts shared retries across all phases and `test_query_oom_retries` counts only timed test prediction. Check `batch_sizes.jsonl` for reduced limits. The original row count excludes repeated work.
 
 ## CPU integration tests

@@ -217,12 +217,12 @@ class GoogleTabFMSupport(MemberBatchContext):
 
     @torch.inference_mode()
     def build_cache(self, stream_from_cpu, mode):
-        self.cache_mode = mode
+        self.cache_content = mode
 
         def encode(member):
             train, y, mask = self._support_inputs(member)
             with torch.autocast(y.device.type, enabled=False):
-                return self.head.network.encode_support(self._features(train), y, mask, cache_mode=mode)
+                return self.head.network.encode_support(self._features(train), y, mask, cache_content=mode)
 
         self.fit_groups(self.members, encode, stream_from_cpu=stream_from_cpu)
         for view in self.views.values():
@@ -250,16 +250,19 @@ class GoogleTabFMSupport(MemberBatchContext):
             yield values, order, torch.as_tensor(self.mask[order], device=values.device)
 
     @property
-    def uses_query_windows(self):
-        return self.cache is not None and self.head.config.cache_traversal == "member_first"
+    def supports_query_windows(self):
+        return self.cache is not None
+
+    def query_window_options(self, frame):
+        width = len(self.classes) if self.classes is not None else 1
+        return dict(
+            device=next(self.head.parameters()).device,
+            bytes_per_row=8 * (len(self.keep) * (1 + len(self.views)) + len(self.members) * width),
+        )
 
     @torch.inference_mode()
     def predict(self, x):
-        width = len(self.classes) if self.classes is not None else 1
-        return self.map_query_windows(
-            x, self._predict_window, device=next(self.head.parameters()).device,
-            bytes_per_row=8 * (len(self.keep) * (1 + len(self.views)) + len(self.members) * width),
-        )
+        return self.map_query_windows(x, self._predict_window)
 
     def _predict_window(self, x):
         if not len(x):
@@ -285,7 +288,7 @@ class GoogleTabFMSupport(MemberBatchContext):
                     values = query[None] if prepared else self._features(query)
 
                     def decode(batch):
-                        return net.decode_query(batch, state, mask, cache_mode=self.cache_mode)
+                        return net.decode_query(batch, state, mask, cache_content=self.cache_content)
 
                     result = forward_query_batches(values, decode)
             result = result[0].float().cpu().numpy()

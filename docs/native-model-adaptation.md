@@ -96,6 +96,7 @@ The public tensor interface is [`forward_tables`](pytorch.md#run-a-single-member
 | Forward pass | Use `model(x, y_context)`. Set `uses_categorical_mask = True` for a third mask argument. Call `self(...)` to preserve PyTorch hooks. |
 | Layout | Override `_forward_tables` to adapt batch-first inputs, as in [TabPFN](../src/tabkit/models/_tabpfn_shared/modeling.py) or [FTFM](../src/tabkit/models/ftfm/modeling_ftfm.py). Set `supports_dense_tables = False` for named tables only. |
 | Outputs | Declare `classification_output` and `regression_output`. Use `output_levels` for nondefault quantiles and `output_borders` for bucket edges. See [readouts](../src/tabkit/nn/readout.py). |
+| [Components](pytorch.md#model-components) | Map each available role in `component_paths` to a PyTorch submodule path. Use a task-to-path mapping for separate heads. `icl_layer_path` supplies the `icl_layers` role automatically. |
 | Representations | Set `row_embedding_site`, `icl_layer_path` and optional `icl_row_path` and `feature_embedding_site`. Exclude support rows, targets and prefixes. Record reassembled chunks with `record_query_features` and skipped blocks with `record_query_layer`. Use `embedding_networks()` for network copies. |
 | Gradients | Verify [input gradients](pytorch.md#input-gradients) with frozen parameters before enabling `supports_input_grad`. Respect `input_grad_enabled()` when reusing buffers. Set `tensor_query_requires` to the required options, `{}` for defaults or `None` if unsupported. |
 | Training | For [fine-tuning](finetuning.md), verify finite gradients and updates with `head.train().batch_loss(batch).backward()`. Return per-row losses from `_regression_loss`. Set `supports_training = False` when unsupported. |
@@ -113,7 +114,7 @@ Choose the smallest component that matches the computation. A variant can reuse 
 | Processing | Set `processing_defaults`, `transform_option` and `InferencePreset.tensor_input`. Fit [encoders](../src/tabkit/preprocessing/sklearn.py) and [views](../src/tabkit/preprocessing/transforms.py) on support rows. Preserve query gradients in `transform_tensor`. |
 | Members | Declare `member_fields`, `member_choices` and `members_with_preprocessing()`. Preserve [member order](../src/tabkit/preprocessing/ensemble.py) and [column permutations](../src/tabkit/preprocessing/column_ops.py) across joint and cached calls. |
 | Pooling | Set `output_defaults()`, `fixed_native_outputs` and `reducer_requires_views`. Pass `member_reducer` to [postprocessing](../src/tabkit/postprocessing.py). Test output changes independently. |
-| Context | Use `predict` for joint inference, `prepare_support` for support data and `prepare_context` for [reusable state](architecture.md#choose-a-reusable-context). Cache only query-independent, repeatable results. |
+| Context | Choose a [context mode and mixin](architecture.md#choose-a-reusable-context). Implement one builder for cached and uncached queries when they share a recipe. Cache only query-independent state. |
 | Scheduling | Enable `independent_queries` only when safe. Declare `serving_batch_sizing` and reuse [batch planning](../src/tabkit/batching.py), [member transfers](../src/tabkit/member_cache.py) and [CPU scheduling](../src/tabkit/inference/threads.py). |
 
 ### Reusable query inputs
@@ -150,12 +151,12 @@ For packed projections or fused inference, a kernel may read individual weight s
 
 ### Attention and KV formats
 
-Keep the family's projections, positional encoding and visibility rules. Mark replaceable sites with `AttentionSite` and use the [dispatcher](../src/tabkit/nn/attention.py) and [KV codecs](../src/tabkit/nn/kv_cache.py). Declare `attention_groups`, `fp8_attention_groups`, `kv_cache_dtypes` and constraints separately.
+Keep the family's projections, positional encoding and visibility rules. Mark replaceable sites with `AttentionSite` and use the [dispatcher](../src/tabkit/nn/attention.py) and [KV codecs](../src/tabkit/nn/kv_cache.py). Declare `attention_groups`, `fp8_attention_groups`, `kv_cache_formats` and constraints separately.
 
 - [`TabMultiheadAttention`](../src/tabkit/nn/multihead.py) supports packed PyTorch QKV weights and `[..., rows, width]` inputs. Set `need_kv=True` to return `(output, key, value)` and replay the support with `cached_kv=KVCacheEntry(key, value)`. [TabICL](../src/tabkit/models/_tabicl_shared/layers/blocks.py) specializes the projection while keeping this attention pattern.
 - For a different order of operations, write the family’s own `forward`. [Lattice](../src/tabkit/models/lattice/layers/attention.py) and [Orion-MSP](../src/tabkit/models/orionmsp/layers/attention.py) use `split_heads`, `merge_heads` and `attention_mask` from `tabkit.nn.multihead` and call `sdpa_with_flattened_batch` directly.
 - For row attention use `ICLRowConfigMixin` and `ICLRowAttention.from_config`. Quantize K/V once and share the resulting values between support encoding and cached prediction. Preserve scales with `prepare_context_kv` when reading only some heads.
-- Register new backends with `tk.register_attention_backend`. Declare directly readable `kv_formats` and optionally `preferred_kv_format` for explicit `auto`.
+- Register new backends with `tk.register_attention_backend`. Declare `compute_precision` separately from the `kv_formats` the kernel can read. Set `preferred_kv_format` for automatic storage selection. For kernels calibrated on support rows, use `query_scale_source="support"` and an optional `calibration_eligible` predicate.
 - For FP8, choose `FP8ICLConfigMixin` or the compute-only `FP8AttentionConfigMixin`. Bind via `ICLRowAttention.from_config` or `configure_attention_layer` and `attend_context_heads`. For per-head tuples use `calibrated_kv` and `replay`. Calibrate on normalized and scaled support queries. On prediction pass `calibration_rows=0` and reuse saved scales.
 
 Check declared support using `tk.model_info` and actual calls, packed reads and fallback with `tk.record_inference()`. Keep backend selection outside compiled tensor regions so strict checks see every dispatch. Exercise KV and representation caches, skipped final-layer computation, grouped transfers and reload.

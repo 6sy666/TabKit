@@ -6,11 +6,12 @@ import torch
 
 from ...modeling_outputs import FeatureSite
 from ...context import PreparedContext
-from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from ...modeling_utils import OptionalCacheMixin, TabModel
 from ...nn.attention import configure_attention_layer
 from ...nn._backends import configure_operators
 from ...stage_batching import EncoderStages
 from .._quantile_icl import QuantileSupportMixin
+from . import TABICL_COMPONENTS
 from .network import TabICLNetwork
 from .processing import TabICLContext
 
@@ -18,9 +19,10 @@ from .processing import TabICLContext
 class TabICLFamilyBackbone(TabModel):
     """Each generation supplies its checkpoint configuration and shared network options."""
 
+    component_paths = TABICL_COMPONENTS
     network_class = TabICLNetwork
     supports_input_grad = True
-    default_cache_mode = None
+    default_cache_content = None
     icl_layer_path = "network.icl_predictor.tf_icl.blocks"
     attention_readouts = {"last_icl": icl_layer_path + ".-1.attn"}
 
@@ -55,7 +57,7 @@ class TabICLFamilyBackbone(TabModel):
         raw = torch.load(path, map_location="cpu", weights_only=True)
         architecture = raw["config"]
         task = "classification" if architecture["max_classes"] else "regression"
-        for name in ("fp8_query_scaling", "fp8_min_context", "kv_cache_dtype"):
+        for name in ("fp8_query_scaling", "fp8_min_context", "kv_cache_format"):
             if options.get(name) is None:
                 options.pop(name, None)
         options.setdefault("task", getattr(cls, "task", task))
@@ -68,7 +70,7 @@ class TabICLFamilyBackbone(TabModel):
         return self.network.query_embeddings(x, y, cfg)
 
 
-class TabICLTaskHeadMixin(QuantileSupportMixin, SupportSetPredictionMixin):
+class TabICLTaskHeadMixin(QuantileSupportMixin, OptionalCacheMixin):
     tensor_query_requires = {}
     row_embedding_site = ("network.icl_predictor.decoder", 0)
     feature_embedding_site = FeatureSite("network.col_embedder", prefix_tokens=True)
@@ -93,16 +95,16 @@ class TabICLTaskHeadMixin(QuantileSupportMixin, SupportSetPredictionMixin):
         categorical_columns=None,
         stream_from_cpu=False,
         cache=True,
-        cache_mode=None,
+        cache_content=None,
         **stage_options,
     ):
-        if self.default_cache_mode is not None and cache:
+        if self.default_cache_content is not None and cache:
             if isinstance(cache, str):
-                raise ValueError("Select the ICL cache representation with cache_mode.")
-            if cache_mode is None:
-                cache_mode = self.default_cache_mode
-        if cache and cache_mode is not None:
-            cache = self._cache_mode(cache_mode)
+                raise ValueError("Select the ICL cache representation with cache_content.")
+            if cache_content is None:
+                cache_content = self.default_cache_content
+        if cache and cache_content is not None:
+            cache = self._cache_content(cache_content)
         state = self.context_class.create(
             self,
             x_context,
@@ -114,20 +116,6 @@ class TabICLTaskHeadMixin(QuantileSupportMixin, SupportSetPredictionMixin):
         )
         return PreparedContext(state, kind=state.kind, rows=len(x_context), owner=self)
 
-    def prepare_support(
-        self, x_context, y_context, *, categorical_columns=None, **stage_options
-    ):
-        """Fit the uncached validation fold's recipe once, before any timed queries."""
-        return self.prepare_context(
-            x_context,
-            y_context,
-            categorical_columns=categorical_columns,
-            cache=False,
-            **stage_options,
-        )
-
-    def prepare_exclusive_support(self, x_context, y_context, **options):
-        """Use the network of a fold-owned head with exactly one fitted support."""
-        return self.prepare_support(
-            x_context, y_context, exclusive_network=True, **options
-        )
+    @staticmethod
+    def fitted_support_options(options, *, borrowed):
+        return {**options, "exclusive_network": True}

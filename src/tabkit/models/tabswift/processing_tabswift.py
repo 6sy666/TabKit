@@ -8,7 +8,7 @@ from sklearn.preprocessing import QuantileTransformer
 
 from ...context import CacheBlock
 from .._member_icl import ShiftedMemberContext
-from ...preprocessing.columns import column_series, encode_category_codes, encoded_feature_matrix
+from ...preprocessing.columns import encode_category_codes, fit_categories, ordinal_array, ordinal_matrix
 from ...tab_tensor import TabTensor
 from ...preprocessing.ensemble import IndexShuffler
 from ...preprocessing.sklearn import normal_ranks_tensor
@@ -42,10 +42,7 @@ class TabSwiftSupport(ShiftedMemberContext):
         self.head = head
         config = head.config
         self.schema, frame = TabSchema.fit(x, categorical_columns, preserve_tensor=True)
-        self.vocabularies = {
-            col: column_series(frame, col).astype("category").cat.categories
-            for col in self.schema.categorical
-        }
+        self.vocabularies = fit_categories(frame, self.schema.categorical)
         self.imputer = SimpleImputer(strategy="mean", keep_empty_features=True)
         self.quantiles = None
         self.pca_state = {}
@@ -75,7 +72,7 @@ class TabSwiftSupport(ShiftedMemberContext):
             orders = orders[:config.num_estimators]
         self.fit_shifted_members(
             features, targets, orders, norm_methods,
-            class_shift=class_shift, preprocessing=pre, batch_size=config.estimator_batch_size,
+            class_shift=class_shift, preprocessing=pre, batch_size=config.member_batch_size,
             temperature=softmax_temperature, average_logits=average_logits,
             release_pipeline=lambda method: PreprocessingPipeline(method, threshold),
         )
@@ -85,13 +82,13 @@ class TabSwiftSupport(ShiftedMemberContext):
         x = torch.as_tensor(values, device=weight.device, dtype=weight.dtype)
         if labels is not None:
             targets = torch.as_tensor(labels, device=x.device)
-            return self.head._cached_rows(x, labels=targets, mode=self.cache_mode)
+            return self.head._cached_rows(x, labels=targets, mode=self.cache_content)
         count = None if self.classes is None else len(self.classes)
-        logits = self.head.decode_query(x, (self.cache_mode, count, kv))
+        logits = self.head.decode_query(x, (self.cache_content, count, kv))
         return logits if count is None or self.average_logits else (logits / self.temperature).softmax(-1)
 
     def build_cache(self, stream_from_cpu, mode):
-        self.cache_mode = mode
+        self.cache_content = mode
         if self.classes is not None and len(self.classes) > self.head.network.icl_predictor.max_classes:
             return "support"
         self.fit_groups(
@@ -111,7 +108,7 @@ class TabSwiftSupport(ShiftedMemberContext):
                 first = layers[0][0]
                 members = tuple(range(offset, offset + first.shape[0]))
                 for index, kv in enumerate(layers):
-                    yield CacheBlock(self.cache_mode, kv, members, index)
+                    yield CacheBlock(self.cache_content, kv, members, index)
                 offset += len(members)
         if self.pca_state:
             yield CacheBlock("pca", self.pca_state)
@@ -142,15 +139,11 @@ class TabSwiftSupport(ShiftedMemberContext):
         self.target_std = float(targets.std()) or 1.0
         return (targets - self.target_mean) / self.target_std
 
-    def _encode_category(self, frame, name):
-        vocab = self.vocabularies[name]
-        return frame.category_codes(name, vocab).cpu().numpy()
-
     def _encode(self, frame, *, fit=False):
         if isinstance(frame, TabTensor):
             # Mixed pandas blocks are column-major. Preserve the imputer's reduction order.
-            array = encoded_feature_matrix(
-                frame, self.vocabularies, self._encode_category,
+            array = ordinal_array(
+                frame, self.vocabularies, missing=-1,
                 order="F" if self.vocabularies else "C",
             )
         else:
@@ -205,14 +198,13 @@ class TabSwiftSupport(ShiftedMemberContext):
         return self.unique.transform(self._encode(frame))
 
     def tensor_features(self, frame):
-        frame = encode_category_codes(frame, self.vocabularies)
-        x = frame.numeric_values(frame.columns).cpu()
+        x = ordinal_matrix(frame, self.vocabularies, dtype=torch.float32, missing=-1)
         x = torch.where(x.isnan(), x.new_tensor(self.imputer.statistics_), x)
         if self.pca_state:
             device = self.head.network.x_linear.weight.device
             with torch.autocast(device.type, enabled=False):
                 ranks = normal_ranks_tensor(x, self.quantiles)
-                x = self._project(ranks.to(device), fit=False).cpu()
+                x = self._project(ranks.to(device), fit=False)
         return x[:, self.unique.features_to_keep_]
 
     def forward_group(self, values, labels, orders, state):

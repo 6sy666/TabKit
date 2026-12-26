@@ -12,9 +12,9 @@ import torch
 from safetensors.torch import load_file
 from torch import Tensor, nn
 
-from ...context import PreparedContext, icl_cache_mode
+from ...context import PreparedContext, icl_cache_content
 from ...modeling_outputs import FeatureSite
-from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from ...modeling_utils import OptionalCacheMixin, TabModel
 from ...nn.attention import configure_attention_layer, group_setting
 from ...nn.embeddings import InputDtypeLinear
 from ...nn.readout import hierarchical_probabilities
@@ -131,7 +131,7 @@ class InprioraNetwork(nn.Module):
     ) -> ContextCache:
         """Encode a labeled Context table into reusable cache."""
         if mode not in ("kv", "repr", "row_representation"):
-            raise ValueError(f"Unsupported cache mode {mode!r}")
+            raise ValueError(f"Unsupported cache content {mode!r}")
         context_size = y.shape[1]
         features, column_cache, frequencies = self.column_stage.encode_context(X, y, ranks)
         if column_cache is None:
@@ -280,6 +280,12 @@ class InprioraNetwork(nn.Module):
 
 
 class InprioraBackbone(TabModel):
+    component_paths = {
+        "column_encoder": "network.column_stage",
+        "row_encoder": "network.row_mixer",
+        "icl_predictor": "network.icl_stage",
+        "head": "network.icl_stage.head",
+    }
     supports_input_grad = True
     config_class = InprioraConfig
 
@@ -307,7 +313,7 @@ class InprioraBackbone(TabModel):
         return self.network.query_embeddings(x, y.float(), ranks)
 
 
-class _InprioraHead(SupportSetPredictionMixin, InprioraBackbone):
+class _InprioraHead(OptionalCacheMixin, InprioraBackbone):
     tensor_query_requires = {}
     row_embedding_site = ("network.icl_stage.head", 0)
     feature_embedding_site = FeatureSite("network.column_stage", grouped=True)
@@ -325,16 +331,16 @@ class _InprioraHead(SupportSetPredictionMixin, InprioraBackbone):
     def forward(self, x, y, ranks=None):
         return self.network(x, y.float(), ranks=ranks)
 
-    def _cache_mode(self, requested):
-        return icl_cache_mode(
+    def _cache_content(self, requested):
+        return icl_cache_content(
             requested, self.network.icl_stage.stack.layers[0].heads,
-            kv_dtype=group_setting(self.config.kv_cache_dtype, "icl"),
+            kv_format=group_setting(self.config.kv_cache_format, "icl"),
         )
 
-    def encode_support(self, support, labels, *, ranks=None, cache_mode="auto"):
+    def encode_support(self, support, labels, *, ranks=None, cache_content="auto"):
         """Cache an encoded episode, optionally with precomputed column ranks."""
         # The table runner may fall back to replaying the ICL stack under memory pressure.
-        mode = cache_mode if cache_mode == "row_representation" else self._cache_mode(cache_mode)
+        mode = cache_content if cache_content == "row_representation" else self._cache_content(cache_content)
         return self.network.build_cache(support, labels.float(), mode, ranks)
 
     def decode_query(self, query, state, *, ranks=None):
@@ -348,17 +354,17 @@ class _InprioraHead(SupportSetPredictionMixin, InprioraBackbone):
         categorical_columns=None,
         stream_from_cpu=False,
         cache=True,
-        cache_mode="auto",
+        cache_content="auto",
         **options,
     ):
         from .processing_inpriora import InprioraContext
 
         if cache:
             if isinstance(cache, str):
-                if cache_mode != "auto":
-                    raise ValueError("Specify only one Inpriora cache mode")
-                cache_mode = cache
-            cache = self._cache_mode(cache_mode)
+                if cache_content != "auto":
+                    raise ValueError("Specify only one Inpriora cache content")
+                cache_content = cache
+            cache = self._cache_content(cache_content)
         state = InprioraContext(
             self,
             x_context,
@@ -369,11 +375,6 @@ class _InprioraHead(SupportSetPredictionMixin, InprioraBackbone):
             **options,
         )
         return PreparedContext(state, kind=state.kind, rows=len(x_context), owner=self)
-
-    def prepare_support(self, x_context, y_context, *, categorical_columns=None):
-        return self.prepare_context(
-            x_context, y_context, categorical_columns=categorical_columns, cache=False
-        )
 
 
 class InprioraForTabClassification(_InprioraHead):

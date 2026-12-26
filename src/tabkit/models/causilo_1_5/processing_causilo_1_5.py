@@ -60,8 +60,12 @@ class Causilo15Context(CausiloTable):
         return self.head.config.fused_backend
 
     @property
+    def supports_query_windows(self):
+        return bool(self.groups)
+
+    @property
     def uses_query_windows(self):
-        return bool(self.groups) and self.head.config.cache_traversal == "member_first"
+        return self.supports_query_windows and self.head.config.cache_traversal == "member_first"
 
     @property
     def model(self):
@@ -74,7 +78,7 @@ class Causilo15Context(CausiloTable):
     def make_runner(self, dataset):
         return EnsembleRunner(
             self.model, self.head.device, dataset.frequencies,
-            member_batch_limit=self.head.config.estimator_batch_size,
+            member_batch_limit=self.head.config.member_batch_size,
         )
 
     def _frame(self, frame):
@@ -131,7 +135,7 @@ class Causilo15Context(CausiloTable):
                 groups = MemberBatchCache(stream_from_cpu=stream_from_cpu)
                 indices = []
                 def prefill(section):
-                    groups.append(runner._prefill(dataset, training, section, cache_mode=self.kind))
+                    groups.append(runner._prefill(dataset, training, section, cache_content=self.kind))
                     return section
 
                 with runner._inference(building_cache=True):

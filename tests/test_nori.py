@@ -1,5 +1,6 @@
 """Nori transforms and independent fitted contexts."""
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -8,10 +9,27 @@ import numpy as np
 import pytest
 import torch
 
-from tabkit import AutoModelForTabRegression
+from tabkit import AutoConfig, AutoModelForTabRegression
 
 
 NAMES = ("Nori", "Nori-30M")
+
+
+def test_custom_members_determine_ensemble_size(tmp_path):
+    members = [{}, {}]
+    path = tmp_path / "members.json"
+    path.write_text(json.dumps(members))
+    native = AutoConfig.for_model("Nori", interface="native", inference_members=members)
+    assert native.num_estimators == 2
+    config = AutoConfig.for_model("Nori", interface="estimator", inference_members=path)
+    assert config.options == {"inference_members": members, "num_estimators": 2}
+    model = AutoModelForTabRegression.from_name("Nori", **config.options)
+    assert model.recipe.execution["num_estimators"] == 2
+    assert model.set_params(inference_members=[{}]).recipe.execution["num_estimators"] == 1
+    with pytest.raises(ValueError, match="number of inference_members"):
+        model.set_params(num_estimators=2)
+    with pytest.raises(ValueError, match="Use inference_members"):
+        model.set_params(inference_config=members)
 
 
 @torch.inference_mode()
@@ -67,6 +85,25 @@ def test_save_reload_and_isolated_support_without_sdk(release, monkeypatch, tmp_
         reloaded = context.predict_point(query)
         print(f"{name} save/reload maximum absolute error: {np.max(np.abs(reloaded - expected)):.3g}")
         np.testing.assert_allclose(reloaded, expected, atol=2e-5, rtol=2e-5)
+
+
+@torch.inference_mode()
+def test_context_cache_reuses_support_only_statistics():
+    from tiny_models import small_nori_architecture
+
+    model = AutoModelForTabRegression.from_name(
+        "Nori", interface="native", architecture=small_nori_architecture("Nori"), seed=37
+    ).eval()
+    support, labels, query = (torch.as_tensor(t)[None] for t in tables())
+    state = model.encode_support(support, labels)
+    expected = model.decode_query(query, state)
+    chunks = [model.decode_query(part, state) for part in query.split(2, dim=1)]
+    torch.testing.assert_close(torch.cat(chunks, dim=1), expected, atol=1e-5, rtol=1e-5)
+
+    model.network.preprocess_config_x["normalize_on_train_only"] = False
+    assert not model.can_cache_support()
+    with pytest.raises(ValueError, match="uncached"):
+        model.encode_support(support, labels)
 
 
 def test_dense_evaluation_replays_feature_positions_across_reload(tmp_path):

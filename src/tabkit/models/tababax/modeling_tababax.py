@@ -3,17 +3,20 @@
 import torch
 
 from ...modeling_outputs import FeatureSite
+from ...modeling_utils import OptionalCacheMixin
 from ...context import PreparedContext
 from ...stage_batching import EncoderStages
 from .._quantile_icl import QuantileSupportMixin
 from .._released_table import ReleasedTabBackbone
+from .._tabicl_shared import TABICL_COMPONENTS
 from .configuration_tababax import TabAbaxConfig
 
 
-class TabAbaxBackbone(QuantileSupportMixin, ReleasedTabBackbone):
-    default_cache_mode = "kv"
+class TabAbaxBackbone(QuantileSupportMixin, OptionalCacheMixin, ReleasedTabBackbone):
+    component_paths = TABICL_COMPONENTS
+    default_cache_content = "kv"
 
-    def _cache_mode(self, requested):
+    def _cache_content(self, requested):
         # The two-pass encoder supports a single row representation, not per-layer inputs.
         return "kv" if requested == "auto" else requested
 
@@ -46,19 +49,13 @@ class TabAbaxBackbone(QuantileSupportMixin, ReleasedTabBackbone):
         config = EncoderStages.for_table(x.device, (y.size(-1), x.size(-1)))
         return self.network(x, y, inference_config=config)
 
-    def _prepare_table(self, x, y, categorical_columns, *, cache, recipe=None, **options):
+    def prepare_context(self, x, y, *, categorical_columns=None, cache=True, recipe=None, **options):
         from .processing_tababax import TabAbaxContext
 
         if recipe not in (None, "official"):
             raise ValueError(f"Unknown TabAbax recipe {recipe!r}")
         state = TabAbaxContext(self, x, y, categorical_columns, cache=cache, **options)
         return PreparedContext(state, kind=state.kind, rows=len(x), owner=self)
-
-    def prepare_support(self, x, y, *, categorical_columns=None, **options):
-        return self._prepare_table(x, y, categorical_columns, cache=False, **options)
-
-    def prepare_context(self, x, y, *, categorical_columns=None, **options):
-        return self._prepare_table(x, y, categorical_columns, cache=True, **options)
 
 
 class TabAbaxForTabClassification(TabAbaxBackbone):

@@ -8,9 +8,9 @@ import numpy as np
 import torch
 
 from .._table_views import with_table_views
-from ...context import CacheBlock, ManagedCache, PreparedContext, icl_cache_mode
+from ...context import CacheBlock, ManagedCache, PreparedContext, icl_cache_content
 from ...estimator import _features
-from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from ...modeling_utils import OptionalCacheMixin, TabModel
 from ...nn.attention import ICLRowAttention
 from ...task import (
     DEFAULT_QUANTILES,
@@ -23,12 +23,12 @@ from ...task import (
 
 class CausiloTable(ManagedCache):
     def __init__(
-        self, head, x, y, categorical_columns, cache, stream_from_cpu, *, cache_mode="auto", **options
+        self, head, x, y, categorical_columns, cache, stream_from_cpu, *, cache_content="auto", **options
     ):
         self.head = head
         self.kind = "support"
         if cache:
-            self.kind = head._cache_mode(cache_mode)
+            self.kind = head._cache_content(cache_content)
         self.schema, frame = TabSchema.fit(x, categorical_columns, preserve_tensor=True)
         self.groups = []
         self.member_ids = []
@@ -79,16 +79,16 @@ class CausiloTable(ManagedCache):
         )
 
 
-class CausiloTaskHead(SupportSetPredictionMixin, TabModel):
+class CausiloTaskHead(OptionalCacheMixin, TabModel):
     tensor_query_requires = {}
     supports_input_grad = True
     supports_distribution = True
     supports_member_cache = True
     manages_autocast = True
 
-    def _cache_mode(self, requested):
+    def _cache_content(self, requested):
         attention = self.network.prediction.layers[0].attention
-        return icl_cache_mode(requested, attention.heads, kv_dtype=attention.storage)
+        return icl_cache_content(requested, attention.heads, kv_format=attention.storage)
 
     def _configure_prediction_attention(self):
         """Keep column, row and classifier readouts on their family kernels."""
@@ -143,21 +143,12 @@ class CausiloTaskHead(SupportSetPredictionMixin, TabModel):
         model.network.load_state_dict(state, strict=True, assign=True)
         return model.eval()
 
-    def _prepare(self, x, y, categorical_columns, cache, stream_from_cpu, options):
-        with torch.no_grad():
-            state = self.table_type(
-                self, x, y, categorical_columns, cache, stream_from_cpu, **options
-            )
-        return PreparedContext(
-            state, kind=state.kind, rows=len(x), owner=self
-        )
-
     @with_table_views
+    @torch.no_grad()
     def prepare_context(
-        self, x, y, *, categorical_columns=None, stream_from_cpu=False, **options
+        self, x, y, *, categorical_columns=None, cache=True, stream_from_cpu=False, **options
     ):
-        return self._prepare(x, y, categorical_columns, True, stream_from_cpu, options)
-
-    @with_table_views
-    def prepare_support(self, x, y, *, categorical_columns=None, **options):
-        return self._prepare(x, y, categorical_columns, False, False, options)
+        state = self.table_type(
+            self, x, y, categorical_columns, cache, stream_from_cpu, **options
+        )
+        return PreparedContext(state, kind=state.kind, rows=len(x), owner=self)

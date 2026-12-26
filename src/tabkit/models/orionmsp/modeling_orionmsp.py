@@ -5,7 +5,7 @@ import torch
 
 from ...modeling_outputs import FeatureSite
 from ...context import PreparedContext
-from ...modeling_utils import SupportSetPredictionMixin, TabModel
+from ...modeling_utils import CachedSupportMixin, TabModel
 from .configuration_orionmsp import OrionMSPConfig
 from .inference import checkpoint_path
 from .layers.embedding import ColEmbedding
@@ -15,6 +15,12 @@ from .layers.learning import ICLearning
 
 
 class OrionMSPBackbone(TabModel):
+    component_paths = {
+        "column_encoder": "col_embedder",
+        "row_encoder": "row_interactor",
+        "icl_predictor": "icl_predictor",
+        "head": "icl_predictor.decoder",
+    }
     supports_input_grad = True
     feature_embedding_site = FeatureSite("col_embedder", prefix_tokens=True)
     row_embedding_site = ("icl_predictor.decoder", 0)
@@ -135,7 +141,7 @@ class OrionMSPBackbone(TabModel):
             )
 
 
-class OrionMSPForTabClassification(SupportSetPredictionMixin, OrionMSPBackbone):
+class OrionMSPForTabClassification(CachedSupportMixin, OrionMSPBackbone):
     tensor_query_requires = {}
     task = "classification"
     classification_output = "logits"
@@ -195,11 +201,3 @@ class OrionMSPForTabClassification(SupportSetPredictionMixin, OrionMSPBackbone):
             self, x_context, y_context, categorical_columns, **options
         )
         return PreparedContext(state, kind="support", rows=len(x_context), owner=self)
-
-    supports_member_cache = True
-
-    @torch.no_grad()
-    def prepare_context(self, x_context, y_context, *, categorical_columns=None, stream_from_cpu=False, **options):
-        fitted = self.prepare_support(x_context, y_context, categorical_columns=categorical_columns, **options)
-        fitted.kind = fitted._state.build_cache(stream_from_cpu)
-        return fitted

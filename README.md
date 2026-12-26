@@ -35,6 +35,7 @@
 
 ## 📢 News
 
+- **Dec 25, 2026** — [TabKit 0.1.1](https://github.com/LAMDA-Tabular/TabKit/releases/tag/v0.1.1) brings [streaming context selection](docs/inference.md#sample-a-stream), [out-of-fold predictions](docs/extensions/oof.md) and [memory-aware batching](docs/runtime.md#batching) to the table API.
 - **Dec 22, 2026** — Added [EXAONE-Tabular-1.5](docs/model-cards/exaone-tabular-1.5.md) for classification and regression.
 - **Dec 17, 2026** — The new [Trainer](docs/trainer.md) supports [pretraining from scratch](docs/develop-a-model.md) and [fine-tuning pretrained models](docs/finetuning.md).
 - **Dec 15, 2026** — New [extensions](docs/extensions/README.md) cover model interpretation, unsupervised learning, many-class classification and TabEBM.
@@ -120,7 +121,7 @@ Define a [`ProcessingRecipe`](docs/processing.md) once and pass `processing=reci
 
 ### Choose attention backends and KV cache quantization
 
-Set `attention_backend` and `kv_cache_dtype` independently in `tk.AutoModel.from_name`. On [supported models](docs/runtime.md#attention-compute-and-kv-storage), you can keep PyTorch SDPA and quantize only the cached keys and values.
+Set `attention_backend` and `kv_cache_format` independently in `tk.AutoModel.from_name`. On [supported models](docs/runtime.md#attention-compute-and-kv-storage), you can keep PyTorch SDPA and quantize only the cached keys and values.
 
 <details>
 <summary><strong>Attention backends and KV cache formats</strong></summary>
@@ -186,6 +187,8 @@ for name in ("Kumo-Small", "Lattice-tiny"):
 ```
 
 Here `fit` prepares the labeled rows as context and keeps the weights fixed. Use `predict_proba` for probabilities in `model.classes_` order. For [regression](examples/regression.py), set `task="regression"` and supply a numerical target.
+
+TabKit uses each model's default ensemble. Pass `num_estimators=1` to `from_name` to [run a single member](docs/inference.md#single-member-and-ensemble-inference).
 
 ### Pretrain a model from scratch
 
@@ -257,7 +260,9 @@ TabKit's [extensions](docs/extensions/README.md) use the same estimator interfac
 | Application                                                    | What you can do                                                                                                                             |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Conformal prediction](docs/extensions/conformal-prediction.md) | Use held-out data to calibrate prediction sets for classification or prediction intervals for regression.                                   |
-| [Interpretability](docs/extensions/interpretability.md)         | Explain individual predictions with Shapley values or measure [feature group importance](docs/extensions/grouped-permutation-importance.md). |
+| [Conditional randomization](docs/extensions/conditional-prediction.md#conditional-randomization) | Test whether a feature helps predict the target given the other columns. |
+| [Bayesian optimization](docs/predictions.md#bayesian-optimization) | Rank candidates by expected improvement, probability of improvement or a confidence bound. |
+| [Interpretability](docs/extensions/interpretability.md) | Use `tk.analyze` to inspect member disagreement, [feature importance](docs/extensions/grouped-permutation-importance.md), Shapley values and attention to training rows. |
 | [Unsupervised learning](docs/extensions/unsupervised.md)        | Impute missing values, detect outliers and sample new rows from mixed numerical and categorical data.                                       |
 | [Synthetic data generation](docs/extensions/tabebm.md)          | Generate numerical samples for each class with TabEBM.                                                                                      |
 | [Many-class classification](docs/extensions/many-class.md)      | Split a task that exceeds a model's class limit into smaller classification problems.                                                       |

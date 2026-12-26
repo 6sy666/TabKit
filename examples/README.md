@@ -76,6 +76,7 @@ These scripts run on CPU by default. Change `--model` to repeat the experiment w
 python -m examples.robustness --model Kumo-Small --epsilon 0.15
 python -m examples.semi_supervised --model TabICLv2 --threshold 0.95
 python -m examples.streaming_context --model Kumo-Small
+python -m examples.bayesian_optimization --model Kumo-Small --kind ei
 ```
 
 | Experiment | What changes | What stays fixed |
@@ -83,6 +84,7 @@ python -m examples.streaming_context --model Kumo-Small
 | [Distribution shift and robustness](robustness.py) | Compare clean queries, sensor bias and a single gradient step (FGSM) using [input gradients](../docs/pytorch.md#input-gradients). | The fitted context and training statistics. Perturbations use training standard deviations. |
 | [Semi-supervised classification](semi_supervised.py) | Start with 24 labels. Refit if any pseudo-labels pass the confidence threshold. | The test split, kept separate from the unlabeled pool. |
 | [Streaming regression](streaming_context.py) | Compare fixed, recent and [nearest-neighbor contexts](../docs/inference.md#choose-support-per-query) as the feature–target relationship changes. | The query stream. Only past observations supply labels. |
+| [Bayesian optimization](bayesian_optimization.py) | Choose the next experiment by expected improvement, probability of improvement or a confidence bound. | The initial observations, candidate pool and evaluation budget. |
 
 ## Predictions and network internals
 
@@ -90,7 +92,7 @@ python -m examples.streaming_context --model Kumo-Small
 |---|---|
 | [`python -m examples.regression --model TabICLv2`](regression.py) | MAE in original units after a `log1p` transform and interval coverage when available. |
 | [`python -m examples.conditional --model Kumo-Small`](conditional.py) | Predict different Wine columns, combine distributions and sample values. |
-| [`python -m examples.cached_inference --model Kumo-Small --cache-mode repr`](cached_inference.py) | Fit once, predict three batches and verify [snapshot](../docs/checkpoints.md) reload. Repeat with `--cache-mode kv` to compare memory use. |
+| [`python -m examples.cached_inference --model Kumo-Small --cache-content repr`](cached_inference.py) | Fit once, predict three batches and verify [snapshot](../docs/checkpoints.md) reload. Repeat with `--cache-content kv` to compare memory use. |
 | [`python -m examples.batched_forward --model Kumo-Small`](batched_forward.py) | Raw scores, embeddings and hidden states for Iris and Wine in one batch. |
 | [`python -m examples.input_gradients --model TabICLv2`](input_gradients.py) | The five largest absolute input gradients and their signs for one query. |
 

@@ -65,18 +65,26 @@ class CellEmbedding(FourierCellEmbedding):
     def support_mean(x, ncontext, cache):
         if cache is not None and "mean" in cache:
             return cache["mean"]
-        mean = x[..., :ncontext, :].nanmean(-2, keepdim=True)
+        support = x[..., :ncontext, :]
+        if torch.is_grad_enabled() and support.requires_grad:
+            # A fully missing column has a zero mean and no input gradient.
+            # Filling it before nanmean avoids a zero denominator in backward.
+            support = support.masked_fill(support.isnan().all(-2, keepdim=True), 0.0)
+        mean = support.nanmean(-2, keepdim=True)
         mean = mean.masked_fill(mean.isnan(), 0.0)
         if cache is not None:
             cache["mean"] = mean
         return mean
 
     def forward(self, x, categorical, ncontext, cache, *, out=None):
-        missing = x.isnan()
+        # Every chunk uses the same support statistics, including query-only chunks.
         mean = self.support_mean(x, ncontext, cache)
+        return self.project(x, categorical, self.group_indices(x), out=out, mean=mean)
+
+    def _project_rows(self, x, group, freq, weight, bias, *, out, scratch, mean):
+        missing = x.isnan()
         x = torch.where(missing, mean, x)
-        group = self.group_indices(x)
-        cells = self.project(x, categorical, group, out=out)
+        cells = super()._project_rows(x, group, freq, weight, bias, out=out, scratch=scratch)
         missing_embedding = self.nan_lin(missing[..., group].to(self.nan_lin.weight.dtype))
         if out is not None:
             return cells.add_(missing_embedding)
@@ -215,7 +223,7 @@ class LabelEmbedding(nn.Module):
 
 
 class RowEmbedding(LabelEmbedding):
-    kv_cache_dtype = "native"
+    kv_cache_format = "native"
 
     def __init__(self, config):
         width = config.cell_channels
@@ -223,10 +231,10 @@ class RowEmbedding(LabelEmbedding):
         self.readout_token = nn.Parameter(torch.empty(config.num_readout_tokens, width))
         nn.init.trunc_normal_(self.readout_token, std=0.02)
         self.cell_embedding = CellEmbedding(width)
-        self.kv_cache_dtype = group_setting(config.kv_cache_dtype, "row_embedding")
+        self.kv_cache_format = group_setting(config.kv_cache_format, "row_embedding")
         backend = configured_group_backend(config, "row_embedding", native="sdpa")
         self.col_blocks = nn.ModuleList(
-            ColumnBlock(width, config.preset.num_inducing_points, backend=backend, chunk=config.query_chunk_size)
+            ColumnBlock(width, config.preset.num_inducing_points, backend=backend, chunk=config.attention_chunk_size)
             for _ in range(config.num_embedding_layers)
         )
         rope = Rotary(width // 4)
@@ -237,7 +245,7 @@ class RowEmbedding(LabelEmbedding):
                 QueryScaling(4, width // 4),
                 rope,
                 backend=backend,
-                chunk=config.query_chunk_size,
+                chunk=config.attention_chunk_size,
                 site="kumo.rows.features",
             )
             for _ in self.col_blocks
@@ -278,7 +286,7 @@ class RowEmbedding(LabelEmbedding):
         for i, (col, row) in enumerate(zip(self.col_blocks, self.row_blocks, strict=True)):
             kv, cache["column_attention", i] = prepare_context_kv(
                 workspace.column_projections(col, ntokens),
-                self.kv_cache_dtype,
+                self.kv_cache_format,
                 site=col.output_block.attn.sdpa.site,
             )
             last = i == len(self.col_blocks) - 1
@@ -335,7 +343,7 @@ class RowEmbedding(LabelEmbedding):
                 n,
                 cache,
                 ("column_attention", i),
-                dtype=self.kv_cache_dtype,
+                storage_format=self.kv_cache_format,
                 site=col.output_block.attn.sdpa.site,
             )
             cells = col(features, kv, inplace=workspace is not None).transpose(-2, -3)
@@ -355,7 +363,7 @@ class RowEmbedding(LabelEmbedding):
 
 
 class ICLBlock(LabelEmbedding):
-    kv_cache_dtype = "native"
+    kv_cache_format = "native"
 
     def __init__(self, config):
         width = config.icl_channels
@@ -364,20 +372,20 @@ class ICLBlock(LabelEmbedding):
         heads = config.num_icl_heads
         self.query_kv_heads = config.preset.query_kv_heads
         self.fp8_min_context = config.fp8_min_context
-        self.kv_cache_dtype = group_setting(config.kv_cache_dtype, "icl")
+        self.kv_cache_format = group_setting(config.kv_cache_format, "icl")
         self.layers = nn.ModuleList(
             Block(
                 width,
                 heads,
                 QueryScaling(heads),
                 backend=backend,
-                chunk=config.query_chunk_size,
+                chunk=config.attention_chunk_size,
             )
             for _ in range(config.num_icl_layers)
         )
         self.norm = AutocastRMSNorm(width)
 
-    def forward(self, x, y, cache=None, *, cache_mode="kv"):
+    def forward(self, x, y, cache=None, *, cache_content="kv"):
         n = y.size(-1)
         if n:
             labels = self.embed_labels(y).to(x.dtype)
@@ -411,12 +419,12 @@ class ICLBlock(LabelEmbedding):
                 cache[("query_scale", i)] = query_scale
             kv, query_kv = prepare_context_kv(
                 kv,
-                self.kv_cache_dtype if cache is not None and cache_mode == "kv" else None,
+                self.kv_cache_format if cache is not None and cache_content == "kv" else None,
                 query_heads=self.query_kv_heads,
                 site=layer.attn.sdpa.site,
             )
             if cache is not None:
-                if cache_mode == "repr":
+                if cache_content == "repr":
                     cache[repr_key] = history
                 else:
                     cache[key] = query_kv

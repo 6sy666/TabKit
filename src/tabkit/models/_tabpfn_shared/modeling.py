@@ -73,19 +73,19 @@ class TabPFNTaskMixin(SupportSetPredictionMixin):
     def forward(self, x, y):
         return self.network(x, y, self.task_type)
 
-    def _cache_mode(self, requested):
+    def _cache_content(self, requested):
         if requested not in ("kv", "auto"):
             raise ValueError("This TabPFN generation stores projected key/value pairs")
         return "kv"
 
-    def encode_support(self, support, labels, *, cache_mode="auto"):
+    def encode_support(self, support, labels, *, cache_content="auto"):
         """Accept batch-first inputs and keep the decoder targets beside the native cache."""
-        mode = self._cache_mode(cache_mode)
+        mode = self._cache_content(cache_content)
         options = None
-        if self.config.kv_cache_dtypes:
+        if self.config.kv_cache_formats:
             options = PerformanceOptions(
                 store_icl_repr=mode == "repr",
-                **cache_precision_options(self.config.kv_cache_dtype, support.device),
+                **cache_precision_options(self.config.kv_cache_format, support.device),
             )
         targets = labels.transpose(0, 1).to(support)
         cache = self.network.encode_support(
@@ -100,11 +100,16 @@ class TabPFNTaskMixin(SupportSetPredictionMixin):
         )
         return scores.transpose(0, 1)
 
-    def prepare_support(self, x, y, *, categorical_columns=None, recipe=None):
-        return self._prepare_table(x, y, categorical_columns, recipe)
+    @staticmethod
+    def fitted_support_options(options, *, borrowed):
+        return {**options, "exclusive_network": True}
 
-    def prepare_exclusive_support(self, x, y, *, categorical_columns=None, recipe=None):
-        return self._prepare_table(x, y, categorical_columns, recipe, exclusive=True)
+    def prepare_support(
+        self, x, y, *, categorical_columns=None, recipe=None, exclusive_network=False
+    ):
+        return self._prepare_table(
+            x, y, categorical_columns, recipe, exclusive=exclusive_network
+        )
 
     def prepare_context(
         self, x, y, *, categorical_columns=None, stream_from_cpu=False, recipe=None
@@ -114,7 +119,7 @@ class TabPFNTaskMixin(SupportSetPredictionMixin):
             y,
             categorical_columns,
             recipe,
-            cache_mode="kv",
+            cache_content="kv",
             stream_from_cpu=stream_from_cpu,
         )
 
@@ -126,11 +131,11 @@ class TabPFNTaskMixin(SupportSetPredictionMixin):
         recipe,
         *,
         exclusive=False,
-        cache_mode=None,
+        cache_content=None,
         stream_from_cpu=False,
     ):
         recipe = self._table_recipe(recipe)
-        kind = cache_mode or "support"
+        kind = cache_content or "support"
         if recipe == "official":
             from .official import OfficialContext
 
@@ -140,10 +145,10 @@ class TabPFNTaskMixin(SupportSetPredictionMixin):
                 y,
                 categorical_columns,
                 exclusive=exclusive,
-                cache_mode=cache_mode,
+                cache_content=cache_content,
                 stream_from_cpu=stream_from_cpu,
             )
-            if cache_mode and state.estimator.member_caches is None:
+            if cache_content and state.estimator.member_caches is None:
                 kind = "support"
         elif recipe == "common":
             state = TabPFNContext(
@@ -151,8 +156,8 @@ class TabPFNTaskMixin(SupportSetPredictionMixin):
                 x,
                 y,
                 categorical_columns,
-                cached=cache_mode is not None,
-                cache_mode=cache_mode or "kv",
+                cached=cache_content is not None,
+                cache_content=cache_content or "kv",
                 stream_from_cpu=stream_from_cpu,
             )
         else:

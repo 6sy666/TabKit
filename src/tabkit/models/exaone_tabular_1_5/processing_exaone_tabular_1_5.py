@@ -8,6 +8,7 @@ from ..._cgroup_memory import host_memory_budget
 from ..._projection import projection_enabled
 from ...batching import QueryWindow, query_window_size, request_batch_rows, workspace_budget
 from ...context import CacheBlock, MemberBatchContext, PreparedContext
+from ...modeling_outputs import fitted_tensor_output
 from ...postprocessing import classification_probabilities, mean_members
 from ...preprocessing.columns import categorical_columns
 from ...preprocessing.context import member_context_indices
@@ -37,7 +38,7 @@ class EXAONE15Context(MemberBatchContext):
                 labels=labels if self.count else None, strategy=config.context_sampling,
             )
         size = config.ensemble_group_size
-        self.max_query_group_size = min(config.estimator_batch_size, size)
+        self.max_query_group_size = min(config.member_batch_size, size)
         for index, offset in enumerate(range(0, config.num_estimators, size)):
             ensemble = Ensemble(
                 frame, schema, labels, self.count, config, config.group_views(offset),
@@ -52,8 +53,8 @@ class EXAONE15Context(MemberBatchContext):
         self.member_features = tuple(len(m.order) for group in self.ensembles for m in group.members)
 
     @property
-    def uses_query_windows(self):
-        return self.cache is not None and self.head.config.cache_traversal == "member_first"
+    def supports_query_windows(self):
+        return self.cache is not None
 
     def _compact_cache(self, device, stream_from_cpu):
         # Budget for the resident cache and its copy during pinning or serialization.
@@ -118,7 +119,6 @@ class EXAONE15Context(MemberBatchContext):
                 for layer, tensor in enumerate(state.get(key, ())):
                     yield CacheBlock(component, tensor, members, layer)
 
-    @torch.no_grad()
     def _scores(self, frame):
         device = next(self.head.parameters()).device
         views = [group.transform.apply(frame, device) for group in self.ensembles]
@@ -164,6 +164,13 @@ class EXAONE15Context(MemberBatchContext):
         frame = self.schema.align(query, preserve_tensor=True)
         if not len(frame):
             return np.empty((0, self.count) if self.count else (0,), dtype=np.float32)
+        return self._pool(frame).cpu().numpy()
+
+    def predict_tensor(self, query):
+        frame = self.schema.tensor_query(query)
+        return fitted_tensor_output(self._pool(frame), self.classes)
+
+    def _pool(self, frame):
         scores = self._scores(frame)
         policy = self.head.config.output_policy
         groups = []
@@ -176,8 +183,7 @@ class EXAONE15Context(MemberBatchContext):
                         # Each code word singles out nine classes and pools the rest.
                         codes = member.codes.to(value.device)
                         logits = torch.stack([value, *(next(scores) for _ in range(len(codes) - 1))])
-                        logp = logits.log_softmax(-1)
-                        logp[..., -1] = 0
+                        logp = torch.nn.functional.pad(logits.log_softmax(-1)[..., :-1], (0, 1))
                         picked = logp.gather(2, codes[:, None].expand(-1, len(frame), -1))
                         value = picked.sum(0) / (codes != 9).sum(0)
                     value = value.roll(member.offset, -1)
@@ -191,7 +197,7 @@ class EXAONE15Context(MemberBatchContext):
                 groups.append(mean_members(values, policy.trim_fraction, reducer=policy.member_reducer, kind="mean"))
         # Finish the final staged group before leaving the request.
         next(scores, None)
-        return torch.stack(groups).mean(0).cpu().numpy()
+        return torch.stack(groups).mean(0)
 
     def predict(self, query):
         result = self._run(query)

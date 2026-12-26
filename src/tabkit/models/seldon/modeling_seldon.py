@@ -16,11 +16,13 @@ from torch import Tensor, nn
 
 from ...batching import batch_capacity, chunk_memory_limit, cuda_available_bytes, transformer_workspace_per_token
 from ...fit_offload import FitBuffer, offloading_fit
-from ...context import PreparedContext, icl_cache_mode
+from ...context import PreparedContext, icl_cache_content
 from ...modeling_outputs import FeatureSite
 from ...modeling_utils import TabModel, categorical_mask_for
 from ...nn.attention import configure_attention_layer
 from ...nn._backends import configure_operators
+from ...nn.fourier import fourier_chunk_rows
+from .._tabicl_shared import TABICL_COMPONENTS
 from .configuration_seldon import SeldonConfig
 from .inference import REVISIONS, checkpoint_spec
 
@@ -193,10 +195,18 @@ class SeldonNetwork(nn.Module):
             icl=self.icl_predictor.encode_context(R, y, project_kv=project_kv),
         )
 
-    def _context_steps(self, X: Tensor) -> tuple[int, int, int]:
-        """Plan cell, column and row tiles against the same workspace snapshot."""
+    def _embedding_step(self, x, budget=None):
         from .architecture import FEATURE_GROUP_SIZE
 
+        batch, rows, columns = x.shape
+        # The phase and its paired features are FP32 even under autocast.
+        return fourier_chunk_rows(
+            x.device, rows, batch * columns, frequencies=FEATURE_GROUP_SIZE * self.config.num_frequencies,
+            width=self.config.embed_dim, dtype=torch.float32, budget=budget,
+        )
+
+    def _context_steps(self, X: Tensor) -> tuple[int, int, int]:
+        """Plan cell, column and row tiles against the same workspace snapshot."""
         B, T, H = X.shape
         E, K = self.config.embed_dim, self.row_interactor.num_cls
         cuda = X.device.type
@@ -205,17 +215,12 @@ class SeldonNetwork(nn.Module):
             if torch.is_autocast_enabled(cuda)
             else X.element_size()
         )
-        cell_size = 4 if self.col_embedder.fp32_cells else size
-        cell = (
-            2 * FEATURE_GROUP_SIZE * self.config.num_frequencies * cell_size
-            + 2 * E * size
-        )
         if X.device.type != "cuda" or torch.is_grad_enabled() or torch.compiler.is_compiling():
             return max(T, 1), max(H, 1), max(T, 1)
         budget = min(chunk_memory_limit(X.device), cuda_available_bytes(X.device))
         block = B * transformer_workspace_per_token(E, size)
         return (
-            batch_capacity(T, B * H * cell, budget, balanced=True),
+            self._embedding_step(X, budget),
             batch_capacity(H, T * block, budget, balanced=True),
             batch_capacity(T, (K + H) * block, budget, balanced=True),
         )
@@ -233,7 +238,9 @@ class SeldonNetwork(nn.Module):
 
     def _query_rows(self, x, context, categorical_mask, chunk_size=None):
         mask = categorical_mask_for(x, categorical_mask)
-        if chunk_size is None or x.size(1) <= chunk_size:
+        limit = self._embedding_step(x)
+        chunk_size = limit if chunk_size is None else min(limit, chunk_size)
+        if x.size(1) <= chunk_size:
             return self._represent(x, context, mask)
         return torch.cat(
             [self._represent(part, context, mask) for part in x.split(chunk_size, dim=1)],
@@ -281,6 +288,7 @@ class SeldonNetwork(nn.Module):
 
 
 class SeldonBackbone(TabModel):
+    component_paths = TABICL_COMPONENTS
     supports_input_grad = True
     config_class = SeldonConfig
     uses_categorical_mask = True
@@ -324,7 +332,7 @@ class SeldonBackbone(TabModel):
     def forward(self, x, y, categorical_mask=None):
         """Normalized query representations before the task decoder."""
         return self.network.query_embeddings(
-            x, y, categorical_mask, chunk_size=self.config.query_chunk_size
+            x, y, categorical_mask, chunk_size=self.config.max_query_rows
         )
 
 
@@ -345,21 +353,21 @@ class _SeldonHead(SeldonBackbone):
     def forward(self, x, y, categorical_mask=None):
         return self.network(x, y, categorical_mask=categorical_mask)
 
-    def _cache_mode(self, requested):
+    def _cache_content(self, requested):
         icl = self.network.icl_predictor
         attention = icl.tf_icl.blocks[0].attn
-        return icl_cache_mode(
-            requested, attention.num_heads, icl.kv_heads, kv_dtype=attention.kv_cache_dtype
+        return icl_cache_content(
+            requested, attention.num_heads, icl.kv_heads, kv_format=attention.kv_cache_format
         )
 
-    def encode_support(self, support, labels, categorical_mask=None, *, cache_mode="auto"):
+    def encode_support(self, support, labels, categorical_mask=None, *, cache_content="auto"):
         mask = categorical_mask_for(support, categorical_mask)
-        project_kv = self._cache_mode(cache_mode) == "kv"
+        project_kv = self._cache_content(cache_content) == "kv"
         return mask, self.network.encode_context(support, labels, mask, project_kv=project_kv)
 
     def decode_query(self, query, state):
         mask, context = state
-        return self.network.predict_query(query, context, mask, chunk_size=self.config.query_chunk_size)
+        return self.network.predict_query(query, context, mask, chunk_size=self.config.max_query_rows)
 
     @torch.no_grad()
     def prepare_context(
@@ -370,12 +378,12 @@ class _SeldonHead(SeldonBackbone):
         categorical_columns=None,
         stream_from_cpu=False,
         recipe=None,
-        cache_mode="auto",
+        cache_content="auto",
         max_cache_gb="config",
     ):
         from .processing_seldon import SeldonContext
 
-        mode = self._cache_mode(cache_mode)
+        mode = self._cache_content(cache_content)
         state = SeldonContext(
             self,
             x_context,

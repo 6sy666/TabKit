@@ -84,9 +84,24 @@ def test_configured_capabilities_before_loading_weights():
     model = tk.AutoModel.from_name("TabFM", task="classification", device="cpu")
     with pytest.raises(ValueError, match="forward_numerics"):
         model.check_capabilities("tensor_query", "kv_quantization", strict=True)
-    sdm = model.recipe.replace(forward_numerics="sdm", allow_path_change=True)
+    sdm = model.recipe.for_tensor_query()
+    assert sdm.execution["forward_numerics"] == "sdm"
+    assert sdm.for_tensor_query() is sdm
+    assert not model.check_capabilities("tensor_query")["compatible"]
     assert sdm.check_capabilities("tensor_query", "kv_quantization")["compatible"]
     assert "fp8_attention" in sdm.check_capabilities()["unavailable"]
+
+
+def test_tensor_query_recipe_keeps_member_and_processing_choices():
+    base = tk.AutoModel.from_name(
+        "Lattice", task="regression", num_estimators=3, cache_context=False,
+        preprocessing={"transforms": ("identity", "robust")},
+    ).recipe
+    selected = base.for_tensor_query()
+    assert selected.execution["num_estimators"] == 3
+    assert selected.processing["features"]["backend"] == "torch"
+    assert selected.processing["features"]["transforms"] == ("identity", "robust")
+    selected.build().check_capabilities("tensor_query", strict=True)
 
 
 def test_catalog_imports_and_task_dispatch():
@@ -184,7 +199,7 @@ def test_group_capabilities_and_recipe_constraints_are_discoverable():
     assert not profile["custom_preprocessing"]
     profile["alternate_forward"]["context_options"]["recipe"] = "test"
     for opts in ({"context_options": {"recipe": "common"}}, native["kv_cache_requires"]):
-        recipe = tk.resolve_inference_profile("TabFM", kv_cache_dtype="fp8_per_head", **opts)
+        recipe = tk.resolve_inference_profile("TabFM", kv_cache_format="fp8_per_head", **opts)
         assert recipe["context_options"]["recipe"] == "common"
         assert recipe["forward_numerics"] == "sdm"
 

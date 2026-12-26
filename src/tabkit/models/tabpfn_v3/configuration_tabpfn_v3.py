@@ -5,7 +5,7 @@
 from dataclasses import dataclass, field, fields
 
 from ...nn.attention import FP8ICLConfigMixin
-from .._tabpfn_shared.cache import TABPFN_KV_CACHE_DTYPES
+from .._tabpfn_shared.cache import TABPFN_KV_CACHE_FORMATS
 from .._tabpfn_shared.configuration import TabPFNProcessingConfig
 
 
@@ -79,9 +79,6 @@ class TabPFNV3Config:
     ff_factor: int = 2
     """Feed-forward expansion factor used throughout the model."""
 
-    dropout: float = 0.0
-    """Dropout probability (currently unused, kept for config compatibility)."""
-
     softmax_scaling_mlp_hidden_dim: int = 64
     """Number of hidden units in the MLPs for the SoftmaxScalingMLP layer."""
 
@@ -96,12 +93,10 @@ class TabPFNV3Config:
 
     # ---- Memory-efficient inference ----
     inference_chunk_cells: int = 2048 * 768
-    """Cells per Stage 0-2 chunk during inference, summed over the batch.
+    """Maximum cells per Stage 0-2 inference chunk, summed over the batch.
 
-    Rows per chunk are this divided by the batch size times the column count, so
-    narrower inputs and smaller batches get more rows per chunk.
-    2048 (rows) * 768 (max columns of v3.5) is the size we found to be stable
-    before.
+    CUDA inference can lower this ceiling to fit the operation budget. Rows
+    per chunk depend on the batch size and input column count.
     """
 
     max_batched_estimator_rows: int = 32_768
@@ -159,11 +154,11 @@ class TabPFN3Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
     transform_names = TabPFNProcessingConfig.transform_names + (
         "quantile_uni", "squashing_scaler_default",
     )
-    kv_cache_dtypes = TABPFN_KV_CACHE_DTYPES
+    kv_cache_formats = TABPFN_KV_CACHE_FORMATS
     model_type = "tabpfn_v3"
     architecture: dict = field(default_factory=dict)
     inference_config: dict = field(default_factory=dict)
-    estimator_batch_size: int = 1
+    member_batch_size: int = 1
 
     def table_recipe(self):
         from .inference import release_recipe
@@ -172,8 +167,8 @@ class TabPFN3Config(FP8ICLConfigMixin, TabPFNProcessingConfig):
 
     def __post_init__(self):
         super().__post_init__()
-        if self.estimator_batch_size < 1:
-            raise ValueError("TabPFN-3 requires a positive estimator batch size")
+        if self.member_batch_size < 1:
+            raise ValueError("TabPFN-3 requires a positive member batch size")
 
     def network_config(self):
         keys = {f.name for f in fields(TabPFNV3Config)}

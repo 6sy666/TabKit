@@ -120,7 +120,7 @@ def test_fp8_cache_attends_to_the_stored_precision_during_fit(size, monkeypatch)
     from tabkit.nn.kv_cache import FP8PerHeadTensor
 
     config = KumoConfig(
-        size=size, icl_channels=64, num_icl_layers=2, kv_cache_dtype="fp8_per_head"
+        size=size, icl_channels=64, num_icl_layers=2, kv_cache_format="fp8_per_head"
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(706)
@@ -148,6 +148,35 @@ def test_fp8_cache_attends_to_the_stored_precision_during_fit(size, monkeypatch)
     expected = block(rows, y)
     torch.testing.assert_close(replay, expected)
     torch.testing.assert_close(record_with_queries, expected)
+
+
+def test_chunked_cells_share_support_mean_and_preserve_readout(monkeypatch):
+    from tabkit.models.kumo.layers import CellEmbedding
+    from tabkit.nn import fourier
+
+    layer = CellEmbedding(32)
+    x = torch.randn(2, 11, 5)
+    x[:, ::2, 1] = torch.nan
+    x[:, :7, 3] = torch.nan
+    categorical = torch.tensor([[False, True, False, False, True]]).expand(2, -1)
+    expected = layer(x.requires_grad_(), categorical, 7, None)
+    (grad,) = torch.autograd.grad(expected.sum(), x)
+    assert grad.isfinite().all() and not grad[:, :7, 3].count_nonzero()
+    expected = expected.detach()
+
+    monkeypatch.setattr(fourier, "fourier_chunk_rows", lambda *args, **kwargs: 3)
+    sizes = []
+    layer.nan_lin.register_forward_pre_hook(lambda _, args: sizes.append(args[0].size(-3)))
+    cache = {}
+    workspace = torch.zeros(2, 11, 7, 32)
+    with torch.inference_mode():
+        cells = layer(x, categorical, 7, cache, out=workspace[..., 2:, :])
+        assert sizes == [3, 3, 3, 2]
+        replay = layer(x[:, 7:], categorical, 0, cache)
+    torch.testing.assert_close(cells, expected)
+    torch.testing.assert_close(replay, expected[:, 7:])
+    assert cells.data_ptr() == workspace[..., 2:, :].data_ptr()
+    assert not workspace[..., :2, :].count_nonzero()
 
 
 def test_row_encoder_reuses_one_workspace_across_layers():
@@ -200,8 +229,8 @@ def test_row_block_chunks_projections_and_mlp_in_place(monkeypatch, query_length
     torch.testing.assert_close(workspace[..., query_length:, :], tokens[..., query_length:, :])
 
 
-@pytest.mark.parametrize("kv_dtype", ["native", "fp8_per_head"])
-def test_column_output_chunks_strided_features_with_matching_keys(monkeypatch, kv_dtype):
+@pytest.mark.parametrize("kv_format", ["native", "fp8_per_head"])
+def test_column_output_chunks_strided_features_with_matching_keys(monkeypatch, kv_format):
     from tabkit.models.kumo import layers
     from tabkit.nn.kv_cache import cache_projections
 
@@ -212,7 +241,7 @@ def test_column_output_chunks_strided_features_with_matching_keys(monkeypatch, k
         workspace = torch.randn(2, 9, 6, 32)
         readout = workspace[:, :, :1].clone()
         features = workspace[:, :, 1:].transpose(1, 2)
-        kv = cache_projections(block.projections(features), kv_dtype)
+        kv = cache_projections(block.projections(features), kv_format)
         expected = block(features, kv, inplace=False)
         monkeypatch.setattr(layers, "_block_batch_limit", lambda *_: 3)
         sizes = []
