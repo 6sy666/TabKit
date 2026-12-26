@@ -2,6 +2,21 @@
 
 TabKit's original code is licensed under the [Apache License 2.0](LICENSE). The components listed below retain their upstream terms. The linked files include copyright notices, license texts and, where available, descriptions of the changes made here. Paths inside upstream notices may refer to the original repositories.
 
+## Evaluation audits
+
+TabArena
+
+Copyright 2025-2026 TabArena Maintainers
+
+The audit protocols in [audit.py](src/tabkit/audit.py) and
+[_contamination.py](src/tabkit/_contamination.py) follow
+[TabArena's certification checks](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/certify/checks.py)
+and [column-order audit](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/tools/audit_contamination.py)
+under the [Apache License, Version 2.0](LICENSE). TabKit implements these
+probes for user callbacks and table estimators, adds label-frequency and
+appended-batch controls and requires repeated confirmation across splits.
+See the [upstream notice](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/NOTICE).
+
 ## Prediction extensions
 
 Copyright 2025 Prior Labs GmbH

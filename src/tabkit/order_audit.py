@@ -6,6 +6,7 @@ from numbers import Integral, Real
 import numpy as np
 import pandas as pd
 from sklearn.pipeline import Pipeline
+from sklearn.utils.validation import has_fit_parameter
 
 from . import __version__
 from .ensemble._validation import _check_rows, _estimator_kind, _numbers
@@ -68,22 +69,69 @@ def _shuffle(rng, positions, blocks):
     return order
 
 
-def _predict(estimator, train, labels, query, classes):
-    model = _fresh_clone(estimator)
-    # A cloned Pipeline can still reuse a fitted transform from its disk cache.
-    for step in _estimators(model):
-        if isinstance(step, Pipeline):
-            step.memory = None
-    model.fit(train, labels)
-    if classes is not None:
-        checked = FittedClassifierEnsemble([model])
-        order = _class_order(checked, classes)
-        return checked.predict_proba(query)[:, order]
+def _options(seed, repeats, atol, rtol=0.0):
+    for name, value, minimum in (("repeats", repeats, 1), ("seed", seed, 0)):
+        if isinstance(value, bool) or not isinstance(value, Integral) or value < minimum:
+            raise ValueError(f"{name} must be an integer of at least {minimum}.")
+    for name, value in (("atol", atol), ("rtol", rtol)):
+        if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(float(value)) or value < 0:
+            raise ValueError(f"{name} must be finite and nonnegative.")
+
+
+def _kind(estimator):
+    kind = _estimator_kind(estimator)
+    if kind is None:
+        return "classifier" if callable(getattr(estimator, "predict_proba", None)) else "regressor"
+    if kind not in ("classifier", "regressor"):
+        raise TypeError("Expected a classifier or regressor.")
+    return kind
+
+
+def _tables(X, y, X_query, categorical_columns):
+    _check_support(X, y)
+    if isinstance(X_query, TabTensor) and X_query.support_rows not in (None, 0):
+        raise ValueError("Pass only query rows. The table contains support rows.")
+    if any(np.ma.is_masked(value) for value in (X, y, X_query)):
+        raise ValueError("Features and targets must not contain masked values.")
+    schema, train = TabSchema.fit(X, categorical_columns)
+    query = schema.align(X_query)
+    if not len(query):
+        raise ValueError("Provide at least one query row.")
+    return schema, train, query
+
+
+def _point_prediction(model, query):
     values = model.predict(query)
     _check_rows(query, values)
     if np.ma.is_masked(values) or np.shape(values) != (len(query),):
         raise ValueError("Expected one unmasked point prediction per query row.")
     return _numbers(values, "Predictions").astype(float)
+
+
+def _predict(estimator, train, labels, query, classes, *, named, categorical, groups=None):
+    model = _fresh_clone(estimator)
+    # A cloned Pipeline can still reuse a fitted transform from its disk cache.
+    for step in _estimators(model):
+        if isinstance(step, Pipeline):
+            step.memory = None
+    kwargs = {}
+    if groups is not None and has_fit_parameter(model, "groups"):
+        kwargs["groups"] = groups.copy()
+    if categorical is not None:
+        if not has_fit_parameter(model, "categorical_columns"):
+            raise TypeError("The estimator must accept categorical_columns in fit.")
+        # Positional category flags must follow the feature, even after a permutation.
+        kwargs["categorical_columns"] = (
+            list(categorical) if named else train.columns.get_indexer(categorical).tolist()
+        )
+    if not named:
+        train, query = train.to_numpy(copy=True), query.to_numpy(copy=True)
+    model.fit(train, labels, **kwargs)
+    if classes is not None:
+        checked = FittedClassifierEnsemble([model])
+        order = _class_order(checked, classes)
+        return checked.predict_proba(query)[:, order]
+    return _point_prediction(model, query)
 
 
 def _compare(reference, prediction, atol, rtol):
@@ -106,7 +154,7 @@ def _compare(reference, prediction, atol, rtol):
 
 def audit_prediction_order(
     estimator, X, y, X_query, *, groups=None, query_groups=None, temporal=None,
-    repeats=3, seed=0, atol=1e-6, rtol=1e-5,
+    repeats=3, seed=0, atol=1e-6, rtol=1e-5, categorical_columns=None,
 ):
     """Refit a fresh estimator or feature pipeline on each ordering of a fixed split.
 
@@ -118,38 +166,21 @@ def audit_prediction_order(
     Return a JSON-compatible report. A change on an unshuffled refit takes
     precedence over order sensitivity. See docs/extensions/prediction-order.md.
     """
-    for name, value, minimum in (("repeats", repeats, 1), ("seed", seed, 0)):
-        if isinstance(value, bool) or not isinstance(value, Integral) or value < minimum:
-            raise ValueError(f"{name} must be an integer of at least {minimum}.")
-    for name, value in (("atol", atol), ("rtol", rtol)):
-        if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(float(value)) or value < 0:
-            raise ValueError(f"{name} must be finite and nonnegative.")
+    _options(seed, repeats, atol, rtol)
     if temporal is not None and not isinstance(temporal, (bool, np.bool_)):
         raise TypeError("temporal must be True, False or None.")
     report = dict(
-        protocol="prediction-order-v1", tabkit=__version__, estimator=type(estimator).__name__,
+        protocol="prediction-order-v2", tabkit=__version__, estimator=type(estimator).__name__,
         seed=int(seed), repeats=int(repeats), atol=float(atol), rtol=float(rtol),
         temporal=None if temporal is None else bool(temporal), checks={},
     )
     if temporal:
         return dict(report, status="skipped", reason="temporal_task")
-    _check_support(X, y)
-    if isinstance(X_query, TabTensor) and X_query.support_rows not in (None, 0):
-        raise ValueError("Pass only query rows. The table contains support rows.")
-    if any(np.ma.is_masked(value) for value in (X, y, X_query)):
-        raise ValueError("Features and targets must not contain masked values.")
-    schema, train = TabSchema.fit(X)
-    query = schema.align(X_query)
-    if not len(query):
-        raise ValueError("Provide at least one query row.")
+    schema, train, query = _tables(X, y, X_query, categorical_columns)
     if temporal is None and (_time_axis(train) or _time_axis(query)):
         return dict(report, status="skipped", reason="timestamp_detected")
 
-    kind = _estimator_kind(estimator)
-    if kind is None:
-        kind = "classifier" if hasattr(estimator, "predict_proba") else "regressor"
-    if kind not in ("classifier", "regressor"):
-        raise TypeError("Expected a classifier or regressor.")
+    kind = _kind(estimator)
     if not schema.named:
         # A positional table can still have indexed targets and groups.
         _check_rows(y, groups)
@@ -173,12 +204,13 @@ def audit_prediction_order(
 
     def take(frame, index, features):
         # Keep row identity outside the pipeline, even with duplicate pandas indices.
-        data = frame.iloc[index, features].reset_index(drop=True)
-        return data if schema.named else data.to_numpy(copy=True)
+        return frame.iloc[index, features].reset_index(drop=True)
 
     def predict(tr, te, features):
         values = _predict(
-            estimator, take(train, tr, features), labels[tr], take(query, te, features), classes
+            estimator, take(train, tr, features), labels[tr], take(query, te, features), classes,
+            named=schema.named, categorical=schema.categorical if categorical_columns is not None else None,
+            groups=None if groups is None else np.asarray(groups, dtype=object)[tr],
         )
         restored = np.empty_like(values)
         restored[te] = values
@@ -202,7 +234,14 @@ def audit_prediction_order(
                 checks.setdefault(name, []).append(compare(order))
         if sum(map(bool, blocks.values())) > 1:
             checks.setdefault("joint", []).append(compare(shuffled))
-    flagged = any(result["flagged"] for runs in checks.values() for result in runs)
+    report["flagged_repeats"] = {
+        axis: sum(run["flagged"] for run in runs) for axis, runs in checks.items()
+    }
+    report["flip_only"] = [
+        axis for axis, runs in checks.items()
+        if report["flagged_repeats"][axis] and not any(run["changed_fraction"] for run in runs)
+    ]
+    flagged = any(report["flagged_repeats"].values())
     report["status"] = "sensitive" if flagged else "stable"
     if report["control"]["flagged"]:
         report["status"] = "unstable"

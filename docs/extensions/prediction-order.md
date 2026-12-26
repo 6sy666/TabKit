@@ -35,7 +35,11 @@ only and keep the transform row preserving. External caches, precomputed
 features and target leakage inside a custom transformer are outside this check.
 
 Use matching DataFrames or two positional arrays. Named columns align to the
-training schema. Mark categorical columns with a categorical dtype. The check
+training schema. Mark categorical columns with a categorical dtype. For
+estimators that accept `categorical_columns` in `fit`, you can pass column
+names for frames or positions for arrays. The check remaps positions when
+columns move. Configure positional selectors inside custom pipelines with
+care, since the audit cannot rewrite their definitions. The check
 rebuilds a positional index before each fit and prediction, so keep meaningful
 row attributes in the input columns. It restores query positions even with
 duplicate indices. It never takes query labels. Choose disjoint splits first.
@@ -44,8 +48,9 @@ duplicate indices. It never takes query labels. Choose disjoint splits first.
 
 - Pass `groups=train_ids` and `query_groups=query_ids` to restrict shuffles
   to rows sharing an ID on each side. A side without IDs shuffles as one group.
-  IDs must be complete and aligned with their rows. Group metadata stays
-  outside the model. Singleton groups stay fixed.
+  IDs must be complete and aligned with their rows. Estimators declaring
+  `groups` in `fit` receive the corresponding training IDs for internal
+  splits. Query IDs only restrict shuffles. Singleton groups stay fixed.
 - Set `temporal=True` for any ordered task, including a time split with
   timestamps removed or encoded as anonymous numbers. The whole task is
   skipped before fitting. The default `temporal=None` checks both tables and
@@ -74,6 +79,12 @@ shuffles. Set the estimator's own seed separately.
 | `changed_fraction` | Fraction of query rows where any absolute difference exceeds `atol + rtol * abs(original)` |
 | `argmax_flip_fraction` | Fraction of rows where the highest probability class changes in the common class order. Null for regression |
 | `flagged` | A tolerance violation or an argmax flip, even near a tie |
+
+The report includes `flagged_repeats` per axis. The `flip_only` list marks
+axes where winners changed while probabilities stayed within tolerance.
+Check such ties before interpreting a change. See [evaluation audits](evaluation-audits.md)
+for test-label isolation, batch dependence and the separate comparison of
+prediction errors under different column orders.
 
 `stable` means no sampled check fired. `sensitive` means at least one did.
 If the unchanged control fires, `unstable` takes precedence. Investigate

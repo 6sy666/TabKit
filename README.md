@@ -271,6 +271,7 @@ TabKit's [extensions](docs/extensions/README.md) use the same estimator interfac
 | [Prediction tools](docs/extensions/prediction-tools.md)        | Review labels, measure uncertainty and distill a teacher into a smaller student. |
 | [Context tools](docs/extensions/context-tools.md)              | Sample support rows, explain their influence and compare predictions with paired intervals. |
 | [Prediction order checks](docs/extensions/prediction-order.md) | Rebuild features on a fixed split and measure sensitivity to row and column order. |
+| [Evaluation audits](docs/extensions/evaluation-audits.md) | Check test-label isolation, batch independence and unusual advantages of the published column order. |
 | [Imbalanced classification](docs/extensions/imbalanced-classification.md) | Balance a fixed context budget, optionally fill class shortfalls with SMOTE and restore training class priors. |
 | Decision thresholds | Tune [binary](docs/extensions/binary-decision-threshold.md) or [multiclass](docs/extensions/multiclass-decision-threshold.md) decisions while preserving the original probabilities. |
 | [Monotone prediction](docs/extensions/monotone.md) | Constrain binary probabilities or regression predictions to increase or decrease with selected features. |

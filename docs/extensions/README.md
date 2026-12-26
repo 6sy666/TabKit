@@ -10,6 +10,7 @@ Choose an application below. Each guide includes a runnable example and explains
 | Review labels, report uncertainty or distill a student | [Prediction tools](prediction-tools.md) | Held-out probabilities or point predictions |
 | Sample support, explain deletions or compare predictions | [Context tools](context-tools.md) | Training rows, a cloneable estimator or paired outputs |
 | Check sensitivity to row and column order | [Prediction order checks](prediction-order.md) | Raw training and query features, training labels and a cloneable pipeline |
+| Probe test-label use, batch effects or possible contamination | [Evaluation audits](evaluation-audits.md) | An evaluation callback, a fitted predictor or labeled benchmark splits |
 | Balance a context and restore training class priors | [Imbalanced classification](imbalanced-classification.md) | A labeled training table and a cloneable probability classifier |
 | Enforce monotone feature effects | [Monotone prediction](monotone.md) | A cloneable binary probability classifier or point regressor |
 | Construct prediction sets or intervals | [Conformal prediction](conformal-prediction.md) | A fitted model and separate calibration rows |

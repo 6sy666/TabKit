@@ -55,6 +55,11 @@ from timed evaluation. Pass the raw split to a fresh feature pipeline and keep
 query labels outside it. The batch report records the evaluation version,
 failed tasks, skipped temporal splits and sensitivity by axis.
 
+For [evaluation audits](../docs/extensions/evaluation-audits.md), replace test
+labels at the benchmark input, compare predictions across batches or supply
+multiple labeled splits for the column-order screen. Keep the audit separate
+from model selection and official timing.
+
 The local TALENT and arena runners report `expected_splits`, `imputed_splits`
 and `imputed_fraction` in `run_status.json`. Read them alongside the version
 and protocol in `run.json`. Local failures leave scores missing. The fixed Lite

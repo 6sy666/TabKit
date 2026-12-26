@@ -127,6 +127,31 @@ def test_argmax_flip_inside_numeric_tolerance():
     change = result["checks"]["columns"][0]
     assert change["argmax_flip_fraction"] == 0.5
     assert change["changed_fraction"] == 0 and change["flagged"]
+    assert "columns" in result["flip_only"]
+    assert result["flagged_repeats"]["columns"] == 1
+
+
+def test_remap_categorical_positions_and_fit_groups():
+    received = []
+
+    class Category(FirstColumn):
+        def fit(self, X, y, *, categorical_columns, groups):
+            self.position_, = categorical_columns
+            np.testing.assert_array_equal(X[:, self.position_], y)
+            np.testing.assert_array_equal(y // 2, groups)
+            received.append(self.position_)
+            return self
+
+        def predict(self, X):
+            return X[:, self.position_]
+
+    X = np.array([[0, 10], [1, 13], [2, 11], [3, 15]])
+    result = tk.audit_prediction_order(
+        Category(), X, X[:, 0], X, groups=[0, 0, 1, 1], categorical_columns=[0], repeats=2
+    )
+    assert result["status"] == "stable" and set(received) == {0, 1}
+    with pytest.raises(TypeError, match="categorical_columns"):
+        tk.audit_prediction_order(FirstColumn(), X, X[:, 0], X, categorical_columns=[0])
 
 
 def test_control_drift_is_inconclusive():

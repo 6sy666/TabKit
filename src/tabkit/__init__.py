@@ -47,6 +47,7 @@ _MODULES = {
     "callbacks": ("inference_callback", "InferenceEvent", "MemberOutput"),
     "diagnostics": ("record_inference",),
     "order_audit": ("audit_prediction_order",),
+    "audit": ("audit_test_label_leakage", "audit_batch_independence", "audit_contamination"),
     "distributions": ("PredictiveDistribution", "acquisition_scores"),
     "distillation": ("distill",),
     "explain": ("context_influence",),
