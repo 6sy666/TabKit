@@ -69,7 +69,8 @@ def test_refit_on_raw_rows_within_groups_and_restore_query_order(tmp_path):
     assert report["status"] == "stable"
     assert report["train_missing_fraction"] == pytest.approx(1 / 12)
     assert report["query_missing_fraction"] == pytest.approx(1 / 12)
-    base, control, train, query, columns, joint = observations
+    base, control, train, query, columns, joint, final = observations
+    assert final == base
     assert base == control == [[1, 2, 3, 4], list(raw.columns), [5, 6, 7, 8]]
     assert train == [[3, 4, 1, 2], base[1], base[2]]
     assert query == [base[0], base[1], [7, 8, 5, 6]]
@@ -304,3 +305,37 @@ def test_invalid_batches_create_no_reports(names, version, tmp_path):
     with pytest.raises(ValueError):
         run_order_audit(names, None, version=version, output=tmp_path / "invalid")
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_single_draw_moves_every_possible_position_within_each_group(seed):
+    seen = []
+
+    class Recorder(FirstColumn):
+        def fit(self, X, y):
+            seen.append((X.index.tolist(), X.id.to_numpy(), X.columns.to_numpy()))
+            return self
+
+        def predict(self, X):
+            return X.id
+
+    X = pd.DataFrame({"id": np.arange(9), "a": 1, "b": 2, "c": 3, "d": 4})
+    groups = np.array([1, 0, 1, 2, 1, 1, 0, 1, 1])
+    tk.audit_prediction_order(Recorder(), X, X.id, X, groups=groups, repeats=1, seed=seed)
+    moved = seen[2][1]
+    np.testing.assert_array_equal(groups[moved], groups)
+    np.testing.assert_array_equal(moved != X.id, groups != 2)
+    assert np.all(seen[4][2] != X.columns)
+
+
+def test_late_refit_drift_is_not_order_sensitivity():
+    calls = []
+
+    class Late(FirstColumn):
+        def predict(self, X):
+            calls.append(None)
+            return np.full(len(X), float(len(calls) > 2))
+
+    result = tk.audit_prediction_order(Late(), [[1], [2]], [1, 2], [[3], [4]], repeats=1)
+    assert result["status"] == "unstable"
+    assert result["final_control"]["flagged"] and not result["control"]["flagged"]

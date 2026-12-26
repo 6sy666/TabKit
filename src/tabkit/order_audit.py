@@ -58,11 +58,15 @@ def _blocks(frame, groups):
     return [block for block in np.split(ordered, offsets[:-1]) if len(block) > 1]
 
 
-def _shuffle(rng, positions, blocks):
+def _shuffle(rng, positions, blocks, *, cover):
     order = positions.copy()
     for block in blocks:
-        # Drawing the identity on a small group would give a vacuous check.
         permuted = rng.permutation(block)
+        if cover:
+            # Move every eligible position once, including rare rows in small groups.
+            order[permuted] = np.roll(permuted, 1)
+            continue
+        # Later draws allow multiple cycles and some fixed points.
         while np.array_equal(block, permuted):
             permuted = rng.permutation(block)
         order[block] = permuted
@@ -108,7 +112,7 @@ def _point_prediction(model, query):
     return _numbers(values, "Predictions").astype(float)
 
 
-def _predict(estimator, train, labels, query, classes, *, named, categorical, groups=None):
+def _fit_predictor(estimator, train, labels, classes, *, named, categorical, groups=None):
     model = _fresh_clone(estimator)
     # A cloned Pipeline can still reuse a fitted transform from its disk cache.
     for step in _estimators(model):
@@ -125,13 +129,20 @@ def _predict(estimator, train, labels, query, classes, *, named, categorical, gr
             list(categorical) if named else train.columns.get_indexer(categorical).tolist()
         )
     if not named:
-        train, query = train.to_numpy(copy=True), query.to_numpy(copy=True)
+        train = train.to_numpy(copy=True)
     model.fit(train, labels, **kwargs)
     if classes is not None:
         checked = FittedClassifierEnsemble([model])
         order = _class_order(checked, classes)
-        return checked.predict_proba(query)[:, order]
-    return _point_prediction(model, query)
+
+    def predict(query):
+        if not named:
+            query = query.to_numpy(copy=True)
+        if classes is not None:
+            return checked.predict_proba(query)[:, order]
+        return _point_prediction(model, query)
+
+    return predict
 
 
 def _compare(reference, prediction, atol, rtol):
@@ -170,7 +181,7 @@ def audit_prediction_order(
     if temporal is not None and not isinstance(temporal, (bool, np.bool_)):
         raise TypeError("temporal must be True, False or None.")
     report = dict(
-        protocol="prediction-order-v2", tabkit=__version__, estimator=type(estimator).__name__,
+        protocol="prediction-order-v3", tabkit=__version__, estimator=type(estimator).__name__,
         seed=int(seed), repeats=int(repeats), atol=float(atol), rtol=float(rtol),
         temporal=None if temporal is None else bool(temporal), checks={},
     )
@@ -207,11 +218,12 @@ def audit_prediction_order(
         return frame.iloc[index, features].reset_index(drop=True)
 
     def predict(tr, te, features):
-        values = _predict(
-            estimator, take(train, tr, features), labels[tr], take(query, te, features), classes,
+        fitted = _fit_predictor(
+            estimator, take(train, tr, features), labels[tr], classes,
             named=schema.named, categorical=schema.categorical if categorical_columns is not None else None,
             groups=None if groups is None else np.asarray(groups, dtype=object)[tr],
         )
+        values = fitted(take(query, te, features))
         restored = np.empty_like(values)
         restored[te] = values
         return restored
@@ -225,15 +237,16 @@ def audit_prediction_order(
 
     report["control"] = compare(original)
     checks = report["checks"]
-    for _ in range(repeats):
+    for repeat in range(repeats):
         shuffled = list(original)
         for i, (name, parts) in enumerate(blocks.items()):
             if parts:
                 order = list(original)
-                order[i] = shuffled[i] = _shuffle(rng, original[i], parts)
+                order[i] = shuffled[i] = _shuffle(rng, original[i], parts, cover=repeat == 0)
                 checks.setdefault(name, []).append(compare(order))
         if sum(map(bool, blocks.values())) > 1:
             checks.setdefault("joint", []).append(compare(shuffled))
+    report["final_control"] = compare(original)
     report["flagged_repeats"] = {
         axis: sum(run["flagged"] for run in runs) for axis, runs in checks.items()
     }
@@ -243,6 +256,6 @@ def audit_prediction_order(
     ]
     flagged = any(report["flagged_repeats"].values())
     report["status"] = "sensitive" if flagged else "stable"
-    if report["control"]["flagged"]:
+    if report["control"]["flagged"] or report["final_control"]["flagged"]:
         report["status"] = "unstable"
     return report

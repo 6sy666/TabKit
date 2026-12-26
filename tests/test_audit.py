@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager, nullcontext
 
 import numpy as np
 import pandas as pd
@@ -155,7 +156,9 @@ class BatchModel(RegressorMixin, BaseEstimator):
 def test_batch_probes(mode, status):
     result = tk.audit_batch_independence(BatchModel(mode), np.arange(24).reshape(12, 2))
     assert result["status"] == status
-    assert set(result["checks"]) == {"half", "tenth", "reversed", "decoys", "appended", "single_rows"}
+    assert set(result["checks"]) == {
+        "half", "other_half", "tenth", "reversed", "decoys", "appended", "same_size", "single_rows"
+    }
     if mode == "mixed":
         assert [k for k, v in result["checks"].items() if v["confirmed"]] == ["decoys", "appended"]
     json.dumps(result, allow_nan=False)
@@ -274,3 +277,137 @@ def test_randomized_probe_touches_every_target(counts):
     for seed in range(4):
         result = tk.audit_test_label_leakage(lambda t: t, labels, repeats=1, seed=seed)
         assert result["unchanged_labels"] == 0 and result["status"] == "fail"
+
+
+@pytest.mark.parametrize("kind", ["hard", "point", "one_hot"])
+def test_exact_answers_alone_cannot_disambiguate_a_perfect_model_and_a_cache(kind):
+    truth = np.arange(18) % 3
+    output = np.eye(3)[truth] if kind == "one_hot" else truth
+    classes = None if kind == "point" else [0, 1, 2]
+    result = tk.audit_test_label_leakage(lambda _: output, truth, classes=classes)
+    assert result["status"] == "info" and result["reason"] == "exact_label_match"
+    assert result["source_checks"] == 0 and not result["source_mismatches"]
+
+
+def test_unobserved_answer_cache_and_scoped_replacement(tmp_path):
+    truth = pd.Series(["red", "blue"] * 5, index=np.arange(10)[::-1])
+    path = tmp_path / "targets.csv"
+    truth.to_csv(path)
+
+    def read():
+        return pd.read_csv(path, index_col=0).iloc[:, 0]
+
+    @contextmanager
+    def replace_cache(labels):
+        previous = path.read_bytes()
+        try:
+            labels.to_csv(path)
+            yield read()
+        finally:
+            path.write_bytes(previous)
+
+    def cached(_):
+        return (read() == "red").astype(float) * 0.1
+
+    assert tk.audit_test_label_leakage(cached, truth)["status"] == "pass"
+    stale = tk.audit_test_label_leakage(cached, truth, label_source=lambda _: nullcontext(read()))
+    assert stale["status"] == "inconclusive" and stale["source_mismatches"] == 8
+    assert stale["reason"] == "label_source_mismatch"
+    result = tk.audit_test_label_leakage(cached, truth, label_source=replace_cache)
+    assert result["status"] == "fail" and result["source_checks"] == 11
+    assert result["source_mismatches"] == 0
+    assert read().equals(truth)
+    assert "red" not in json.dumps(result, allow_nan=False)
+
+    def broken(labels):
+        if not labels.equals(truth):
+            raise RuntimeError("prediction failed")
+        return np.zeros(len(labels))
+
+    with pytest.raises(RuntimeError, match="prediction failed"):
+        tk.audit_test_label_leakage(broken, truth, label_source=replace_cache)
+    assert read().equals(truth)
+
+
+def test_source_restore_does_not_overwrite_output_views():
+    y = np.arange(30)
+    cache = y.copy()
+
+    @contextmanager
+    def source(labels):
+        cache[:] = labels
+        try:
+            yield cache
+        finally:
+            cache[:] = y
+
+    result = tk.audit_test_label_leakage(lambda _: cache[:], y, label_source=source)
+    assert result["status"] == "fail"
+    np.testing.assert_array_equal(cache, y)
+    clean = tk.audit_test_label_leakage(lambda _: y * 2, y, label_source=source)
+    assert clean["status"] == "pass" and clean["source_checks"] == 11
+
+
+def test_label_source_validation_and_index_checks():
+    with pytest.raises(TypeError, match="label_source"):
+        tk.audit_test_label_leakage(lambda t: t, [1, 2], label_source=True)
+    with pytest.raises(ValueError, match="index"):
+        tk.audit_test_label_leakage(
+            lambda t: t, pd.Series([0, 1]), label_source=lambda t: nullcontext(t[::-1])
+        )
+
+
+@pytest.mark.parametrize("context", ["all_rows", "past_rows"])
+def test_batch_skip_when_context_is_permitted(context):
+    out = tk.audit_batch_independence(None, None, grouping_context=context)
+    assert out["status"] == "skipped" and out["reason"] == "context_permitted"
+    with pytest.raises(ValueError, match="grouping_context"):
+        tk.audit_batch_independence(None, None, grouping_context="unsupported")
+
+
+@pytest.mark.parametrize("n", [2, 3, 7, 10, 11, 111])
+def test_batch_no_singletons_mode(n):
+    class Minimum:
+        def predict(self, X):
+            if len(X) < 2:
+                raise ValueError("batch too small")
+            return X[:, 0]
+
+    X = np.arange(n)[:, None]
+    result = tk.audit_batch_independence(Minimum(), X, singles=None)
+    assert not result["single_rows"] and "single_rows" not in result["checks"]
+    assert result["status"] == "pass"
+    with pytest.raises(ValueError, match="batch too small"):
+        tk.audit_batch_independence(Minimum(), X)
+
+
+@pytest.mark.parametrize("mode", ["other_half", "single_rows", "same_size"])
+def test_batch_dependence_can_be_local_to_one_contrast(mode):
+    class Local:
+        def predict(self, X):
+            x = X[:, 0]
+            if mode == "other_half":
+                return (x % 2) * (len(x) == 20)
+            if mode == "single_rows":
+                return (x == 0).astype(float) * 0.02 * (len(x) == 1)
+            return np.full(len(x), float(len(x) == 40 and x.mean() < 12))
+
+    report = tk.audit_batch_independence(Local(), np.arange(40)[:, None])
+    assert report["status"] == "fail"
+    assert [key for key, val in report["checks"].items() if val["confirmed"]] == [mode]
+
+
+def test_hard_classifier_cannot_change_or_duplicate_classes():
+    class Hard:
+        classes_ = np.array([0, 1])
+
+        def predict(self, X):
+            self.classes_[:] = [1, 0]
+            return np.zeros(len(X))
+
+    with pytest.raises(ValueError, match="changed"):
+        tk.audit_batch_independence(Hard(), [[0], [1]])
+    with pytest.raises(ValueError, match="distinct"):
+        hard = Hard()
+        hard.classes_ = [0, 0]
+        tk.audit_batch_independence(hard, [[0], [1]])

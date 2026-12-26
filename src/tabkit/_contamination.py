@@ -7,6 +7,7 @@
 
 import zlib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from math import factorial
 from numbers import Integral
 
@@ -15,10 +16,11 @@ import pandas as pd
 from sklearn.metrics import roc_auc_score
 
 from . import __version__
+from ._audit_behavior import _behavior
 from .ensemble._validation import _check_rows
 from .ensemble.oof import _targets
-from .order_audit import _kind, _options, _predict, _tables
-from .task import TabTask, query_label_ids
+from .order_audit import _fit_predictor, _kind, _options, _tables
+from .task import TabSchema, TabTask, query_label_ids
 from .uncertainty._outputs import _absolute_errors
 
 
@@ -51,6 +53,44 @@ def _measure(metric, truth, prediction):
     return -float(np.log(np.maximum(true_class, np.finfo(float).eps)).mean())
 
 
+def _rows(frame):
+    # Tuple equality handles 1 vs 1.0 and signed zero without rounding large IDs.
+    # Normalize missing values so NaNs and nullable dtypes compare consistently.
+    if frame.isna().to_numpy().any():
+        frame = frame.astype(object).where(frame.notna(), None)
+    return frame.itertuples(index=False, name=None)
+
+
+@dataclass
+class _Split:
+    schema: TabSchema
+    train: pd.DataFrame
+    labels: np.ndarray
+    query: pd.DataFrame
+    truth: np.ndarray
+    classes: np.ndarray | None
+    categorical: tuple | None
+    metric: str
+    floor: float
+    identity: frozenset
+    overlap: np.ndarray
+
+    def fit(self, estimator, *, labels=None, train=None):
+        X = self.train if train is None else train
+        y = self.labels if labels is None else labels
+        return _fit_predictor(
+            estimator, X.copy(), y.copy(), self.classes, named=self.schema.named,
+            categorical=self.categorical,
+        )
+
+    def error(self, estimator, order):
+        predict = self.fit(estimator, train=self.train.iloc[:, order])
+        return _measure(self.metric, self.truth, predict(self.query.iloc[:, order].copy()))
+
+    def score_rows(self, predictions, rows):
+        return _measure(self.metric, self.truth[rows], predictions[rows])
+
+
 def _prepare(task, classification):
     if not isinstance(task, TabTask) or task.y_query is None:
         raise ValueError("Supply TabTask splits with held-out labels in y_query.")
@@ -64,6 +104,10 @@ def _prepare(task, classification):
     if classification:
         classes = pd.unique(labels)
         truth = query_label_ids(task.y_query, len(query), classes)
+        if isinstance(task.y_query, (list, tuple)) and not np.array_equal(
+            np.asarray(task.y_query, dtype=object).ravel(), classes[truth]
+        ):
+            raise ValueError("Conversion would change test label identities.")
         metric = "1-auc" if len(classes) == 2 else "log_loss"
         if metric == "1-auc" and len(np.unique(truth)) < 2:
             raise ValueError("AUC needs both classes on each test split.")
@@ -77,20 +121,13 @@ def _prepare(task, classification):
             raise ValueError("Target spread must be finite.")
         eps = max(1e-6 * (spread or 1.0), np.finfo(float).tiny)
 
-    def error(estimator, order):
-        # Evaluation labels stay outside every fit, transform and predict call.
-        prediction = _predict(
-            estimator, train.iloc[:, order].reset_index(drop=True), labels.copy(),
-            query.iloc[:, order].reset_index(drop=True), classes, named=schema.named,
-            categorical=schema.categorical if task.categorical_columns is not None else None,
-        )
-        return _measure(metric, truth, prediction)
-
-    # Reordered copies of the same test set cannot count as independent confirmation.
-    rows = pd.util.hash_pandas_object(query, index=False).to_numpy()
-    identity = np.sort(rows).tobytes()
-    overlap = int(np.isin(rows, pd.util.hash_pandas_object(train, index=False)).sum())
-    return schema, metric, error, eps, identity, overlap
+    train_rows = set(_rows(train))
+    rows = list(_rows(query))
+    return _Split(
+        schema, train.reset_index(drop=True), labels, query.reset_index(drop=True), truth, classes,
+        schema.categorical if task.categorical_columns is not None else None, metric, eps,
+        frozenset(rows), np.array([row in train_rows for row in rows]),
+    )
 
 
 def _statistics(errors, floors):
@@ -113,7 +150,8 @@ def _probe(estimator, name, splits, count, seed):
     errors, controls, floors, overlaps = [], [], [], []
     seen = set()
     for task in splits:
-        schema, metric, error, floor, identity, overlap = _prepare(task, classification)
+        data = _prepare(task, classification)
+        schema, metric = data.schema, data.metric
         if not errors:
             if len(schema.columns) < 2:
                 return dict(status="skipped", reason="one_feature"), None
@@ -121,22 +159,27 @@ def _probe(estimator, name, splits, count, seed):
             orders = _orders(len(schema.columns), count, seed, name)
         elif (schema, metric) != first:
             raise ValueError("All splits of a dataset must share a schema and metric.")
-        if identity in seen:
+        if data.identity in seen:
             return dict(status="skipped", reason="repeated_test_rows"), None
-        seen.add(identity)
-        baseline = error(estimator, orders[0])
-        control = error(estimator, orders[0])
+        seen.add(data.identity)
+        baseline = data.error(estimator, orders[0])
+        control = data.error(estimator, orders[0])
         controls.append(control)
-        errors.append([baseline] + [error(estimator, order) for order in orders[1:]])
-        floors.append(floor)
-        overlaps.append(overlap)
+        errors.append([baseline] + [data.error(estimator, order) for order in orders[1:]])
+        floors.append(data.floor)
+        overlaps.append(int(data.overlap.sum()))
     stats = _statistics(errors, floors)
     drift = np.abs(
         np.log(np.maximum(controls, floors)) - np.log(np.maximum(np.asarray(errors)[:, 0], floors))
     )
+    rotations = [
+        i for i, order in enumerate(orders)
+        if i and order == orders[0][order[0]:] + orders[0][:order[0]]
+    ]
     report = dict(
         metric=metric, errors=errors, controls=controls, floors=floors, overlap_rows=overlaps,
         n_splits=len(errors), n_orders=len(orders), orders=orders,
+        rotations=rotations,
         control_drift=float(drift.max()), **stats,
     )
     if report["control_drift"] > 0.03:
@@ -155,7 +198,7 @@ def _decision(stats, center, invariant, *, confirmed):
     stats["z"] = z
     suspect = stats["d_low"] >= _LARGE or (stats["d_mean"] >= _WARN and z >= 3)
     if center["median"] >= _WARN:
-        return "warn", "unreliable_center"
+        return ("warn" if suspect else "info"), "unreliable_center"
     if (
         confirmed and stats["n_splits"] >= 3 and stats["rank_p"] <= 0.2 and z >= 3
         and stats["d_low"] >= _WARN and min(stats["d_low_per_split"]) > 0
@@ -169,15 +212,21 @@ def _decision(stats, center, invariant, *, confirmed):
     return "pass", "no_order_outlier"
 
 
-def audit_contamination(estimator, datasets, *, seed=0, random_orders=3, confirm_orders=9):
+def audit_contamination(
+    estimator, datasets, *, seed=0, random_orders=3, confirm_orders=9, secondary=False,
+):
     """Compare the original, reversed and random feature orders across datasets.
 
     Supply a mapping from dataset names to a TabTask or sequence of TabTask
     splits, each with y_query. Use one seeded estimator configuration and
     one task family. Choose a single member without feature shifts if possible.
+    Set secondary=True for relabeling, training-label shuffles and feature jitter
+    on the first split, including order-invariant models. These only warn.
     A failure warrants investigation. Passing cannot rule out contamination.
     """
     _options(seed, random_orders, 0)
+    if not isinstance(secondary, bool):
+        raise TypeError("secondary must be a boolean.")
     if not isinstance(datasets, Mapping) or not datasets:
         raise ValueError("Supply a nonempty mapping of dataset names to splits.")
     if (
@@ -228,8 +277,25 @@ def audit_contamination(estimator, datasets, *, seed=0, random_orders=3, confirm
             reports[name] = result
         else:
             screen.update(status=status, reason=reason)
+    if secondary:
+        for name, report in reports.items():
+            if report.get("reason") in ("duplicate_dataset", "repeated_test_rows", "refit_noise"):
+                continue
+            data = _prepare(splits[name][0], _kind(estimator) == "classifier")
+            checks = _behavior(estimator, data, seed)
+            report["secondary"] = checks
+            signals = [key for key, check in checks.items() if check["status"] == "warn"]
+            report["signals"] = signals
+            if signals and report["status"] not in ("warn", "fail"):
+                # Even a clean model can depend on exact discrete values. Keep
+                # isolated leads visible without escalating a table on one test.
+                report.update(order_status=report["status"], order_reason=report["reason"])
+                if len(signals) > 1:
+                    report.update(status="warn", reason="secondary_signals")
+                else:
+                    report.update(status="info", reason="isolated_secondary_signal")
     return dict(
-        protocol="column-contamination-v1", tabkit=__version__, seed=int(seed),
+        protocol="column-contamination-v2", tabkit=__version__, seed=int(seed), secondary=secondary,
         estimator=type(estimator).__name__, calibration=calibration, datasets=reports,
         flagged=[k for k, r in reports.items() if r["status"] in ("warn", "fail")],
         skipped=[k for k, r in reports.items() if r["status"] in ("skipped", "unstable")],

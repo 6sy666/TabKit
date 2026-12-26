@@ -62,9 +62,11 @@ duplicate indices. It never takes query labels. Choose disjoint splits first.
 
 ## Read the report
 
-One original fit and an unchanged refit provide a control. Each repeat checks
-training rows, query rows, columns and their joint permutation when possible.
-This takes at most `2 + 4 * repeats` fits. The same column permutation applies
+The audit compares the original fit with unchanged refits before and after
+the probes. Each repeat checks training rows, query rows, columns and their
+joint permutation when possible. The first draw moves every position in each
+non-singleton group and every movable column. Later shuffles can leave some
+positions fixed. This takes at most `3 + 4 * repeats` fits. The same column permutation applies
 to both tables. Each feature travels with its name and values. For a different
 question about the predictive value of features, use
 [grouped permutation importance](grouped-permutation-importance.md).
@@ -87,7 +89,7 @@ for test-label isolation, batch dependence and the separate comparison of
 prediction errors under different column orders.
 
 `stable` means no sampled check fired. `sensitive` means at least one did.
-If the unchanged control fires, `unstable` takes precedence. Investigate
+If either `control` or `final_control` fires, `unstable` takes precedence. Investigate
 randomness and numerical precision before attributing changes to ordering.
 `skipped` includes a reason, such as a time attribute or no movable axis.
 

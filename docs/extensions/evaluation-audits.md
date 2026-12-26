@@ -9,7 +9,7 @@ for investigation and reserve new data for measuring any changes you make.
 | [Does presentation order matter?](prediction-order.md) | Training rows, query rows and columns, separately and together | An unfitted estimator, training data and query features |
 | [Can test labels reach predictions?](#replace-test-labels) | Labels at the evaluation entry point | A callback that reruns the evaluation |
 | [Can neighboring queries change a prediction?](#check-batch-independence) | The composition and order of a batch | A fitted model and query features |
-| [Does the published column order give unusual performance?](#screen-for-contamination) | Feature order, jointly for training and test data | A cloneable estimator and labeled splits of several datasets |
+| [Does the model show signs of memorization?](#screen-for-contamination) | Feature order and, optionally, training labels and query features | A cloneable estimator and labeled splits of several datasets |
 
 The examples run on CPU with the base installation. Use fixed model seeds.
 The audit seed controls the interventions, independently of model randomness.
@@ -63,6 +63,45 @@ Set `change_marginal=False` for a permutation-only check. Constant labels
 give a skipped result. With three shuffles and the frequency probe, the
 callback runs eleven times, including three unmodified runs.
 
+### Check a separate label source
+
+If the evaluation uses a cache, inject the replacement at the cache boundary
+as well. Use a disposable store or a temporary directory for each call.
+`label_source(labels)` opens a context, installs the supplied values and
+yields what the evaluation's loader actually reads. Keep it active through
+prediction. Restore the original binding even if the evaluation fails.
+
+```python
+from contextlib import contextmanager
+from unittest.mock import patch
+
+cache = {"target": truth.copy()}
+
+def load_targets():
+    return cache["target"].copy()
+
+@contextmanager
+def replace_cache(values):
+    with patch.dict(cache, target=values):
+        yield load_targets()
+
+def positive_control(_):
+    # Deliberately read the answer key from the second input path.
+    return load_targets().to_numpy()
+
+check = tk.audit_test_label_leakage(positive_control, truth, label_source=replace_cache)
+assert check["status"] == "fail"
+assert check["source_checks"] == 11 and check["source_mismatches"] == 0
+```
+
+Read back through the real loader. Echoing the supplied values bypasses the
+check. Run in isolation when replacing process-wide bindings. TabKit neither
+scans files nor clears caches. A stale read makes the verdict `inconclusive`.
+An unchanged exact copy of all targets, including one-hot answers, gets
+`info`. A perfect predictor can produce the same output. A separate, unobserved
+source can still affect a prediction without reproducing the target exactly.
+Inspect external data, cached predictions and fitted state independently.
+
 ## Check batch independence
 
 ```python
@@ -71,17 +110,23 @@ batch = tk.audit_batch_independence(fitted, query, singles=5, seed=7)
 print(batch["status"], batch["checks"]["decoys"])
 ```
 
-The probes compare a full batch with reversed rows, alternate rows, every
-tenth row and individual predictions on evenly spaced queries. Decoys
+The probes compare a full batch with reversed rows, both alternating halves,
+every tenth row and individual predictions on evenly spaced queries. Decoys
 independently shuffle each feature and double the batch size. One probe
 mixes decoys into the batch. A second appends them so each original row
-keeps its position. Only predictions on the original rows are compared.
+keeps its position. The `same_size` probe keeps each half in place in turn
+and fills the other positions with copies of one retained row. This changes
+feature frequencies without changing batch size. Only retained predictions
+are compared. The singleton probe reports the largest individual distance.
 
 Use a fitted probability classifier, a label predictor with `classes_`, or
 a point regressor. The check uses the same predictor throughout. Pass a
 disposable copy if prediction changes state. A predictor that legitimately
-uses other queries can fail this test. Interpret that result against the
-benchmark's transduction rules. Use `temporal=True` to skip ordered tasks
+uses other queries can fail this test. Set `grouping_context="all_rows"` or
+`"past_rows"` to skip this check when a task explicitly allows such context.
+Audit group or time boundaries separately. If the model requires at least
+two queries, `singles=None` omits calls with just one row. Errors from the
+remaining calls still propagate. Use `temporal=True` to skip ordered tasks
 and test their information boundaries in a chronological evaluation.
 Automatic timestamp detection has the [same limits as the order check](prediction-order.md#respect-groups-and-time).
 
@@ -100,6 +145,8 @@ effects. Inspect both the absolute floor and the measured repeat noise.
 | `unstable` | Even unchanged controls exceeded a floor. Check state, randomness and numerical precision first. |
 | `fail` | The same probe exceeded the mean floor and three times the repeat noise twice. |
 | `warn` | A change was localized or did not repeat consistently. Inspect the affected probe. |
+| `inconclusive` | The label source returned unexpected values. Inspect the loader and rerun. |
+| `info` | Unchanged predictions reproduced the target values exactly. Review provenance. |
 | `pass` | No sampled contrast exceeded its limits. |
 | `skipped` | No usable comparison. Check the reason. |
 
@@ -158,7 +205,8 @@ Use non-sensitive dataset names, since the report includes the names.
 3. Require five usable tables. Use a metric-specific center with five
    tables of that kind, otherwise the pooled center. Scale deviations from
    the median by 1.4826 times the median absolute deviation, floored at 0.03.
-   A median of 0.12 or more triggers a warning about the comparison pool.
+   A median of 0.12 or more makes the comparison pool unreliable. Only
+   suspect tables receive a warning. Other tables receive information.
 4. Recheck a table on all supplied splits with up to nine random orders
    when `d_low` reaches 0.25 or when `d_mean` reaches 0.12 and is at least
    three scaled deviations above the center. Inspect `screen` in the
@@ -167,7 +215,9 @@ Use non-sensitive dataset names, since the report includes the names.
    most 0.2, a deviation of at least three, `d_low` at least 0.12 and
    positive lower quartiles on every split. Exact train/test feature
    matches block promotion to failure. Check `overlap_rows` separately.
-   Duplicate test sets cannot supply extra confirmations.
+   Duplicate test sets cannot supply extra confirmations. Reordering or
+   repeating rows does not change the set of distinct query features.
+   `rotations` lists the indices of cyclic column shifts in `orders`.
 
 A large signal with insufficient confirmation can produce `warn`.
 An initial advantage that disappears gets `info`, as do low-power runs
@@ -177,13 +227,58 @@ too few orders for the rank cutoff. A failure is a lead for reviewing
 pretraining provenance. A curated order can help a legitimate model.
 Memorization independent of column order can pass unnoticed.
 
+### Probe behavior independently of column order
+
+Pass `secondary=True` to run three additional checks on the first split of
+each eligible table, including tables with a weak order signal. This costs
+up to nine extra fits of the audited estimator and one local reference fit
+per table. Use exchangeable diagnostic data. Negating training targets and
+perturbing numeric inputs must be meaningful for the chosen estimator.
+
+```python
+review = tk.audit_contamination(Ridge(), tables, seed=7, secondary=True)
+row = review["datasets"]["example-0"]
+print(row["signals"], row["secondary"]["shuffled"])
+```
+
+| Check | Intervention | Signal |
+|---|---|---|
+| `labels` | Cycle class names or negate regression targets in training | Predictions still track the original labels |
+| `shuffled` | Refit with five permutations of the training labels | Much of the original predictive skill remains |
+| `jitter` | Twice add Gaussian noise at 1% of each training standard deviation to numeric query features | Error rises much faster than for a local histogram gradient boosting model |
+
+Only scoring uses held-out targets. Exclude exact training copies from
+behavioral scores. Skip these checks with fewer than 30 remaining rows,
+constant targets or excessive refit noise. The noise probe also skips tasks
+without an eligible numeric feature. Mark integer category codes explicitly.
+The reference learns categories and drops constant or empty columns on
+training rows. The audited estimator keeps those columns.
+
+The shuffle score uses binary AUC, multiclass accuracy or regression R².
+Both the original score and mean shuffled score must beat chance by more
+than 0.1. At least four shuffles must clear that margin and the mean must
+retain over half the original gain. When the majority rate leaves too
+little room for an accuracy margin and each observed class occurs at least
+twice, the affected check uses balanced accuracy with uniform chance.
+
+An isolated signal can arise from lucky correlations or a legitimate
+discrete feature that noise destroys. Inspect `secondary` and `signals`
+even on an `info` result. Two or more signals can raise a table to `warn`.
+They cannot cause a `fail`. If the table status changes, `order_status`
+and `order_reason` retain the original decision. A model that adapts to
+relabeled training targets and tolerates feature noise can evade these
+checks. Confirm suspected overlap against the training data and manifests.
+
 ## Sources
 
 These checks follow TabArena's [certification checks](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/certify/checks.py),
-[prediction distances](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/certify/probe.py)
+[prediction distances](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/certify/probe.py),
+[behavioral checks](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/tools/audit_system.py)
 and [contamination audit](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/tools/audit_contamination.py).
-TabKit adds frequency perturbations, appended decoys, repeated contrasts
-and stricter confirmation requirements. These reports do not issue a
-TabArena certificate.
+TabKit adds frequency perturbations, scoped label replacement, extra batch
+contrasts and stricter confirmation requirements. TabArena can warn on a
+single behavioral signal. TabKit retains that warning on the individual
+check and asks for corroboration at the table level. These reports do not
+issue a TabArena certificate.
 
 [All extensions](README.md)

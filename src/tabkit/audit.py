@@ -103,20 +103,24 @@ def _label_probes(ids, rng, repeats, change_marginal):
 
 def audit_test_label_leakage(
     run, y_test, *, classes=None, repeats=3, seed=0, atol=1e-6, change_marginal=True,
+    label_source=None,
 ):
     """Rerun an evaluation with only its test targets changed.
 
     run(test_labels) must rebuild the real evaluation from its input boundary
     and return predictions in the original row order, before scoring. Supply
     classes for a probability matrix or hard labels. A numeric vector without
-    classes denotes regression. The audit only sees access via replaced labels.
+    classes denotes regression. For a separate cache or loader, label_source(labels)
+    must open an isolated context and yield the labels read back from it.
     """
     _options(seed, repeats, atol)
     if not callable(run):
         raise TypeError("Supply an evaluation callback that takes test labels.")
+    if label_source is not None and not callable(label_source):
+        raise TypeError("label_source must provide a context manager for each run.")
     if not isinstance(change_marginal, bool):
         raise TypeError("change_marginal must be a boolean.")
-    values = label_vector(y_test, "Test labels")
+    values = label_vector(y_test, "Test labels").copy()
     if isinstance(y_test, pd.Series):
         if not y_test.index.is_unique:
             raise ValueError("Test labels need a unique row index.")
@@ -124,21 +128,22 @@ def audit_test_label_leakage(
         y_test = np.asarray(y_test)
         if not np.array_equal(values, y_test):
             raise ValueError("Conversion would change test label identities.")
+    y_test = y_test.copy()
     if y_test.dtype.kind in "iuf":
         _numbers(y_test, "Test labels")
     if classes is not None:
         classes = label_vector(classes, "Classes").copy()
     report = dict(
-        protocol="test-label-v1", tabkit=__version__, seed=int(seed), change_marginal=change_marginal,
+        protocol="test-label-v2", tabkit=__version__, seed=int(seed), change_marginal=change_marginal,
         repeats=int(repeats), rows=len(values), atol=float(atol),
+        source_checks=0, source_mismatches=0,
     )
     ids = pd.factorize(values)[0]
     if not ids.any():
         return dict(report, status="skipped", reason="constant_labels")
 
-    def evaluate(labels):
+    def unpack(output):
         nonlocal classes
-        output = run(labels.copy())
         if isinstance(output, ClassificationPrediction):
             if np.ma.is_masked(output.classes) or np.ma.is_masked(output.probabilities):
                 raise ValueError("Classification predictions must not be masked.")
@@ -160,6 +165,19 @@ def audit_test_label_leakage(
         if np.ma.is_masked(output) or np.shape(output) != (len(values),):
             raise ValueError("Return one point per row or specify classes for a probability matrix.")
         return _numbers(output, "Predictions").astype(float)
+
+    def evaluate(labels):
+        if label_source is None:
+            return unpack(run(labels.copy()))
+        # Hold the scope until predictions are copied. Restoring a shared array
+        # on exit can otherwise overwrite an output view before the comparison.
+        with label_source(labels.copy()) as loaded:
+            _check_rows(labels, loaded)
+            observed = label_vector(loaded, "Loaded test labels")
+            report["source_checks"] += 1
+            if not np.array_equal(observed, np.asarray(labels, dtype=object)):
+                report["source_mismatches"] += 1
+            return unpack(run(labels.copy()))
 
     rng = np.random.default_rng(seed)
     reference = evaluate(y_test)
@@ -183,7 +201,19 @@ def audit_test_label_leakage(
         )
     controls.append(compare(y_test))
     report["unchanged_labels"] = int((~touched).sum())
-    return _verdict(report, controls, checks)
+    result = _verdict(report, controls, checks)
+    if reference.ndim == 2 and reference.shape[1] > 1:
+        winners = np.asarray(classes, dtype=object)[reference.argmax(axis=1)]
+        exact = np.all(reference.max(axis=1) == 1) and np.array_equal(winners, values)
+    else:
+        exact = np.array_equal(reference.ravel().astype(object), values)
+    result["exact_label_match"] = bool(exact)
+    if report["source_mismatches"]:
+        result.update(status="inconclusive", reason="label_source_mismatch")
+    elif exact and result["status"] == "pass":
+        # A perfect predictor and an inaccessible answer key can look identical.
+        result.update(status="info", reason="exact_label_match")
+    return result
 
 
 def _with_decoys(frame, rng):
@@ -197,7 +227,7 @@ def _with_decoys(frame, rng):
 
 
 def audit_batch_independence(
-    estimator, X_query, *, singles=5, seed=0, atol=0.01, temporal=None,
+    estimator, X_query, *, singles=5, seed=0, atol=0.01, temporal=None, grouping_context="none",
 ):
     """Check the same fitted model on reordered, smaller and augmented batches.
 
@@ -206,14 +236,20 @@ def audit_batch_independence(
     if predict may change state. A failed check indicates batch dependence.
     """
     _options(seed, 1, atol)
-    if isinstance(singles, bool) or not isinstance(singles, Integral) or singles < 1:
-        raise ValueError("singles must be a positive integer.")
+    if singles is not None and (
+        isinstance(singles, bool) or not isinstance(singles, Integral) or singles < 1
+    ):
+        raise ValueError("singles must be a positive integer or None.")
+    if grouping_context not in ("none", "all_rows", "past_rows"):
+        raise ValueError("grouping_context must be 'none', 'all_rows' or 'past_rows'.")
     if temporal is not None and not isinstance(temporal, (bool, np.bool_)):
         raise TypeError("temporal must be True, False or None.")
-    report = dict(protocol="batch-independence-v1", tabkit=__version__, seed=int(seed),
-                  estimator=type(estimator).__name__, atol=float(atol))
+    report = dict(protocol="batch-independence-v2", tabkit=__version__, seed=int(seed),
+                  estimator=type(estimator).__name__, atol=float(atol), grouping_context=grouping_context)
     if temporal:
         return dict(report, status="skipped", reason="temporal_task")
+    if grouping_context != "none":
+        return dict(report, status="skipped", reason="context_permitted")
     if isinstance(X_query, TabTensor) and X_query.support_rows not in (None, 0):
         raise ValueError("Supply query rows without support rows.")
     if np.ma.is_masked(X_query):
@@ -230,13 +266,17 @@ def audit_batch_independence(
     if classification:
         checked = FittedClassifierEnsemble([estimator])
     elif classes is not None:
-        classes = label_vector(classes, "Fitted classes")
+        classes = label_vector(classes, "Fitted classes").copy()
+        if len(set(classes)) != len(classes):
+            raise ValueError("Expected distinct fitted class labels.")
 
     def predict(rows):
         X = rows.copy() if schema.named else rows.to_numpy(copy=True)
         if classification:
             return checked.predict_proba(X)
         if classes is not None:
+            if not np.array_equal(classes, estimator.classes_):
+                raise ValueError("Fitted classes changed between prediction calls.")
             output = estimator.predict(X)
             _check_rows(X, output)
             return _hard_labels(output, classes, len(X))
@@ -248,7 +288,6 @@ def audit_batch_independence(
     checks = {}
     positions = np.arange(n)
     appended, mixed, real = _with_decoys(frame, np.random.default_rng(seed))
-    selected = np.linspace(0, n - 1, min(singles, n), dtype=int)
 
     def compare(name, rows):
         if name == "decoys":
@@ -256,15 +295,33 @@ def audit_batch_independence(
         elif name == "appended":
             output = predict(appended)[:n]
         elif name == "single_rows":
-            output = np.concatenate([predict(frame.iloc[[i]]) for i in rows])
+            # As in TabArena, a sampled singleton is a separate prediction call.
+            gaps = [_distance(reference[[i]], predict(frame.iloc[[i]]), scale) for i in rows]
+            return {key: max(g[key] for g in gaps) for key in ("mean", "peak")}
+        elif name == "same_size":
+            # Keep batch length and the retained rows' positions fixed. Replace
+            # their neighbors with one repeated row to change marginal statistics.
+            output = np.empty_like(reference)
+            for offset in (0, 1):
+                kept = positions[offset::2]
+                altered = positions.copy()
+                altered[1 - offset::2] = kept[0]
+                output[kept] = predict(frame.iloc[altered].reset_index(drop=True))[kept]
         else:
             output = predict(frame.iloc[rows])
         return _distance(reference[rows], output, scale)
 
-    for name, rows in (
-        ("half", positions[::2]), ("reversed", positions[::-1]), ("tenth", positions[::10]),
-        ("decoys", positions), ("appended", positions), ("single_rows", selected),
-    ):
+    probes = dict(
+        half=positions[::2], other_half=positions[1::2], reversed=positions[::-1],
+        tenth=positions[::10], decoys=positions, appended=positions, same_size=positions,
+    )
+    if singles is not None:
+        probes["single_rows"] = np.linspace(0, n - 1, min(singles, n), dtype=int)
+    else:
+        # Models with a minimum batch size still get every feasible contrast.
+        probes = {k: v for k, v in probes.items() if len(v) > 1}
+    report["single_rows"] = singles is not None
+    for name, rows in probes.items():
         checks[name] = dict(rows=len(rows), runs=[compare(name, rows), compare(name, rows)])
     controls.append(_distance(reference, predict(frame), scale))
     return _verdict(dict(report, rows=n), controls, checks)

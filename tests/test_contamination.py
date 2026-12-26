@@ -196,3 +196,47 @@ def test_invalid_target_spread_and_mixed_classification_metrics():
     result = tk.audit_contamination(LogisticRegression(), data)
     assert list(result["calibration"]) == ["pooled"]
     assert not result["flagged"]
+
+
+def test_mixed_numeric_types_missing_values_signed_zero_and_large_ids():
+    class Constant(RegressorMixin, BaseEstimator):
+        def fit(self, X, y):
+            return self
+
+        def predict(self, X):
+            return np.zeros(len(X))
+
+    train = pd.DataFrame({"a": [1, 2, 3], "b": [0, 1, None], "id": [11, 2**56, 300]})
+    query = pd.DataFrame({"a": [1., 2., 3.], "b": [-0., 1., np.nan], "id": [11, 2**56 + 1, 300]})
+    task = tk.TabTask(train, [0, 1, 2], query, y_query=[0, 1, 2])
+    out = tk.audit_contamination(Constant(), {"mixed": task})["datasets"]["mixed"]
+    assert out["overlap_rows"] == [2]
+
+
+def test_replicating_a_query_does_not_create_an_independent_split():
+    data = benchmark()
+    t = data["0"][0]
+    q = pd.concat([t.x_query, t.x_query.iloc[:1]])
+    data["0"][1] = replace(t, x_query=q, y_query=q.value)
+    out = tk.audit_contamination(PublishedOrder(), data, secondary=True)["datasets"]["0"]
+    assert out["reason"] == "repeated_test_rows" and "secondary" not in out
+
+
+def test_unreliable_pool_cannot_make_an_unremarkable_table_fail():
+    data = {str(i): table(i, marked=i > 0) for i in range(6)}
+    out = tk.audit_contamination(PublishedOrder(), data)
+    assert out["datasets"]["0"]["reason"] == "unreliable_center"
+    assert out["datasets"]["0"]["status"] == "info" and "0" not in out["flagged"]
+
+
+def test_mixed_test_labels_cannot_be_coerced_to_known_strings():
+    task = tk.TabTask([[1, 2], [3, 4]], ["1", "2"], [[4, 7], [5, 9]], y_query=[1, "2"])
+    with pytest.raises(ValueError, match="identities"):
+        tk.audit_contamination(LogisticRegression(), {"bad": task})
+
+
+def test_order_probe_records_cyclic_rotations():
+    task = table(0, width=3)
+    report = tk.audit_contamination(PublishedOrder(), {"example": task}, random_orders=5)
+    row = report["datasets"]["example"]
+    assert sorted(row["orders"][i] for i in row["rotations"]) == [[1, 2, 0], [2, 0, 1]]
