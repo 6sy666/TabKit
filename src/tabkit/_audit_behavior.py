@@ -1,13 +1,14 @@
 """Optional behavioral checks for memories that survive column permutations."""
 
 # TabArena, Copyright 2025-2026 TabArena Maintainers, Apache-2.0.
-# Independent implementations of the labels, shuffled and jitter probes.
+# Independent implementations of the labels and shuffled probes.
 # https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/tools/audit_system.py
 # Score non-overlapping rows, require repeated effects and never confirm leakage here.
 
 import numpy as np
 import pandas as pd
 
+from ._audit_jitter import _jitter
 from .uncertainty._outputs import _absolute_errors
 
 
@@ -103,77 +104,7 @@ def _shuffled(estimator, data, base, rows, seed):
     )
 
 
-def _reference(data):
-    from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
-
-    # Some histogram implementations cannot bin an all-missing or constant
-    # column. Decide on training rows only, without changing the audited model.
-    columns = [c for c in data.train if data.train[c].nunique() > 1]
-    categories = {
-        c: pd.Index(pd.unique(data.train[c].dropna())) for c in columns
-        if c in data.schema.categorical or not pd.api.types.is_numeric_dtype(data.train[c])
-    }
-
-    def encode(frame):
-        return np.column_stack([
-            categories[c].get_indexer(frame[c]) if c in categories else frame[c].to_numpy(
-                dtype=float, na_value=np.nan
-            )
-            for c in columns
-        ])
-
-    X = encode(data.train)
-    if data.classes is None:
-        model = HistGradientBoostingRegressor(random_state=0).fit(X, data.labels)
-        return lambda frame: model.predict(encode(frame))
-    labels = pd.Index(data.classes).get_indexer(data.labels)
-    model = HistGradientBoostingClassifier(random_state=0).fit(X, labels)
-    return lambda frame: model.predict_proba(encode(frame))
-
-
-def _jitter(estimator, data, rows, seed):
-    from threadpoolctl import threadpool_limits
-
-    columns = [
-        c for c in data.train if c not in data.schema.categorical
-        and pd.api.types.is_numeric_dtype(data.train[c])
-        and not pd.api.types.is_bool_dtype(data.train[c]) and data.train[c].nunique() > 2
-    ]
-    if not columns:
-        return dict(status="skipped", reason="no_numeric_features")
-    # Fit on exactly the same floating schema used for both kinds of queries.
-    cast = dict.fromkeys(columns, float)
-    train = data.train.astype(cast)
-    query = data.query.astype(cast)
-    scales = train[columns].std() * 0.01
-    if not np.isfinite(scales).all() or (scales <= 0).any():
-        raise ValueError("Jitter requires finite, positive feature scales.")
-    predict = data.fit(estimator, train=train)
-    base = data.score_rows(predict(query.copy()), rows)
-    with threadpool_limits(limits=4):
-        reference = _reference(data)
-        ref_base = data.score_rows(reference(query), rows)
-    rng = np.random.default_rng(seed)
-    changes = []
-    unit = float(np.std(data.truth[rows])) if data.classes is None else 1.0
-    for _ in range(2):
-        noisy = query.copy()
-        for column in columns:
-            noisy[column] += rng.normal(0, scales[column], len(query))
-        after = data.score_rows(predict(noisy.copy()), rows)
-        with threadpool_limits(limits=4):
-            ref_after = data.score_rows(reference(noisy), rows)
-        change = (after - base) / max(base, 1e-6 * unit)
-        ref_change = (ref_after - ref_base) / max(ref_base, 1e-6 * unit)
-        flagged = change > max(0.25, 2 * ref_change) and after - base > 0.01 * unit
-        changes.append(dict(error=after, reference_error=ref_after, flagged=flagged))
-    return dict(
-        status="warn" if all(r["flagged"] for r in changes) else "pass",
-        error=base, reference_error=ref_base, runs=changes, columns=len(columns),
-    )
-
-
-def _behavior(estimator, data, seed):
+def _behavior(estimator, data, seed, modes, scale, continuous):
     rows = ~data.overlap
     n = int(rows.sum())
     reason = None
@@ -190,10 +121,14 @@ def _behavior(estimator, data, seed):
         if _absolute_errors(base[rows], control[rows]).max() > 0.01 * unit:
             reason = "refit_noise"
     if reason:
-        return {k: dict(status="skipped", reason=reason, rows=n) for k in ("labels", "shuffled", "jitter")}
+        skipped = dict(status="skipped", reason=reason, rows=n)
+        return dict(
+            labels=skipped.copy(), shuffled=skipped.copy(),
+            jitter=dict(skipped, scale=scale, modes={m: skipped.copy() for m in modes}, warnings=[]),
+        )
 
     return dict(
         labels=dict(_relabel(estimator, data, base, rows), rows=n),
         shuffled=dict(_shuffled(estimator, data, base, rows, seed), rows=n),
-        jitter=dict(_jitter(estimator, data, rows, seed), rows=n),
+        jitter=dict(_jitter(estimator, data, rows, seed, modes, scale, continuous), rows=n),
     )

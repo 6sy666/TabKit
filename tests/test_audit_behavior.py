@@ -97,7 +97,7 @@ def test_only_one_behavioral_signal_is_reported_separately():
     assert out["reason"] == "isolated_secondary_signal"
 
 
-def test_only_train_labels_change_and_jitter_does_not_touch_categorical_features():
+def test_independent_jitter_keeps_training_features_and_categories():
     rng = np.random.default_rng(217)
     X = pd.DataFrame({
         "num": np.arange(100),
@@ -130,7 +130,7 @@ def test_only_train_labels_change_and_jitter_does_not_touch_categorical_features
             return np.zeros(len(X))
 
     t = tk.TabTask(X[:60], y, X[60:], ("cat", "category_id"), y_query=np.arange(40) + 1000)
-    out = inspect(Capture(), t)
+    out = inspect(Capture(), t, jitter_modes="independent")
     report = out["secondary"]["jitter"]
     assert report["status"] == "pass" and report["columns"] == 1
     assert not out["signals"]
@@ -139,9 +139,10 @@ def test_only_train_labels_change_and_jitter_does_not_touch_categorical_features
         assert not np.array_equal(labels, targets)
         np.testing.assert_array_equal(np.sort(labels), np.sort(targets))
     np.testing.assert_allclose(
-        calls[-2], np.arange(60, 100) + np.random.default_rng(0).normal(0, X.num[:60].std() * 0.01, 40)
+        calls[-3], np.arange(60, 100) + np.random.default_rng(0).normal(0, X.num[:60].std() * 0.01, 40)
     )
-    assert not np.array_equal(calls[-2], calls[-1])
+    assert not np.array_equal(calls[-3], calls[-2])
+    np.testing.assert_array_equal(calls[-1], np.arange(60, 100))
     pd.testing.assert_frame_equal(X, saved)
     np.testing.assert_array_equal(y, targets)
 

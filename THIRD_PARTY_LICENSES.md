@@ -9,15 +9,17 @@ TabArena
 Copyright 2025-2026 TabArena Maintainers
 
 The audit protocols in [audit.py](src/tabkit/audit.py),
-[_contamination.py](src/tabkit/_contamination.py) and
-[_audit_behavior.py](src/tabkit/_audit_behavior.py) follow
+[_contamination.py](src/tabkit/_contamination.py),
+[_audit_behavior.py](src/tabkit/_audit_behavior.py) and
+[_audit_jitter.py](src/tabkit/_audit_jitter.py) follow
 [TabArena's certification checks](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/certify/checks.py),
 [column-order audit](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/tools/audit_contamination.py)
 and [system probes](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/tools/audit_system.py)
 under the [Apache License, Version 2.0](LICENSE). TabKit implements these
 probes for user callbacks and table estimators, checks label sources and
-fixed-size batches, and requires corroboration for behavioral warnings
-and repeated confirmation across splits for an order failure.
+fixed-size batches, and adds group-preserving and continuous-only controls
+to the independent jitter probe. It requires corroboration for behavioral
+warnings and repeated confirmation across splits for an order failure.
 See the [upstream notice](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/NOTICE).
 
 ## Prediction extensions

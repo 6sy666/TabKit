@@ -17,6 +17,7 @@ from sklearn.metrics import roc_auc_score
 
 from . import __version__
 from ._audit_behavior import _behavior
+from ._audit_jitter import _jitter_options
 from .ensemble._validation import _check_rows
 from .ensemble.oof import _targets
 from .order_audit import _fit_predictor, _kind, _options, _tables
@@ -214,6 +215,7 @@ def _decision(stats, center, invariant, *, confirmed):
 
 def audit_contamination(
     estimator, datasets, *, seed=0, random_orders=3, confirm_orders=9, secondary=False,
+    jitter_modes=None, jitter_scale=0.01, continuous_columns=None,
 ):
     """Compare the original, reversed and random feature orders across datasets.
 
@@ -221,7 +223,11 @@ def audit_contamination(
     splits, each with y_query. Use one seeded estimator configuration and
     one task family. Choose a single member without feature shifts if possible.
     Set secondary=True for relabeling, training-label shuffles and feature jitter
-    on the first split, including order-invariant models. These only warn.
+    on the first split, including order-invariant models. Choose one or more
+    jitter_modes from "independent", "group_preserving" and "continuous_only"
+    (default all). jitter_scale multiplies each training standard deviation.
+    Map dataset names to continuous_columns to override training-only inference.
+    Together the jitter modes contribute at most one warning signal.
     A failure warrants investigation. Passing cannot rule out contamination.
     """
     _options(seed, random_orders, 0)
@@ -229,6 +235,9 @@ def audit_contamination(
         raise TypeError("secondary must be a boolean.")
     if not isinstance(datasets, Mapping) or not datasets:
         raise ValueError("Supply a nonempty mapping of dataset names to splits.")
+    modes, scale, continuous = _jitter_options(
+        datasets, secondary, jitter_modes, jitter_scale, continuous_columns
+    )
     if (
         isinstance(confirm_orders, bool) or not isinstance(confirm_orders, Integral)
         or not random_orders < confirm_orders <= 1000
@@ -282,7 +291,7 @@ def audit_contamination(
             if report.get("reason") in ("duplicate_dataset", "repeated_test_rows", "refit_noise"):
                 continue
             data = _prepare(splits[name][0], _kind(estimator) == "classifier")
-            checks = _behavior(estimator, data, seed)
+            checks = _behavior(estimator, data, seed, modes, scale, continuous.get(name))
             report["secondary"] = checks
             signals = [key for key, check in checks.items() if check["status"] == "warn"]
             report["signals"] = signals
@@ -295,7 +304,8 @@ def audit_contamination(
                 else:
                     report.update(status="info", reason="isolated_secondary_signal")
     return dict(
-        protocol="column-contamination-v2", tabkit=__version__, seed=int(seed), secondary=secondary,
+        protocol="column-contamination-v3" if secondary else "column-contamination-v2",
+        tabkit=__version__, seed=int(seed), secondary=secondary,
         estimator=type(estimator).__name__, calibration=calibration, datasets=reports,
         flagged=[k for k, r in reports.items() if r["status"] in ("warn", "fail")],
         skipped=[k for k, r in reports.items() if r["status"] in ("skipped", "unstable")],

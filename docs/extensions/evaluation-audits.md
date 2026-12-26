@@ -230,10 +230,11 @@ Memorization independent of column order can pass unnoticed.
 ### Probe behavior independently of column order
 
 Pass `secondary=True` to run three additional checks on the first split of
-each eligible table, including tables with a weak order signal. This costs
-up to nine extra fits of the audited estimator and one local reference fit
-per table. Use exchangeable diagnostic data. Negating training targets and
-perturbing numeric inputs must be meaningful for the chosen estimator.
+each eligible table, including tables with a weak order signal. The default
+checks cost up to 14 extra fits of the audited estimator and five local
+reference fits per table. Use exchangeable diagnostic data. Negating
+training targets and perturbing numeric inputs must be meaningful for the
+chosen estimator.
 
 ```python
 review = tk.audit_contamination(Ridge(), tables, seed=7, secondary=True)
@@ -245,7 +246,7 @@ print(row["signals"], row["secondary"]["shuffled"])
 |---|---|---|
 | `labels` | Cycle class names or negate regression targets in training | Predictions still track the original labels |
 | `shuffled` | Refit with five permutations of the training labels | Much of the original predictive skill remains |
-| `jitter` | Twice add Gaussian noise at 1% of each training standard deviation to numeric query features | Error rises much faster than for a local histogram gradient boosting model |
+| `jitter` | Compare three kinds of Gaussian perturbation, with two draws per mode | Error rises much faster than for a local histogram gradient boosting model |
 
 Only scoring uses held-out targets. Exclude exact training copies from
 behavioral scores. Skip these checks with fewer than 30 remaining rows,
@@ -269,14 +270,76 @@ and `order_reason` retain the original decision. A model that adapts to
 relabeled training targets and tolerates feature noise can evade these
 checks. Confirm suspected overlap against the training data and manifests.
 
+### Compare feature perturbations
+
+Inspect the three modes separately when equal values occur frequently.
+A legitimate model can use exact equality to recognize a level seen in
+training. Independent noise breaks this match. A small change in the raw
+number can also move its empirical rank across many tied observations.
+
+| Mode | Training features | Query features |
+|---|---|---|
+| `independent` | Original | Add an independent offset to each eligible cell |
+| `group_preserving` | Refit both models on the shifted training table | Give equal values within a column the same offset across both tables |
+| `continuous_only` | Original | Apply the independent draws only to selected continuous columns |
+
+All three modes run with `secondary=True`. To restrict the comparison,
+pass a mode name or a list of names. For each column the noise standard
+deviation is `jitter_scale` times its training sample standard deviation.
+The default scale is `0.01`. Keep the seed fixed to compare scales.
+
+```python
+review = tk.audit_contamination(
+    Ridge(), tables, secondary=True, seed=7, jitter_scale=1e-5,
+    jitter_modes=["independent", "group_preserving", "continuous_only"],
+    continuous_columns={"example-0": [0, 1, 3]},
+)
+jitter = review["datasets"]["example-0"]["secondary"]["jitter"]
+for mode, check in jitter["modes"].items():
+    print(mode, check["status"], check.get("reason"), check.get("runs"))
+```
+
+Eligibility uses the training table. Numeric features need at least three
+distinct observed values. Declared categories, booleans and missing cells
+are left alone. For `continuous_only`, automatic selection requires a
+floating column with a fractional value, at least ten distinct observations
+and at least half as many distinct values as observed cells. It excludes
+common time names. This heuristic can miss rounded measurements and
+include numeric codes. Use `continuous_columns` to specify eligible column
+names per dataset (zero-based positions for arrays). Pass an empty list to
+disable this mode for a dataset. Other datasets keep automatic selection.
+
+The shared offsets depend only on the seed, draw, column and value. They
+also apply to repeats found only among queries. This preserves ties but can
+change the order of nearby values. A collision of distinct levels, unsafe
+integer conversion, unchanged scored queries or a drifting clean control
+can leave a mode `skipped`. Check each mode's status before interpreting
+its score.
+
+Each mode compares the error increase with a histogram gradient boosting
+reference on the same intervention. Both draws must exceed a 25% relative
+increase, twice the reference's relative increase and an absolute increase
+of 0.01 (1% of the held-out target standard deviation for regression).
+The report lists the triggered modes in `jitter["warnings"]`. They count
+as **one** entry in `signals`, even if all three trigger. A warning confined
+to independent noise can point to reliance on exact matches. A model that
+matches nearby rows can tolerate all three interventions.
+
+With secondary checks the protocol is `column-contamination-v3`. The flat
+measurements under `jitter` retain the independent results when requested,
+otherwise the first requested mode's measurements. The overall jitter
+status summarizes all requested modes. To reproduce the earlier query-only
+perturbation, set `jitter_modes="independent"`.
+
 ## Sources
 
 These checks follow TabArena's [certification checks](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/certify/checks.py),
 [prediction distances](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/certify/probe.py),
 [behavioral checks](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/tools/audit_system.py)
 and [contamination audit](https://github.com/autogluon/tabarena/blob/149be1ed1b9bb106bce5395423585945b0de04d4/packages/tabarena/src/tabarena/tools/audit_contamination.py).
-TabKit adds frequency perturbations, scoped label replacement, extra batch
-contrasts and stricter confirmation requirements. TabArena can warn on a
+TabKit adds shared offsets, continuous-column selection, frequency
+perturbations, scoped label replacement, extra batch contrasts and
+stricter confirmation requirements. TabArena can warn on a
 single behavioral signal. TabKit retains that warning on the individual
 check and asks for corroboration at the table level. These reports do not
 issue a TabArena certificate.
