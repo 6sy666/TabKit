@@ -171,6 +171,12 @@ def test_context_ensemble_replays_independent_fits(tiny_weights, tmp_path, task)
         dist = model.predict_distribution(q, grid_size=7)
         np.testing.assert_allclose(dist.mean, expected, atol=1e-5)
         assert np.all(np.diff(dist.quantiles, axis=-1) >= 0)
+        assert dist.distribution_kind == "mixture"
+        laws = [part.predict_distribution(q, grid_size=7) for part in model.context_estimators_]
+        np.testing.assert_allclose(
+            tk.acquisition_scores(dist, best_f=10),
+            np.mean([p.expected_improvement(10) for p in laws], axis=0),
+        )
     model.save_fitted(tmp_path / "snapshot.pt")
     restored = tk.AutoModel.load_fitted(tmp_path / "snapshot.pt", trusted=True)
     np.testing.assert_allclose(predict(restored), expected)
@@ -224,6 +230,21 @@ def test_fit_stream_shares_one_pass_and_reports_original_positions(tiny_weights,
         predictions.append(control.predict_proba(x[:3]) if cls else control.predict(x[:3]))
     result = model.predict_proba(x[:3]) if cls else model.predict(x[:3])
     np.testing.assert_allclose(result, np.mean(predictions, axis=0))
+
+
+def test_stream_draws_one_seed_for_all_contexts(tiny_classifier):
+    x = np.arange(90).reshape(30, 3)
+    y = np.arange(30) % 2
+    rng = np.random.RandomState(7)
+    expected = np.random.RandomState(7)
+    policy = tk.StratifiedContext(12)
+    model = tiny_classifier.set_params(random_state=rng, context_selector=policy, num_contexts=2)
+    for _ in range(2):
+        seed = expected.randint(np.iinfo(np.int32).max)
+        model.fit_stream([(x, y)])
+        for offset, (part, rows) in enumerate(zip(model.context_estimators_, model.context_indices_)):
+            assert part.inference_info()["seed"] == seed
+            np.testing.assert_array_equal(rows, policy.sample_stream([(x, y)], seed=seed + offset).indices)
 
 
 def test_random_stream_keeps_unsampled_class(tiny_classifier):
