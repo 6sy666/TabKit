@@ -11,26 +11,26 @@ from torch import nn
 from ...modeling_outputs import record_query_layer
 from ...nn._backends import fused_kernels_enabled, observe
 from ...nn.attention import configured_group_backend, group_setting
-from ...nn.fourier import FourierCellEmbedding, fourier_pairs
+from ...nn.fourier import fourier_pairs
 from ...nn.kv_cache import context_projections
 from ...nn.rmsnorm import AutocastRMSNorm
 from ..kumo.attention import QueryScaling
 from ..kumo.layers import Block, CellEmbedding, LabelEmbedding, RowEmbedding
+from ..lattice.layers.attention_residual import mix_sources
 from ..lattice.layers.blocks import SwiGLU
 
 
-class RankedCells(FourierCellEmbedding):
+class RankedCells(CellEmbedding):
     """Append raw values to each Fourier group and add support-relative ranks."""
 
     def __init__(self, width):
         super().__init__(width, include_raw=True)
         group = len(self.group_offsets)
-        self.nan_lin = nn.Linear(group, width, bias=False)
         self.ecdf_lin = nn.Linear(group * 8, width, bias=False)
         self.output_norm = nn.LayerNorm(width)
 
-    def forward(self, x, categorical, ncontext, cache, *, out=None):
-        mean = CellEmbedding.support_mean(x, ncontext, cache)
+    def support_statistics(self, x, ncontext, cache):
+        mean = self.support_mean(x, ncontext, cache)
         if cache is not None and "reference" in cache:
             reference = cache["reference"]
         else:
@@ -39,13 +39,9 @@ class RankedCells(FourierCellEmbedding):
             reference = support.float().transpose(-2, -1).contiguous().sort(-1).values
             if cache is not None:
                 cache["reference"] = reference
-        return self.project(
-            x, categorical, self.group_indices(x), out=out, mean=mean, reference=reference
-        )
+        return {"mean": mean, "reference": reference}
 
-    def _project_rows(self, x, group, freq, weight, bias, *, out, scratch, mean, reference):
-        missing = x.isnan()
-        x = torch.where(missing, mean, x)
+    def add_metadata(self, result, x, group, *, reference):
         values = x.float().transpose(-2, -1).clamp(reference[..., :1], reference[..., -1:])
         values = values.contiguous()
         left = torch.searchsorted(reference, values)
@@ -53,15 +49,10 @@ class RankedCells(FourierCellEmbedding):
         count = left.new_full((*left.shape[:-2], 1, 1), reference.size(-1))
         rank = ((left + right) * 0.5 / count).transpose(-2, -1)
 
-        result = super()._project_rows(
-            x, group, freq, weight, bias, out=out, scratch=scratch
-        )
         harmonics = torch.arange(1, 5, device=x.device).float() * math.pi
         features = fourier_pairs(rank[..., group, None] * harmonics).flatten(-2)
         result += self.ecdf_lin(features.to(self.ecdf_lin.weight.dtype)).to(result.dtype)
-        normalized = self.output_norm(result).to(result.dtype)
-        normalized += self.nan_lin(missing[..., group].to(result.dtype))
-        return normalized if out is None else out.copy_(normalized)
+        return self.output_norm(result).to(result.dtype)
 
 
 class LatticeBlock(Block):
@@ -92,13 +83,12 @@ class BlockAttentionResidual(nn.Module):
         self.score = nn.Linear(width, 1, bias=False)
         nn.init.zeros_(self.score.weight)
 
+    def score_weight(self):
+        return self.key_gain.float() * self.score.weight[0].float()
+
     def forward(self, completed, partial):
-        # Score before scaling. Reversing these operations changes BF16 predictions.
-        values = torch.stack((*completed, partial), dim=-2).float()
-        inverse_rms = (values.square().mean(dim=-1) + 1e-6).rsqrt()
-        weight = self.key_gain.float() * self.score.weight[0].float()
-        logits = (values * weight).sum(dim=-1) * inverse_rms
-        return (values * logits.softmax(dim=-1).unsqueeze(-1)).sum(-2).to(partial.dtype)
+        values = torch.stack((*completed, partial), dim=-2)
+        return mix_sources(values, self.score_weight(), 1e-6, scale_after_dot=True)
 
 
 def _mix(module, completed, partial):
@@ -146,9 +136,7 @@ class LatticeICL(LabelEmbedding):
 
     def forward(self, x, y, cache=None, *, cache_content="kv"):
         n = y.size(-1)
-        if n:
-            labels = self.embed_labels(y).to(x.dtype)
-            x = torch.cat((x[..., :n, :] + labels, x[..., n:, :]), -2)
+        x = self.condition_rows(x, y)
         mix = _mixer(x) if len(self.layers) == 12 and x.size(-1) in (256, 512) else _mix
         completed, partial = (), x
         for i, layer in enumerate(self.layers):

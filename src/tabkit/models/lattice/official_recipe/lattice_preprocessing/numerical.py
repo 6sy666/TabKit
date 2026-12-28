@@ -102,6 +102,8 @@ class LatticeNumericView:
             else:
                 raise ValueError(f"Unknown Lattice transform: {self.method}")
             transformed = self._distribution(z)
+        if self.outlier_threshold is None:
+            return transformed
         self.lower_, self.upper_ = sigma_bounds(transformed, self.outlier_threshold)
         return sigma_clip(transformed, self.lower_, self.upper_)
 
@@ -135,4 +137,7 @@ class LatticeNumericView:
 
     @torch.no_grad()
     def transform_standardized(self, z):
-        return sigma_clip(self._distribution(z), self.lower_, self.upper_)
+        values = self._distribution(z)
+        if self.outlier_threshold is None:
+            return values
+        return sigma_clip(values, self.lower_, self.upper_)

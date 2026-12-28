@@ -76,12 +76,10 @@ class KumoModel(TabModel):
         )
 
 
-class _KumoHead(MaskedSupportMixin, KumoModel):
-    tensor_query_requires = {}
+class InterleavedHeadMixin(MaskedSupportMixin):
+    """Task heads with a column mask and a projected interleaved row encoder."""
+
     row_embedding_site = ("network.head", 0)
-    feature_embedding_site = FeatureSite(
-        "network.row_embedding.col_blocks.-1", columns_first=True
-    )
     icl_layer_path = "network.icl_block.layers"
     attention_readouts = {"last_icl": icl_layer_path + ".-1.attn.sdpa"}
     explicit_query_layers = True
@@ -93,6 +91,13 @@ class _KumoHead(MaskedSupportMixin, KumoModel):
     def forward(self, x, y, categorical_mask=None):
         """Return differentiable single-member scores on already processed tensors."""
         return self.network(x, y, categorical_mask_for(x, categorical_mask))
+
+
+class _KumoHead(InterleavedHeadMixin, KumoModel):
+    tensor_query_requires = {}
+    feature_embedding_site = FeatureSite(
+        "network.row_embedding.col_blocks.-1", columns_first=True
+    )
 
     @classmethod
     def from_native_checkpoint(cls, path, *, size=None, **options):

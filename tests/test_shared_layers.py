@@ -450,3 +450,29 @@ def test_projected_attention_hook_controls_the_residual(family):
     with block.attn.register_forward_hook(lambda m, args, out: torch.zeros_like(out)):
         torch.testing.assert_close(block(query, kv), expected)
     torch.testing.assert_close(block(query, kv), block(rows, kv)[:, 3:])
+
+
+def test_batched_hierarchy_handles_permutations_and_sparse_single_table():
+    from tabkit.nn.readout import dense_class_probabilities
+
+    labels = torch.tensor([[0, 0, 0, 1, 2, 3, 4], [4, 4, 4, 0, 1, 2, 3]])
+    rows = torch.arange(18).float().reshape(2, 9, 1)
+    calls = []
+
+    def frequencies(joint, targets, width):
+        calls.append(len(joint))
+        counts = F.one_hot(targets, width).float().mean(1)
+        return counts[:, None].expand(-1, 2, -1)
+
+    result = dense_class_probabilities(
+        rows, labels, num_classes=5, max_classes=2, predict=frequencies
+    )
+    assert calls[0] == 2 and all(n == 1 for n in calls[1:])
+    expected = F.one_hot(labels, 5).float().mean(1)
+    torch.testing.assert_close(result, expected[:, None].expand(-1, 2, -1))
+
+    sparse = hierarchical_probabilities(
+        rows[0], labels[0] * 2, num_classes=10, max_classes=2, predict=frequencies
+    )
+    torch.testing.assert_close(sparse[:, ::2], result[0])
+    assert not sparse[:, 1::2].any()

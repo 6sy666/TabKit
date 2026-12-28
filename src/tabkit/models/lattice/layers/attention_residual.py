@@ -46,17 +46,20 @@ class AttentionResidual(nn.Module):
             return prefix_sum
 
         values = torch.cat((block_residual, prefix_sum.unsqueeze(-2)), dim=-2)
-        values_float = values.float()
-        variance = values_float.square().mean(dim=-1, keepdim=True)
-        keys = values_float * torch.rsqrt(variance + self.norm.variance_epsilon)
-        score_weight = self.norm.weight.float() * self.proj.weight.squeeze(0).float()
-        scores = (keys * score_weight).sum(dim=-1)
-        if self.use_softmax:
-            probabilities = scores.softmax(dim=-1)
-        else:
-            probabilities = scores.exp()
-        output = (probabilities.unsqueeze(-1) * values_float).sum(dim=-2)
-        return output.to(values.dtype)
+        weight = self.norm.weight.float() * self.proj.weight.squeeze(0).float()
+        return mix_sources(values, weight, self.norm.variance_epsilon, softmax=self.use_softmax)
+
+
+def mix_sources(values, weight, eps, *, softmax=True, scale_after_dot=False):
+    """Reduce the source axis in FP32, keeping the checkpoint's RMS scaling order."""
+    sources = values.float()
+    inverse_rms = (sources.square().mean(dim=-1) + eps).rsqrt()
+    if scale_after_dot:
+        scores = (sources * weight).sum(dim=-1) * inverse_rms
+    else:
+        scores = (sources * inverse_rms.unsqueeze(-1) * weight).sum(dim=-1)
+    probabilities = scores.softmax(dim=-1) if softmax else scores.exp()
+    return (probabilities.unsqueeze(-1) * sources).sum(dim=-2).to(values.dtype)
 
 
 def empty_block_residual(hidden_states: Tensor) -> Tensor:

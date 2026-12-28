@@ -275,6 +275,16 @@ class MemberRecipeContext(MemberBatchContext):
         self.cache = cache
 
 
+def projected_cache_blocks(members, state):
+    """Describe projected attention layers and any per-member statistics."""
+    for key, entry in state.items():
+        if isinstance(key, tuple):
+            component, layer = key
+            yield CacheBlock(component, entry, members, layer)
+        else:
+            yield CacheBlock("member_state", entry, members, name=key)
+
+
 class ProjectedCacheNetwork(torch.nn.Module):
     """Networks whose column and row attention fill a shared projection dictionary."""
 
@@ -393,7 +403,10 @@ class MemberwiseKVContext(MemberRecipeContext):
         ]
 
     def predict_once(self, x_query, *, levels=DEFAULT_QUANTILES):
-        *inputs, target = self.recipe.take_context()
+        return self._predict_joint(x_query, self.recipe.take_context(), levels)
+
+    def _predict_joint(self, x_query, support, levels):
+        *inputs, target = support
         query = self.recipe.query(x_query)
         combined = [torch.cat((x, q)) for x, q in zip(inputs, query, strict=True)]
         return self._predict_groups(combined, target, None, levels)
@@ -427,10 +440,4 @@ class MemberwiseKVContext(MemberRecipeContext):
             transform=self.recipe.scores,
         )
 
-    def _group_blocks(self, members, state):
-        for key, entry in state.items():
-            if isinstance(key, tuple):
-                component, layer = key
-                yield CacheBlock(component, entry, members, layer)
-            else:
-                yield CacheBlock("member_state", entry, members, name=key)
+    _group_blocks = staticmethod(projected_cache_blocks)

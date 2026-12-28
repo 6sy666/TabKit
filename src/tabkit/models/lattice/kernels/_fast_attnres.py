@@ -118,28 +118,45 @@ def write_slot(src, bank, rstd, slots, eps, idx, D: tl.constexpr,
 
 @triton.jit
 def score512(bank, rstd, w, out, slots, count, rows, D: tl.constexpr, R: tl.constexpr,
-             N: tl.constexpr = 4):
-    """`(keys * w).sum(-1)` without materialising `keys`.
+             N: tl.constexpr = 4, SCALE_AFTER_DOT: tl.constexpr = False, src=None):
+    """Score the residual bank using the checkpoint's FP32 reduction order.
 
-    keys = bank * rstd per source, so the score is
-    `((bank * rstd) * w)` reduced along D with ATen's tree. The multiply chain
-    keeps its two separate roundings. `R` rows share one program so the tiny
-    per-source reductions do not drown in launch/scheduling overhead.
+    1.0 scales each key before the dot product. 1.1 scales the reduced
+    score and can update the last slot from src in the same pass.
     """
     k = tl.program_id(1)
+    if src is not None:
+        k = count - 1
     bt = tl.program_id(0) * R + tl.arange(0, R)
     valid = bt < rows
     lane = tl.arange(0, 128)
     bip = bank + (bt * slots * D + k * D)[:, None] + lane[None, :]
-    r = tl.load(rstd + bt * slots + k, mask=valid, other=0.0)[:, None]
-
+    if src is None:
+        r = tl.load(rstd + bt * slots + k, mask=valid, other=0.0)
+    else:
+        squares = tl.zeros((R, 128), tl.float32)
     m = valid[:, None]
     acc = tl.zeros((R, 128), tl.float32)
     for i in tl.static_range(0, N):
-        v = _mul_rn(tl.load(bip + 128 * i, mask=m, other=0.0), r)
+        if src is None:
+            v = tl.load(bip + 128 * i, mask=m, other=0.0)
+        else:
+            tl.static_assert(SCALE_AFTER_DOT)
+            v = tl.load(src + bt[:, None] * D + lane[None, :] + 128 * i, m, 0.).to(tl.float32)
+            tl.store(bip + 128 * i, v, m)
+            squares = _add_rn(squares, _mul_rn(v, v))
+        if not SCALE_AFTER_DOT:
+            v = _mul_rn(v, r[:, None])
         acc = _add_rn(acc, _mul_rn(v, tl.load(w + lane + 128 * i)[None, :]))
 
-    tl.store(out + (bt * count + k)[:, None], _tree512(acc, R)[:, None], mask=m)
+    if src is not None:
+        mean = _tree512(squares, R) * (1.0 / D)
+        r = tl.rsqrt(_add_rn(mean, tl.full((R,), 1.0e-6, tl.float32)))
+        tl.store(rstd + bt * slots + k, r, valid)
+    scores = _tree512(acc, R)
+    if SCALE_AFTER_DOT:
+        scores = _mul_rn(scores, r)
+    tl.store(out + bt * count + k, scores, valid)
 
 
 @triton.jit

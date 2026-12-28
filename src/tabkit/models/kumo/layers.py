@@ -57,9 +57,9 @@ def _column_batches(shape, limit, device):
 
 
 class CellEmbedding(FourierCellEmbedding):
-    def __init__(self, width):
-        super().__init__(width)
-        self.nan_lin = nn.Linear(3, width, bias=False)
+    def __init__(self, width, *, include_raw=False):
+        super().__init__(width, include_raw=include_raw)
+        self.nan_lin = nn.Linear(len(self.group_offsets), width, bias=False)
 
     @staticmethod
     def support_mean(x, ncontext, cache):
@@ -76,19 +76,27 @@ class CellEmbedding(FourierCellEmbedding):
             cache["mean"] = mean
         return mean
 
+    def support_statistics(self, x, ncontext, cache):
+        return {"mean": self.support_mean(x, ncontext, cache)}
+
     def forward(self, x, categorical, ncontext, cache, *, out=None):
         # Every chunk uses the same support statistics, including query-only chunks.
-        mean = self.support_mean(x, ncontext, cache)
-        return self.project(x, categorical, self.group_indices(x), out=out, mean=mean)
+        stats = self.support_statistics(x, ncontext, cache)
+        return self.project(x, categorical, self.group_indices(x), out=out, **stats)
 
-    def _project_rows(self, x, group, freq, weight, bias, *, out, scratch, mean):
+    def add_metadata(self, cells, x, group):
+        return cells
+
+    def _project_rows(self, x, group, freq, weight, bias, *, out, scratch, mean, **metadata):
         missing = x.isnan()
         x = torch.where(missing, mean, x)
         cells = super()._project_rows(x, group, freq, weight, bias, out=out, scratch=scratch)
+        cells = self.add_metadata(cells, x, group, **metadata)
         missing_embedding = self.nan_lin(missing[..., group].to(self.nan_lin.weight.dtype))
-        if out is not None:
-            return cells.add_(missing_embedding)
-        return cells + missing_embedding
+        if out is None:
+            return cells + missing_embedding
+        cells.add_(missing_embedding)
+        return cells if cells is out else out.copy_(cells)
 
 
 class Block(nn.Module):
@@ -228,6 +236,13 @@ class LabelEmbedding(nn.Module):
             return self.y_emb(y)
         return self.y_lin(y.unsqueeze(-1))
 
+    def condition_rows(self, x, y):
+        n = y.size(-1)
+        if not n:
+            return x
+        labels = self.embed_labels(y).to(x.dtype)
+        return torch.cat((x[..., :n, :] + labels, x[..., n:, :]), -2)
+
 
 class RowEmbedding(LabelEmbedding):
     cell_class = CellEmbedding
@@ -284,7 +299,7 @@ class RowEmbedding(LabelEmbedding):
         workspace = FitBuffer(shape, x.device, dtype)
         ntokens = self.readout_token.size(0)
         n = y.size(-1)
-        self.cell_embedding.support_mean(x, n, cache)
+        self.cell_embedding.support_statistics(x, n, cache)
         labels = self.embed_labels(y).unsqueeze(-2).to(dtype)
         for rows, dest in workspace.rows():
             tokens = torch.empty_like(dest, device=x.device)
@@ -401,9 +416,7 @@ class ICLBlock(LabelEmbedding):
 
     def forward(self, x, y, cache=None, *, cache_content="kv"):
         n = y.size(-1)
-        if n:
-            labels = self.embed_labels(y).to(x.dtype)
-            x = torch.cat((x[..., :n, :] + labels, x[..., n:, :]), -2)
+        x = self.condition_rows(x, y)
         for i, layer in enumerate(self.layers):
             key = ("row_attention", i)
             repr_key = ("row_representation", i)

@@ -38,48 +38,42 @@ def hierarchical_probabilities(rows, labels, *, num_classes, max_classes, predic
     use the same queries and only the support rows assigned to that group.
     No table-specific state is stored on the model.
     """
-    if max_classes < 2:
-        raise ValueError(
-            "Hierarchical classification needs at least two classes per node"
-        )
-    return _class_probabilities(
-        rows[: len(labels)],
-        labels,
-        rows[len(labels) :],
-        num_classes,
-        max_classes,
-        predict,
+    classes, local = labels.unique(sorted=True, return_inverse=True)
+    probabilities = dense_class_probabilities(
+        rows.clone().unsqueeze(0), local.unsqueeze(0), num_classes=len(classes),
+        max_classes=max_classes, predict=predict,
     )
-
-
-def _class_probabilities(support, targets, query, num_classes, max_classes, predict):
-    classes, local = targets.unique(sorted=True, return_inverse=True)
-    count = len(classes)
-    joint = torch.cat((support, query)).unsqueeze(0)
-    result = query.new_zeros((len(query), num_classes), dtype=torch.float32)
-    if count <= max_classes:
-        probabilities = predict(joint, local.unsqueeze(0), count)[0]
-        result[:, classes.long()] = probabilities.to(result.dtype)
-        return result
-
-    groups = min(max_classes, (count + max_classes - 1) // max_classes)
-    size, extra = divmod(count, groups)
-    sizes = local.new_full((groups,), size)
-    sizes[:extra] += 1
-    group_ids = torch.arange(groups, device=local.device).repeat_interleave(
-        sizes, output_size=count
-    )[local]
-    weights = predict(joint, group_ids.unsqueeze(0), groups)[0]
-    del joint
-    for i in range(groups):
-        selected = group_ids == i
-        child = _class_probabilities(
-            support[selected],
-            targets[selected],
-            query,
-            num_classes,
-            max_classes,
-            predict,
-        )
-        result += child * weights[:, i : i + 1]
+    result = rows.new_zeros((rows.size(0) - len(labels), num_classes), dtype=torch.float32)
+    result[:, classes.long()] = probabilities[0]
     return result
+
+
+def dense_class_probabilities(rows, labels, *, num_classes, max_classes, predict):
+    """Batch the root call for members with dense IDs covering the same vocabulary.
+
+    Each member can have different class counts. Below the root, evaluate
+    one member at a time so no padding enters a child's support.
+    """
+    if max_classes < 2:
+        raise ValueError("Hierarchical classification needs at least two classes per node")
+    if num_classes <= max_classes:
+        return predict(rows, labels, num_classes).float()
+
+    groups = min(max_classes, (num_classes + max_classes - 1) // max_classes)
+    size, extra = divmod(num_classes, groups)
+    bounds = [i * size + min(i, extra) for i in range(groups + 1)]
+    group_ids = torch.bucketize(labels.contiguous(), labels.new_tensor(bounds[1:-1]), right=True)
+    weights = predict(rows, group_ids, groups).float()
+    n = labels.size(1)
+    children = []
+    for i, (lo, hi) in enumerate(zip(bounds, bounds[1:])):
+        members = []
+        for table, target, mask in zip(rows, labels, group_ids == i, strict=True):
+            joint = torch.cat((table[:n][mask], table[n:]))
+            child = dense_class_probabilities(
+                joint.unsqueeze(0), (target[mask] - lo).unsqueeze(0),
+                num_classes=hi - lo, max_classes=max_classes, predict=predict,
+            )
+            members.append(child)
+        children.append(weights[..., i : i + 1] * torch.cat(members))
+    return torch.cat(children, dim=-1)

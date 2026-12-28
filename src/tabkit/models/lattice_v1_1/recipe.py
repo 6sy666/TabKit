@@ -13,31 +13,6 @@ from ..lattice.official_recipe.lattice_preprocessing.support_mean import support
 MEMBERS = 8
 
 
-def _cbrt(x):
-    return x.sign() * x.abs().pow(1 / 3)
-
-
-class _View(LatticeNumericView):
-    """Use the same retained columns for the original and cube-root views."""
-
-    def __init__(self, device, classification):
-        super().__init__("none", device, 4.0 if classification else None)
-
-    def fit_block(self, x):
-        support = self.fit_standardization(x)
-        if self.outlier_threshold is not None:
-            return self.fit_standardized(support)
-        self.keep_, self.mean_, self.scale_, z = support
-        return z
-
-    def transform(self, x):
-        z = self.standardize(x)
-        return z if self.outlier_threshold is None else self.transform_standardized(z)
-
-    def __getstate__(self):
-        return vars(self).copy()
-
-
 class Ensemble:
     def __init__(self, classification, categorical_indices, seed, device):
         self.classification = classification
@@ -125,15 +100,26 @@ class Ensemble:
             signs.numpy()[:, None] * y, device=self.device, dtype=torch.float32
         )
 
+    def _blocks(self, x, *, fit):
+        route = self.encoder.category_route_
+        numeric = x[:, ~route]
+        blocks = numeric, numeric.sign() * numeric.abs().pow(1 / 3), x[:, route]
+        for view, block in zip(self.views, blocks, strict=True):
+            if fit:
+                yield view.fit_standardized(view.fit_standardization(block))
+            else:
+                # A serialized LatticeNumericView restores its statistics on CPU.
+                if view.device_ != x.device:
+                    view.to(x.device)
+                yield view.transform_standardized(view.standardize(block))
+
     def fit_transform(self, X, y):
         encoded = self.encoder.fit_transform(X)
         x = torch.as_tensor(encoded, device=self.device, dtype=torch.float64)
         route = self.encoder.category_route_
-        self.views = [_View(self.device, self.classification) for _ in range(3)]
-        blocks = [
-            view.fit_block(block)
-            for view, block in zip(self.views, (x[:, ~route], _cbrt(x[:, ~route]), x[:, route]))
-        ]
+        threshold = 4.0 if self.classification else None
+        self.views = [LatticeNumericView("none", x.device, threshold) for _ in range(3)]
+        blocks = list(self._blocks(x, fit=True))
         kept = np.concatenate(
             [
                 np.flatnonzero(~route)[self.views[0].keep_],
@@ -147,16 +133,10 @@ class Ensemble:
         )
         return self._assemble(x, blocks, fit=True), targets
 
-    def transform(self, encoded):
+    def transform(self, frame):
+        encoded = self.encoder.transform(frame)
         x = torch.as_tensor(encoded, device=self.device, dtype=torch.float64)
-        route = self.encoder.category_route_
-        blocks = [
-            v.transform(block)
-            for v, block in zip(
-                self.views, (x[:, ~route], _cbrt(x[:, ~route]), x[:, route])
-            )
-        ]
-        return self._assemble(x, blocks, fit=False)
+        return self._assemble(x, list(self._blocks(x, fit=False)), fit=False)
 
     def _assemble(self, x, blocks, *, fit):
         values = [torch.cat((v, blocks[2]), dim=1) for v in blocks[:2]]

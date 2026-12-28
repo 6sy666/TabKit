@@ -127,3 +127,23 @@ def test_prefix_uses_the_same_member_draws(tmp_path):
     part = fit(3, 2)
     assert full.values.shape == (8, len(query), 3)
     np.testing.assert_allclose(full.values[:3], part.values, rtol=2e-5, atol=2e-6)
+
+
+@pytest.mark.parametrize("width", [256, 512])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA fastpath")
+@torch.inference_mode()
+def test_fused_residual_bank_matches_checkpoint_order(width):
+    pytest.importorskip("triton")
+    from tabkit.models.lattice_v1_1.fused import Mixer
+    from tabkit.models.lattice_v1_1.layers import BlockAttentionResidual
+
+    generator = torch.Generator(device="cuda").manual_seed(17)
+    module = BlockAttentionResidual(width).cuda()
+    module.score.weight.normal_(generator=generator)
+    inputs = torch.randn(7, 2, 13, width, device="cuda", generator=generator).bfloat16()
+    mix = Mixer(inputs[0])
+    completed = (inputs[0],)
+    for partial in inputs[1:]:
+        actual = mix(module, completed, partial)
+        torch.testing.assert_close(actual, module(completed, partial), rtol=0, atol=0)
+        completed = (*completed, partial)

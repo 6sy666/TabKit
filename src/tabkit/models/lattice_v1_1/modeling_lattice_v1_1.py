@@ -3,46 +3,13 @@
 import torch
 
 from ...context import PreparedContext
-from ...modeling_utils import OptionalCacheMixin, categorical_mask_for
+from ...modeling_utils import OptionalCacheMixin
 from ...nn._backends import with_fused_kernels
 from ...nn.embeddings import mixed_radix_digits
-from .._member_icl import MaskedSupportMixin
-from ..kumo.modeling_kumo import KumoModel, KumoNetwork
+from ...nn.readout import dense_class_probabilities
+from ..kumo.modeling_kumo import InterleavedHeadMixin, KumoModel, KumoNetwork
 from .configuration_lattice_v1_1 import Lattice11Config
 from .layers import LatticeICL, LatticeRows
-
-
-def hierarchical_logits(icl, rows, labels, classes):
-    """Use the same group order, node temperature and log smoothing as 1.0."""
-
-    def predict(context, query, y, k):
-        groups = min((k + 9) // 10, 10)
-        size, extra = divmod(k, groups)
-        bounds = [i * size + min(i, extra) for i in range(groups + 1)]
-        if groups == 1:
-            targets = y
-            width = k
-        else:
-            targets = torch.bucketize(y.contiguous(), y.new_tensor(bounds[1:-1]), right=True)
-            width = groups
-
-        logits = icl(torch.cat((context, query), dim=1), targets)
-        probs = (logits[..., :width].float() / 0.9).softmax(-1)
-        if groups == 1:
-            return probs
-
-        # Class permutations give different support counts in each member.
-        children = []
-        for i, (lo, hi) in enumerate(zip(bounds, bounds[1:])):
-            members = []
-            for r, q, labels_i, mask in zip(context, query, y, targets == i):
-                local = predict(r[mask][None], q[None], (labels_i[mask] - lo)[None], hi - lo)
-                members.append(local)
-            children.append(probs[..., i : i + 1] * torch.cat(members))
-        return torch.cat(children, dim=-1)
-
-    n = labels.size(1)
-    return (predict(rows[:, :n], rows[:, n:], labels, classes) + 1e-6).log()
 
 
 class Lattice11Network(KumoNetwork):
@@ -60,10 +27,14 @@ class Lattice11Network(KumoNetwork):
         labels = self.row_embedding.y_emb(digits).mean(0)
         rows = self.row_embedding(x, y, mask, label_embeddings=labels)
 
-        def predict(x, y):
-            return self.head(self.icl_block(x, y))
+        def predict(x, y, width):
+            logits = self.head(self.icl_block(x, y))
+            return (logits[..., :width].float() / 0.9).softmax(-1)
 
-        return hierarchical_logits(predict, self.row_project(rows), y, classes)
+        probs = dense_class_probabilities(
+            self.row_project(rows), y, num_classes=classes, max_classes=10, predict=predict
+        )
+        return (probs + 1e-6).log()
 
 
 def _network_key(key):
@@ -93,19 +64,7 @@ class Lattice11Backbone(KumoModel):
         return cls._from_network_state(config, weights, assign=True)
 
 
-class _Lattice11Head(MaskedSupportMixin, OptionalCacheMixin, Lattice11Backbone):
-    explicit_query_layers = True
-    row_embedding_site = ("network.head", 0)
-    icl_layer_path = "network.icl_block.layers"
-    attention_readouts = {"last_icl": icl_layer_path + ".-1.attn.sdpa"}
-    classification_output = "logits"
-    class_capacity = 10
-    regression_output = "quantiles"
-    supports_member_cache = True
-
-    def forward(self, x, y, categorical_mask=None):
-        return self.network(x, y, categorical_mask_for(x, categorical_mask))
-
+class _Lattice11Head(InterleavedHeadMixin, OptionalCacheMixin, Lattice11Backbone):
     @staticmethod
     def _cache_content(requested):
         if requested not in ("auto", "kv"):

@@ -6,7 +6,8 @@ from sklearn.preprocessing import StandardScaler
 
 from ...batching import cuda_available_bytes, request_batch_rows
 from ...context import CacheBlock, MemberBatchContext
-from ...postprocessing import classification_probabilities, pool_member_scores
+from ...postprocessing import align_class_logits, classification_probabilities, pool_member_scores
+from ...preprocessing.ensemble import member_ranges
 from ...task import (
     DEFAULT_QUANTILES,
     ClassificationPrediction,
@@ -16,9 +17,11 @@ from ...task import (
     quantile_levels,
     regression_targets,
 )
+from .._member_icl import projected_cache_blocks
 from ..kumo.configuration_kumo import KumoConfig
 from ..kumo.processing_kumo import KumoContext
 from ..kumo.recipe import KumoRecipe
+from ..lattice.official_recipe.adaptive_batching import member_budget
 from .inference import memory
 from .recipe import MEMBERS, Ensemble
 
@@ -29,16 +32,13 @@ class _SharedContext(KumoContext):
     def move_cache(self, device):
         super().move_cache(device)
         if self.cache is None:
-            self.recipe._context_inputs = tuple(t.to(device) for t in self.recipe._context_inputs)
+            self.support = tuple(t.to(device) for t in self.support)
 
     @torch.no_grad()
     def predict(self, x_query, *, levels=DEFAULT_QUANTILES, query_batch_size=None):
         if self.cache is not None:
             return super().predict(x_query, levels=levels, query_batch_size=query_batch_size)
-        *support, target = self.recipe._context_inputs
-        query = self.recipe.query(x_query)
-        joint = [torch.cat((x, q)) for x, q in zip(support, query, strict=True)]
-        return self._predict_groups(joint, target, None, levels)
+        return self._predict_joint(x_query, self.support, levels)
 
 
 def shared_context(head, x, y, categories, cache, stream_from_cpu):
@@ -55,6 +55,8 @@ def shared_context(head, x, y, categories, cache, stream_from_cpu):
     )
     if cache:
         state.fit()
+    else:
+        state.support = recipe.take_context()
     return state
 
 
@@ -65,7 +67,7 @@ def _member_width(config, device, rows, columns):
     free = min(38 * 1024**3, cuda_available_bytes(device))
     budget = min(free // 2, free - MEMBERS * (rows * kv + fixed))
     limit = min(
-        config.member_batch_size, MEMBERS, 49152 // rows, 8388608 // (rows * columns),
+        config.member_batch_size, MEMBERS, member_budget(rows, columns, config.cell_channels),
         budget // (rows * (work + 2 * kv) + 2 * fixed),
     )
     return min(config.num_estimators, 1 << (max(1, limit).bit_length() - 1))
@@ -95,7 +97,7 @@ class Lattice11Context(MemberBatchContext):
         self.member_features = (self.width,) * self.config.num_estimators
         batch = _member_width(self.config, self.device, len(frame), self.width)
         members = self.config.num_estimators
-        self.groups = tuple(range(i, min(i + batch, members)) for i in range(0, members, batch))
+        self.groups = tuple(member_ranges(range(members), batch))
         self.max_query_group_size = batch
         if cache and not self.many:
             @torch.inference_mode()
@@ -123,21 +125,16 @@ class Lattice11Context(MemberBatchContext):
         if self.cache is None:
             yield CacheBlock("support", self.support, tuple(range(self.config.num_estimators)))
         for group, state in self.resident_groups(self.groups):
-            for key, tensors in state.items():
-                if isinstance(key, tuple):
-                    component, layer = key
-                    yield CacheBlock(component, tensors, tuple(group), layer)
-                else:
-                    yield CacheBlock("member_state", tensors, tuple(group), name=key)
+            yield from projected_cache_blocks(tuple(group), state)
 
     def _scores(self, frame):
-        x = self.recipe.transform(self.recipe.encoder.transform(frame))
+        x = self.recipe.transform(frame)
         mask = self.recipe.mask
         limit = request_batch_rows() or len(frame)
         # A joint validation pass repeats the entire support for each query
         # chunk. Apply the activation limits only when replaying cached KV.
         if self.cache is not None:
-            limit = min(limit, 49152 // MEMBERS, 8388608 // (MEMBERS * self.width))
+            limit = min(limit, member_budget(MEMBERS, self.width, self.config.cell_channels))
         if self.cache is not None and self.device.type == "cuda":
             work, _, _ = memory(self.config, self.width, 2 if torch.is_autocast_enabled("cuda") else 4)
             limit = min(limit, cuda_available_bytes(self.device) // (2 * MEMBERS * work))
@@ -175,8 +172,8 @@ class Lattice11Context(MemberBatchContext):
         scores = self._scores(frame)
         labels = self.recipe.labels[:self.config.num_estimators]
         if self.classification:
-            index = labels[:, None, :].expand(-1, len(frame), -1)
-            probabilities = classification_probabilities(scores.gather(2, index), self.config.output_policy)
+            aligned = align_class_logits(scores, labels)
+            probabilities = classification_probabilities(aligned, self.config.output_policy)
             return ClassificationPrediction(probabilities.cpu().numpy(), self.classes.copy())
         scores.mul_(labels[:, None, None])
         scores.mul_(float(self.scaler.scale_[0])).add_(float(self.scaler.mean_[0]))
