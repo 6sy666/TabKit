@@ -275,6 +275,8 @@ def small_config(name, task="classification"):
         return {"architecture": small_tabpfn3_architecture()}
     if name in ("Seldon", "Seldon-Mini"):
         return {"architecture": small_seldon_architecture(task)}
+    if name in ("Lattice-1.1", "Lattice-1.1-tiny"):
+        return {"cell_channels": 16, "num_inducing_points": 8, "num_icl_layers": 2}
     if name in ("Lattice", "Lattice-tiny"):
         return {"architecture": small_icl_architecture()}
     if name == "Causilo-1.5":

@@ -52,13 +52,14 @@ def fourier_pairs(phase, *, cosine_first=False, out=None):
 
 
 class FourierCellEmbedding(nn.Module):
-    def __init__(self, width, group_size=3, num_frequencies=32):
+    def __init__(self, width, group_size=3, num_frequencies=32, *, include_raw=False):
         super().__init__()
+        self.include_raw = include_raw
         self.group_offsets = tuple(2**i - 1 for i in range(group_size))
         self.num_freq = nn.Parameter(torch.randn(group_size, num_frequencies))
         self.cat_freq = nn.Parameter(torch.randn(group_size, num_frequencies))
-        self.num_lin = nn.Linear(2 * num_frequencies, width)
-        self.cat_lin = nn.Linear(2 * num_frequencies, width)
+        self.num_lin = nn.Linear(2 * num_frequencies + int(include_raw), width)
+        self.cat_lin = nn.Linear(2 * num_frequencies + int(include_raw), width)
 
     def group_indices(self, x):
         columns = torch.arange(x.size(-1), device=x.device)
@@ -99,8 +100,8 @@ class FourierCellEmbedding(nn.Module):
             fixed_bytes=freq.nbytes + weight.nbytes + bias.nbytes,
         )
         # Keep rows adjacent within each column so matmul can use a view.
-        groups, frequencies = freq.shape[-2:]
-        scratch = out.new_empty((*batch, columns, limit, groups, 2 * frequencies))
+        groups = freq.size(-2)
+        scratch = out.new_empty((*batch, columns, limit, groups, self.num_lin.in_features))
         for start in range(0, rows, limit):
             span = slice(start, start + limit)
             self._project_rows(
@@ -110,13 +111,18 @@ class FourierCellEmbedding(nn.Module):
         return out
 
     def _project_rows(self, x, group, freq, weight, bias, *, out, scratch):
-        phase = x[..., group, None].float() * freq.unsqueeze(-4)
+        values = x[..., group]
+        phase = values.unsqueeze(-1).float() * freq.unsqueeze(-4)
         if scratch is None:
-            fourier = fourier_pairs(phase).transpose(-4, -3)
+            fourier = fourier_pairs(phase)
+            if self.include_raw:
+                fourier = torch.cat((values.unsqueeze(-1), fourier), dim=-1)
+            fourier = fourier.transpose(-4, -3)
         else:
-            fourier = fourier_pairs(
-                phase.transpose(-4, -3), out=scratch[..., : x.size(-2), :, :],
-            )
+            fourier = scratch[..., :x.size(-2), :, :]
+            if self.include_raw:
+                fourier[..., 0] = values.transpose(-3, -2)
+            fourier_pairs(phase.transpose(-4, -3), out=fourier[..., int(self.include_raw):])
         del phase
         fourier = fourier.flatten(-2).to(weight.dtype)
         if out is not None:

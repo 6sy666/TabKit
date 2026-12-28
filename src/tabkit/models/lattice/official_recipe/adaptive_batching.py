@@ -31,18 +31,25 @@ def memory_terms(model, columns, element_bytes=2):
     )
     groups += model.row_num_cls
     cell = model.embed_dim
-    icl = cell * model.row_num_cls
-    layers = model.icl_num_blocks
+    return estimate_memory(
+        columns=columns, groups=groups, cell=cell, icl=cell * model.row_num_cls,
+        layers=model.icl_num_blocks, blocks=model.col_num_blocks,
+        inducing=model.col_num_inds, quantiles=getattr(model, "num_quantiles", 0),
+        element_bytes=element_bytes,
+    )
+
+
+def estimate_memory(
+    *, columns, groups, cell, icl, layers, blocks, inducing, quantiles, element_bytes
+):
     workspace = (
         12 * groups * cell * element_bytes
         + 4 * layers * icl * 4
         + 12 * icl * element_bytes
     )
-    workspace += 4 * getattr(model, "num_quantiles", 0)
+    workspace += 4 * quantiles
     cache = 2 * layers * icl * element_bytes + 2 * columns * 4
-    fixed = (
-        2 * model.col_num_blocks * groups * model.col_num_inds * cell * element_bytes
-    )
+    fixed = 2 * blocks * groups * inducing * cell * element_bytes
     return workspace, cache, fixed
 
 

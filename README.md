@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://pypi.org/project/tfmkit/"><img src="https://img.shields.io/pypi/v/tfmkit?label=PyPI&amp;labelColor=374151&amp;color=0073b7" alt="PyPI version"></a>
   <a href="https://pepy.tech/projects/tfmkit"><img src="https://static.pepy.tech/personalized-badge/tfmkit?period=total&amp;units=INTERNATIONAL_SYSTEM&amp;left_color=BLACK&amp;right_color=GREEN&amp;left_text=downloads" alt="PyPI Downloads"></a>
-  <a href="docs/models.md"><img src="https://img.shields.io/badge/31_models-37_variants-6f42c1?labelColor=374151" alt="31 models, 37 variants"></a>
+  <a href="docs/models.md"><img src="https://img.shields.io/badge/32_models-39_variants-6f42c1?labelColor=374151" alt="32 models, 39 variants"></a>
   <a href="https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/TabKit_in_5_minutes.ipynb"><img src="https://img.shields.io/badge/Try_in_Colab-374151?logo=googlecolab&amp;logoColor=F9AB00" alt="Try in Colab"></a>
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/Contributions-Welcome-2ea44f?labelColor=374151" alt="Contributions Welcome"></a>
 </p>
@@ -59,7 +59,7 @@ TabKit separates the network from [preprocessing, ensembling, and postprocessing
 
 ### Supported models
 
-TabKit supports **37 variants across 31 model families**. The [model catalog](docs/models.md) lists tasks, installation extras and checkpoint requirements for each variant, with links to the PyTorch forward passes. [Filter models by capability](docs/models.md#find-a-model) before downloading weights.
+TabKit supports **39 variants across 32 model families**. The [model catalog](docs/models.md) lists tasks, installation extras and checkpoint requirements for each variant, with links to the PyTorch forward passes. [Filter models by capability](docs/models.md#find-a-model) before downloading weights.
 
 <details>
 <summary><strong>Browse all models by architecture and release date</strong></summary>
@@ -84,7 +84,7 @@ Each model name links to its official repository. Pass the name to `tk.AutoModel
 |                                                                           | Dec 2026   | [LightPFN-2](https://github.com/GioOtto/LightPFN)                                                                                                                                                               |
 |                                                                          | Dec 2026   | [TabSil-1.5](https://github.com/Aiden-Jeon/tabsil)                                                                                                                                                              |
 |                                                                          | Nov 2026   | [Causilo-1.5](https://github.com/nums-ai/causilo)                                                                                                                                                               |
-|                                                                          | Nov 2026   | [Lattice](https://github.com/hachure-ai/Lattice), [Lattice-tiny](https://github.com/hachure-ai/Lattice)                                                                                                          |
+|                                                                          | Nov 2026   | [Lattice](https://github.com/hachure-ai/Lattice), [Lattice-tiny](https://github.com/hachure-ai/Lattice), [Lattice 1.1 Small and Tiny](docs/model-cards/lattice-1.1.md)                                                                                                          |
 |                                                                          | Nov 2026   | [Inpriora](https://github.com/ai-for-data/inpriora)                                                                                                                                                             |
 |                                                                          | Nov 2026   | [Seldon](https://github.com/Neuralk-AI/neuralk_oss), [Seldon-Mini](https://github.com/Neuralk-AI/neuralk_oss)                                                                                                    |
 |                                                                          | Oct 2026   | [TabAbax](https://github.com/tababax-research/TabAbax)                                                                                                                                                          |

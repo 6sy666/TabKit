@@ -107,14 +107,19 @@ class Block(nn.Module):
         self.key_value_norm = AutocastRMSNorm(width)
         self.site = site
         self.attn = Attention(width, heads, scaling, rope, backend, chunk, site)
-        self.mlp = nn.Sequential(
+        self.mlp = self.make_mlp(width)
+
+    @staticmethod
+    def make_mlp(width):
+        mlp = nn.Sequential(
             AutocastRMSNorm(width),
             nn.Linear(width, 2 * width),
             nn.GELU(),
             nn.Linear(2 * width, width),
         )
-        nn.init.zeros_(self.mlp[-1].weight)
-        nn.init.zeros_(self.mlp[-1].bias)
+        nn.init.zeros_(mlp[-1].weight)
+        nn.init.zeros_(mlp[-1].bias)
+        return mlp
 
     @compile_region
     def projections(self, rows):
@@ -150,20 +155,22 @@ class Block(nn.Module):
 
 
 class ColumnBlock(nn.Module):
-    def __init__(self, width, inducing_points, *, backend="sdpa", chunk=256):
+    def __init__(
+        self, width, inducing_points, *, backend="sdpa", chunk=256, block=Block, family="kumo"
+    ):
         super().__init__()
         self.inducing_points = nn.Parameter(torch.empty(inducing_points, width))
         nn.init.trunc_normal_(self.inducing_points, std=0.02)
-        self.inducing_block = Block(
+        self.inducing_block = block(
             width,
             4,
             QueryScaling(4),
             backend=backend,
             chunk=chunk,
-            site="kumo.columns.rows",
+            site=f"{family}.columns.rows",
         )
-        self.output_block = Block(
-            width, 4, backend=backend, chunk=chunk, site="kumo.columns.inducing_points"
+        self.output_block = block(
+            width, 4, backend=backend, chunk=chunk, site=f"{family}.columns.inducing_points"
         )
 
     def _induce(self, points, context):
@@ -223,6 +230,9 @@ class LabelEmbedding(nn.Module):
 
 
 class RowEmbedding(LabelEmbedding):
+    cell_class = CellEmbedding
+    block_class = Block
+    family = "kumo"
     kv_cache_format = "native"
 
     def __init__(self, config):
@@ -230,23 +240,26 @@ class RowEmbedding(LabelEmbedding):
         super().__init__(width, config.task == "classification")
         self.readout_token = nn.Parameter(torch.empty(config.num_readout_tokens, width))
         nn.init.trunc_normal_(self.readout_token, std=0.02)
-        self.cell_embedding = CellEmbedding(width)
+        self.cell_embedding = self.cell_class(width)
         self.kv_cache_format = group_setting(config.kv_cache_format, "row_embedding")
         backend = configured_group_backend(config, "row_embedding", native="sdpa")
         self.col_blocks = nn.ModuleList(
-            ColumnBlock(width, config.preset.num_inducing_points, backend=backend, chunk=config.attention_chunk_size)
+            ColumnBlock(
+                width, config.num_inducing_points, backend=backend,
+                chunk=config.attention_chunk_size, block=self.block_class, family=self.family,
+            )
             for _ in range(config.num_embedding_layers)
         )
         rope = Rotary(width // 4)
         self.row_blocks = nn.ModuleList(
-            Block(
+            self.block_class(
                 width,
                 4,
                 QueryScaling(4, width // 4),
                 rope,
                 backend=backend,
                 chunk=config.attention_chunk_size,
-                site="kumo.rows.features",
+                site=f"{self.family}.rows.features",
             )
             for _ in self.col_blocks
         )
@@ -301,7 +314,7 @@ class RowEmbedding(LabelEmbedding):
                 del mixed, tokens
         return self.norm(result).flatten(-2)
 
-    def forward(self, x, y, categorical, cache=None):
+    def forward(self, x, y, categorical, cache=None, *, label_embeddings=None):
         n = y.size(-1)
         ntokens, width = self.readout_token.shape
         workspace = None
@@ -326,7 +339,8 @@ class RowEmbedding(LabelEmbedding):
             out=None if workspace is None else workspace[..., ntokens:, :],
         )
         if n:
-            labels = self.embed_labels(y).unsqueeze(-2)
+            labels = self.embed_labels(y) if label_embeddings is None else label_embeddings
+            labels = labels.unsqueeze(-2)
             context = cells[..., :n, :, :]
             if workspace is None:
                 cells = torch.cat((context + labels, cells[..., n:, :, :]), -3)

@@ -291,6 +291,20 @@
       "validation_context": "support",
       "cache_content": "auto"
     },
+    "Lattice-1.1": {
+      "cuda_autocast_dtype": "bfloat16",
+      "warmup_hyperparameters": {"num_estimators": 8, "cache_context": false},
+      "column_types": "category",
+      "num_estimators": 8,
+      "validation_context": "support"
+    },
+    "Lattice-1.1-tiny": {
+      "cuda_autocast_dtype": "bfloat16",
+      "warmup_hyperparameters": {"num_estimators": 8, "cache_context": false},
+      "column_types": "category",
+      "num_estimators": 8,
+      "validation_context": "support"
+    },
     "Lattice": {
       "cache_content": "auto",
       "custom_processing": {"context_options": {"recipe": "common"}},
