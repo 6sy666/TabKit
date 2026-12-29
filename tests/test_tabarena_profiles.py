@@ -367,6 +367,13 @@ def test_only_timed_queries_contribute_to_test_work(monkeypatch):
         assert trace.transfers.groups == 5
 
 
+@pytest.mark.parametrize("name, count", [("Lattice-1.1-Small", 8), ("Lattice-1.1-Tiny", 4)])
+def test_lattice_11_member_defaults(arena_model, name, count):
+    cfg = arena_model(name).manual_configs[0]
+    assert cfg["num_estimators"] == cfg["warmup_hyperparameters"]["num_estimators"] == count
+    assert cfg["cache_device"] == "cpu_members"
+
+
 def test_lattice_official_scheduler_receives_the_member_override(arena_model):
     assert arena_model("Lattice").manual_configs[0]["column_types"] == "category"
     assert arena_model("Lattice-tiny").manual_configs[0]["column_types"] == "category"
