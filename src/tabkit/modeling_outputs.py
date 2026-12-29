@@ -366,11 +366,46 @@ def collecting_fitted_rows():
     return isinstance(_active_trace.get(), _FittedRows)
 
 
+_support_capture = ContextVar("support_capture", default=None)
+
+
+@contextmanager
+def capture_support_rows(head, layer, rows):
+    """Capture one block during prefill, including on private copies of the network."""
+    if type(layer) is not int:
+        raise TypeError("support_layer must be an integer ICL layer index")
+    blocks = head.get_submodule(head.icl_layer_path)
+    if not -len(blocks) <= layer < len(blocks):
+        raise IndexError(f"Invalid support_layer {layer} for {len(blocks)} ICL layers")
+    trace = _FittedRows(head, rows, return_members=True, tensor=False)
+    token = _support_capture.set((layer % len(blocks), trace))
+    try:
+        yield trace
+    finally:
+        _support_capture.reset(token)
+
+
+def capturing_support(layer):
+    current = _support_capture.get()
+    return current is not None and current[0] == layer
+
+
+def record_support_layer(layer, rows):
+    """Accept labeled rows in member order, excluding any special tokens."""
+    current = _support_capture.get()
+    if current is not None and current[0] == layer:
+        trace = current[1]
+        if rows.size(-2) != trace.rows:
+            raise NotImplementedError("The requested layer does not preserve the support row axis")
+        trace._append(rows)
+
+
 @dataclass
 class _AttentionTrace:
     rows: int
     support: int
     prefix: int = 0
+    suffix: int = 0
     sites: set = field(default_factory=set)
     parts: list = field(default_factory=list)
 
@@ -413,9 +448,9 @@ def record_attention_heads(module, q, k, *, backend, mask=None, rows_first=False
         raise NotImplementedError("Masked attention has no unmasked support readout")
     if rows_first:
         q, k = q.transpose(-2, -3), k.transpose(-2, -3)
-    if trace.prefix:
-        # Normalize over actual support rows, excluding declared learned prefix tokens.
-        k = k[..., trace.prefix:, :]
+    if trace.prefix or trace.suffix:
+        # Normalize over actual support rows, excluding learned registers.
+        k = k[..., trace.prefix:k.size(-2) - trace.suffix, :]
     # A KV head can serve several adjacent query heads. Bound the temporary
     # score tensor even when fitting a large support set.
     q = q.unflatten(-3, (k.size(-3), -1))
@@ -454,7 +489,8 @@ def capture_readout(head, networks, layer, rows, support):
     if path is None or (index is not None and ".-1" not in path):
         raise NotImplementedError(f"{type(head).__name__} has no {layer!r} attention readout")
     prefix = getattr(head, "icl_prefix_tokens", 0) if key == "last_icl" else 0
-    trace = _AttentionTrace(rows, support, prefix)
+    suffix = getattr(head, "icl_suffix_tokens", 0) if key == "last_icl" else 0
+    trace = _AttentionTrace(rows, support, prefix, suffix)
 
     def capture(module, args, result):
         if _active_readout.get() is trace:

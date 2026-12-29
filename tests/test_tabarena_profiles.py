@@ -170,6 +170,7 @@ def test_profile_reaches_validation_warmup_and_refit(arena_model, name):
         "Kumo-Tabular-Small": "balanced_permutation",
         "Kumo-Tabular-Medium": "balanced_permutation",
         "Kumo-Tabular": "balanced_permutation",
+        "RefineICLV2": "balanced_permutation",
         "Seldon-Mini": "balanced_permutation",
         "Seldon": "balanced_permutation",
         "TabSil-1.5": "shared",
@@ -341,6 +342,7 @@ def test_only_timed_queries_contribute_to_test_work(monkeypatch):
             trace.batches.append({"query_rows": rows, "query_oom_retries": retries})
             trace.transfers.groups += 1
             trace.transfers.nbytes += 256
+            trace.transfers.pinned_bytes += 192
             trace.transfers.reads += 3
             trace.transfers.staging_reuses += 2
 
@@ -360,6 +362,7 @@ def test_only_timed_queries_contribute_to_test_work(monkeypatch):
             "test_query_batches": 2, "test_query_rows": 5, "test_query_oom_retries": 2,
             "test_member_cache_reads": 6, "test_member_staging_reuses": 4,
             "test_member_h2d_groups": 2, "test_member_h2d_bytes": 512,
+            "test_member_h2d_pinned_bytes": 384,
         }
         assert trace.transfers.groups == 5
 

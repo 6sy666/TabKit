@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://pypi.org/project/tfmkit/"><img src="https://img.shields.io/pypi/v/tfmkit?label=PyPI&amp;labelColor=374151&amp;color=0073b7" alt="PyPI version"></a>
   <a href="https://pepy.tech/projects/tfmkit"><img src="https://static.pepy.tech/personalized-badge/tfmkit?period=total&amp;units=INTERNATIONAL_SYSTEM&amp;left_color=BLACK&amp;right_color=GREEN&amp;left_text=downloads" alt="PyPI Downloads"></a>
-  <a href="docs/models.md"><img src="https://img.shields.io/badge/31_models-37_variants-6f42c1?labelColor=374151" alt="31 models, 37 variants"></a>
+  <a href="docs/models.md"><img src="https://img.shields.io/badge/33_models-39_variants-6f42c1?labelColor=374151" alt="33 models, 39 variants"></a>
   <a href="https://colab.research.google.com/github/LAMDA-Tabular/TabKit/blob/main/examples/notebooks/TabKit_in_5_minutes.ipynb"><img src="https://img.shields.io/badge/Try_in_Colab-374151?logo=googlecolab&amp;logoColor=F9AB00" alt="Try in Colab"></a>
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/Contributions-Welcome-2ea44f?labelColor=374151" alt="Contributions Welcome"></a>
 </p>
@@ -36,6 +36,7 @@
 
 ## 📢 News
 
+- **Dec 28, 2026** — TabKit now supports [RefineICL-2](docs/model-cards/refineicl-2.md) and [FirePFN](docs/model-cards/firepfn.md) for classification and regression.
 - **Dec 25, 2026** — [TabKit 0.1.1](https://github.com/LAMDA-Tabular/TabKit/releases/tag/v0.1.1) brings [streaming context selection](docs/inference.md#sample-a-stream), [out-of-fold predictions](docs/extensions/oof.md) and [memory-aware batching](docs/runtime.md#batching) to the table API.
 - **Dec 22, 2026** — Added [EXAONE-Tabular-1.5](docs/model-cards/exaone-tabular-1.5.md) for classification and regression.
 - **Dec 17, 2026** — The new [Trainer](docs/trainer.md) supports [pretraining from scratch](docs/develop-a-model.md) and [fine-tuning pretrained models](docs/finetuning.md).
@@ -59,7 +60,7 @@ TabKit separates the network from [preprocessing, ensembling, and postprocessing
 
 ### Supported models
 
-TabKit supports **37 variants across 31 model families**. The [model catalog](docs/models.md) lists tasks, installation extras and checkpoint requirements for each variant, with links to the PyTorch forward passes. [Filter models by capability](docs/models.md#find-a-model) before downloading weights.
+TabKit supports **39 variants across 33 model families**. The [model catalog](docs/models.md) lists tasks, installation extras and checkpoint requirements for each variant, with links to the PyTorch forward passes. [Filter models by capability](docs/models.md#find-a-model) before downloading weights.
 
 <details>
 <summary><strong>Browse all models by architecture and release date</strong></summary>
@@ -80,8 +81,10 @@ Each model name links to its official repository. Pass the name to `tk.AutoModel
 |                                                                          | Jun 2026   | [TabDPT-Turbo](https://github.com/layer6ai-labs/TabDPT-inference)                                                                                                                                               |
 |                                                                          | Jun 2026   | [TabSwift](https://github.com/LAMDA-Tabular/TabSwift)                                                                                                                                                           |
 |                                                                          | Oct 2024   | [TabDPT](https://github.com/layer6ai-labs/TabDPT-inference)                                                                                                                                                     |
-| [Row-level ICL (two-stage)](docs/models.md#row-level-icl-two-stage)       | Dec 2026   | [EXAONE-Tabular-1.5](https://github.com/LGAI-Research/EXAONE-Tabular/tree/v1.5)                                                                                                                                 |
+| [Row-level ICL (two-stage)](docs/models.md#row-level-icl-two-stage)       | Dec 2026   | [RefineICL-2](https://huggingface.co/inclusionAI/LingSante-Pulse-RefineICL-2)                                                                                                                                  |
+|                                                                          | Dec 2026   | [EXAONE-Tabular-1.5](https://github.com/LGAI-Research/EXAONE-Tabular/tree/v1.5)                                                                                                                                 |
 |                                                                           | Dec 2026   | [LightPFN-2](https://github.com/GioOtto/LightPFN)                                                                                                                                                               |
+|                                                                          | Dec 2026   | [FirePFN](https://github.com/LUH-AI/FirePFN)                                                                                                                                                                    |
 |                                                                          | Dec 2026   | [TabSil-1.5](https://github.com/Aiden-Jeon/tabsil)                                                                                                                                                              |
 |                                                                          | Nov 2026   | [Causilo-1.5](https://github.com/nums-ai/causilo)                                                                                                                                                               |
 |                                                                          | Nov 2026   | [Lattice](https://github.com/hachure-ai/Lattice), [Lattice-tiny](https://github.com/hachure-ai/Lattice)                                                                                                          |
@@ -193,6 +196,8 @@ Here `fit` prepares the labeled rows as context and keeps the weights fixed. Use
 
 TabKit uses each model's default ensemble. Pass `num_estimators=1` to `from_name` to [run a single member](docs/inference.md#single-member-and-ensemble-inference).
 
+Try a notebook on [classification](examples/notebooks/classification.ipynb), [regression with prediction intervals](examples/notebooks/regression.ipynb) or [time series forecasting](examples/notebooks/forecasting.ipynb). Each runs independently on CPU.
+
 ### Pretrain a model from scratch
 
 Train a small Kumo classifier on CPU without downloading weights or datasets. At each of five training steps, `GaussianPrior` generates four new tables and `Trainer` updates the model weights.
@@ -226,7 +231,7 @@ For a longer run, try the [600-step example](examples/README.md#pretrain-a-model
 
 ## 📊 Benchmarks
 
-We compared TabKit with the upstream implementations of 15 models on [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results). Each pair ran on the same RTX PRO 6000 across 51 datasets. The median absolute Elo difference was **0.75**.
+We evaluated 17 models on [TabArena-Lite](benchmarks/tabarena/README.md#tabarena-lite-results). For 16 models, we also ran the upstream implementations on the same RTX PRO 6000 across all 51 datasets. The median absolute Elo difference across these pairs was **0.80**.
 
 Under TabKit’s [shared timing protocol](benchmarks/README.md#compare-models-under-one-protocol), fit time includes eight validation folds and a full refit. Inference time includes CPU-to-GPU context transfers.
 
@@ -245,16 +250,17 @@ Each pair shows **upstream → TabKit**, with the lower time in bold. Across the
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Causilo-1.5 | 2129.57 → 2129.57 | **0.8982** → 1.3393 | **1102.50** → 1419.98 | 0.24448 → **0.13589** | 207.16 → **72.14** | 1.80× |
 | Kumo-Large | 2059.55 → 2059.55 | 2.4681 → **1.8751** | 2855.00 → **2495.44** | 0.25402 → **0.14991** | 160.74 → **139.01** | 1.69× |
+| RefineICL-2 | 2045.40 → 2047.50 | 2.6457 → **1.0733** | 1703.91 → **1277.45** | 0.32281 → **0.09364** | 149.59 → **70.07** | 3.45× |
 | Seldon | 1943.34 → 1942.32 | 1.5511 → **1.0064** | 1406.25 → **1262.69** | 0.11464 → **0.06393** | 160.14 → **64.74** | 1.79× |
 | TabPFN-3.5 | 1867.61 → 1866.76 | **1.0222** → 1.1183 | 1305.08 → **1216.03** | 0.27638 → **0.08017** | 230.94 → **65.87** | 3.45× |
 | Lattice | 1834.25 → 1834.25 | 0.8915 → **0.7508** | 674.56 → **566.55** | 0.07741 → **0.06013** | 36.14 → **26.31** | 1.29× |
 | TabICLv2 | 1562.36 → 1563.23 | 0.8454 → **0.6765** | 857.49 → **506.13** | 0.12642 → **0.05042** | 89.08 → **24.79** | 2.51× |
 
-[![TabArena-Lite inference time versus parameter count × ensemble size for 15 models. Upstream implementations are on the left and TabKit is on the right.](benchmarks/tabarena/results/tabarena-lite/parameters-ensemble-inference.svg)](benchmarks/tabarena/results/tabarena-lite/parameters-ensemble-inference.svg)
+[![TabArena-Lite inference time versus parameter count × ensemble size. The left panel shows 16 upstream implementations and the right shows 17 TabKit models.](benchmarks/tabarena/results/tabarena-lite/parameters-ensemble-inference.svg)](benchmarks/tabarena/results/tabarena-lite/parameters-ensemble-inference.svg)
 
-The horizontal axis shows [parameter count × configured ensemble size](benchmarks/tabarena/results/tabarena-lite/parameters.csv), averaged over 38 classification and 13 regression datasets. Lower points indicate faster median inference per 1,000 test rows. Across the 15 models, median inference time correlated more strongly with this product in TabKit (Spearman’s ρ = **0.946**) than in the upstream implementations (ρ = **0.879**).
+The horizontal axis shows [parameter count × configured ensemble size](benchmarks/tabarena/results/tabarena-lite/parameters.csv), averaged over 38 classification and 13 regression datasets. Lower points indicate faster median inference per 1,000 test rows. Across the 16 matched models, median inference time correlated more strongly with this product in TabKit (Spearman’s ρ = **0.935**) than in the upstream implementations (ρ = **0.865**).
 
-[See all 15 variants and the timing protocol](benchmarks/tabarena/README.md#tabarena-lite-results)
+[See all 17 variants and the timing protocol](benchmarks/tabarena/README.md#tabarena-lite-results)
 
 </details>
 
@@ -271,7 +277,7 @@ TabKit's [extensions](docs/extensions/README.md) use the same estimator interfac
 | [Conformal prediction](docs/extensions/conformal-prediction.md) | Use held-out data to calibrate prediction sets for classification or prediction intervals for regression.                                   |
 | [Conditional randomization](docs/extensions/conditional-prediction.md#conditional-randomization) | Test whether a feature helps predict the target given the other columns. |
 | [Bayesian optimization](docs/predictions.md#bayesian-optimization) | Rank candidates by expected improvement, probability of improvement or a confidence bound. |
-| [Interpretability](docs/extensions/interpretability.md) | Use `tk.analyze` to inspect member disagreement, [feature importance](docs/extensions/grouped-permutation-importance.md), Shapley values and attention to training rows. |
+| [Interpretability](docs/extensions/interpretability.md) | Use `tk.analyze` to inspect member disagreement and [feature importance](docs/extensions/grouped-permutation-importance.md), or [explain a prediction](examples/notebooks/interpretability.ipynb) with SHAP and training-row deletions. |
 | [Unsupervised learning](docs/extensions/unsupervised.md)        | Impute missing values, detect outliers and sample new rows from mixed numerical and categorical data.                                       |
 | [Synthetic data generation](docs/extensions/tabebm.md)          | Generate numerical samples for each class with TabEBM.                                                                                      |
 | [Many-class classification](docs/extensions/many-class.md)      | Split a task that exceeds a model's class limit into smaller classification problems.                                                       |

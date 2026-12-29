@@ -6,7 +6,7 @@ TabArena v0.1 covers 51 datasets. Lite evaluates the first split of each dataset
 
 ## TabArena-Lite results
 
-**TabArena v0.1 · Updated 24 December 2026 · 51 splits per model.** Each pair shows **upstream → TabKit** on the same RTX PRO 6000. Bold marks the lower time. Rows follow the [published default Elo](https://huggingface.co/spaces/TabArena/leaderboard/resolve/7b402dbd9e32a23e3f1cf463e7aef5a350469bf1/data/entrants_models/imputation_yes/splits_lite/tasks_all/datasets_all/website_leaderboard.csv), followed by EXAONE-Tabular-1.5.
+**TabArena v0.1 · Updated 27 December 2026 · 51 splits per model.** Each pair shows **upstream → TabKit** on the same RTX PRO 6000. Bold marks the lower time. The first 14 rows follow the [published default Elo](https://huggingface.co/spaces/TabArena/leaderboard/resolve/7b402dbd9e32a23e3f1cf463e7aef5a350469bf1/data/entrants_models/imputation_yes/splits_lite/tasks_all/datasets_all/website_leaderboard.csv).
 
 | Variant | Elo ↑ | Fit s/1k ↓ | Fit total (s) ↓ | Infer s/1k ↓ | Infer total (s) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -25,9 +25,11 @@ TabArena v0.1 covers 51 datasets. Lite evaluates the first split of each dataset
 | TabICLv2 | 1562.36 → 1563.23 | 0.8454 → **0.6765** | 857.49 → **506.13** | 0.12642 → **0.05042** | 89.08 → **24.79** |
 | LightPFN | 1411.38 → 1411.55 | **0.2244** → 0.2559 | 104.14 → **102.96** | **0.01714** → 0.02107 | 6.75 → **6.41** |
 | EXAONE-Tabular-1.5 | 2002.86 → 1998.08 | 4.5693 → **4.1516** | **5326.14** → 5951.38 | **0.34999** → 0.40433 | 727.88 → **671.58** |
-| **All 15 models** | — | — | 17311.59 → **16572.01** | — | 1846.38 → **1230.86** |
+| [RefineICL-2](../../docs/model-cards/refineicl-2.md#tabarena-lite) | 2045.40 → 2047.50 | 2.6457 → **1.0733** | 1703.91 → **1277.45** | 0.32281 → **0.09364** | 149.59 → **70.07** |
+| [FirePFN](../../docs/model-cards/firepfn.md#tabarena-lite) | — → 1518.54 | — → 0.4199 | — → 175.32 | — → 0.02785 | — → 6.78 |
+| **16 matched models** | — | — | 19015.49 → **17849.46** | — | 1995.97 → **1300.93** |
 
-The median absolute Elo difference between TabKit and the upstream implementations was **0.75** across the 15 models.
+The median absolute Elo difference was **0.80** across the 16 matched models. FirePFN's upstream adapter covers the 38 classification splits. Its [classification comparison](../../docs/model-cards/firepfn.md#tabarena-lite) is separate from the 51-split totals.
 
 <details>
 <summary><strong>Published TabArena-Lite reference · 14 models</strong></summary>
@@ -59,17 +61,17 @@ The [pinned snapshot](https://huggingface.co/spaces/TabArena/leaderboard/resolve
 - **Fit s/1k and Infer s/1k** report the median across splits. For each split, multiply seconds by 1,000 and divide by the dataset's mean training or test row count. **End-to-end s/1k** (`total_s_1k`) is the median of the per-split sums.
 - **Environment** — TabKit ran on an RTX PRO 6000 with 32 CPUs, PyTorch 2.13.0+cu130 and Triton 3.7.1. Each split ran in a fresh process. Each model started with an empty compilation cache and reused it across splits.
 
-**TabArena-Lite protocol.** Each `r0f0` split includes eight validation folds and a full refit. TabKit includes [cache transfers](#default-refit-caches) in inference time. We replaced each model's default errors in the leaderboard snapshot and recomputed Elo and Improvability against the other 116 methods. We added EXAONE-Tabular-1.5 as a new entry against all 117 methods. RandomForest (default) anchors Elo at 1,000.
+**TabArena-Lite protocol.** Each `r0f0` split includes eight validation folds and a full refit. TabKit includes [cache transfers](#default-refit-caches) in inference time. For models in the leaderboard snapshot, we replaced their default errors and recomputed Elo and Improvability against the other 116 methods. We scored EXAONE-Tabular-1.5 and RefineICL-2 separately against all 117 methods. RandomForest (default) anchors Elo at 1,000.
 
 ### Quality versus time
 
-The [TabArena time view](https://huggingface.co/spaces/TabArena/leaderboard?__theme=system&view=time) plots Improvability (%) against median s/1k on a log scale. **Lower and farther left is better.** Purple markers show the Pareto front for each panel.
+The [TabArena time view](https://huggingface.co/spaces/TabArena/leaderboard?__theme=system&view=time) plots Improvability (%) against median s/1k on a log scale. **Lower and farther left is better.** Purple markers show the Pareto front for each panel. Each point uses 51 measured splits. The published snapshot has 13 imputed regression scores for FirePFN, so only the TabKit panel includes it.
 
 | Pareto front | Published by TabArena | Upstream (RTX PRO 6000) | TabKit (RTX PRO 6000) |
 |---|---:|---:|---:|
-| Fit | [6 of 14](results/tabarena-lite/published-fit.svg) | [6 of 15](results/tabarena-lite/upstream-fit.svg) | [6 of 15](results/tabarena-lite/tabkit-fit.svg) |
-| Inference | [7 of 14](results/tabarena-lite/published-inference.svg) | [7 of 15](results/tabarena-lite/upstream-inference.svg) | [4 of 15](results/tabarena-lite/tabkit-inference.svg) |
-| End-to-end | [6 of 14](results/tabarena-lite/published-end-to-end.svg) | [6 of 15](results/tabarena-lite/upstream-end-to-end.svg) | [5 of 15](results/tabarena-lite/tabkit-end-to-end.svg) |
+| [Fit](results/tabarena-lite/fit-comparison.svg) | [6 of 14](results/tabarena-lite/published-fit.svg) | [6 of 16](results/tabarena-lite/upstream-fit.svg) | [7 of 17](results/tabarena-lite/tabkit-fit.svg) |
+| [Inference](results/tabarena-lite/inference-comparison.svg) | [7 of 14](results/tabarena-lite/published-inference.svg) | [7 of 16](results/tabarena-lite/upstream-inference.svg) | [5 of 17](results/tabarena-lite/tabkit-inference.svg) |
+| [End-to-end](results/tabarena-lite/end-to-end-comparison.svg) | [6 of 14](results/tabarena-lite/published-end-to-end.svg) | [6 of 16](results/tabarena-lite/upstream-end-to-end.svg) | [6 of 17](results/tabarena-lite/tabkit-end-to-end.svg) |
 
 ![TabArena-Lite fit time on RTX PRO 6000. Upstream implementations on the left and TabKit on the right share the same axes.](results/tabarena-lite/fit-comparison.svg)
 
@@ -77,7 +79,7 @@ The [TabArena time view](https://huggingface.co/spaces/TabArena/leaderboard?__th
 
 Compare [Improvability](results/tabarena-lite/parameters-comparison.svg) or [inference time](results/tabarena-lite/parameters-inference.svg) against model size. Both figures use [parameter counts](results/tabarena-lite/parameters.csv) from the released weights loaded in TabKit. We count shared weights once per network and average over 38 classification and 13 regression datasets.
 
-The [ensemble comparison](results/tabarena-lite/parameters-ensemble-inference.svg) plots median inference time against parameter count × configured ensemble size. We multiply within each task type before averaging across the same 51 datasets. Both panels use the same member counts. Inpriora used 5–7 of its 8 configured members on four TabKit regression splits.
+The [ensemble comparison](results/tabarena-lite/parameters-ensemble-inference.svg) plots median inference time against parameter count × configured ensemble size. We multiply within each task type before averaging across the same 51 datasets. Both panels use the same configured member counts for the 16 matched models. Inpriora used 5–7 of its 8 configured members on four TabKit regression splits.
 
 Run the [plotting script](results/plot_pareto.py) from the repository root to regenerate the comparisons and individual plots from the [plot data](results/tabarena-lite/points.csv).
 
@@ -226,7 +228,7 @@ For Full, `scores.csv` includes `repeat`, `fold` and TabArena's flattened `split
 
 Track [scores and progress](../README.md#read-the-results) in `scores.csv` and `run_status.json`. Each completed split counts once across resumes. TabKit records batches and `torch_num_threads` in `batch_sizes.jsonl`. With `--continue-on-error`, see `skipped_splits.jsonl` for failed splits.
 
-For both suites, each native `scores.csv` row lists the distinct [Triton operations](../../docs/runtime.md#operator-backends) observed during validation, refit and test prediction in `triton_ops`. Warmup and kernel self-checks are excluded.
+For both suites, native `scores.csv` rows list distinct [Triton operations](../../docs/runtime.md#operator-backends) in `fit_triton_ops` (including validation predictions and refit), `infer_triton_ops` (test prediction) and `triton_ops` (overall). An operation can appear in both stages. Warmup and kernel self-checks are excluded.
 
 ## BeyondArena
 
@@ -313,7 +315,7 @@ python -m benchmarks.tabarena.evaluate results/quickstart-native --cache-root "$
 python -m benchmarks.tabarena.evaluate results/kumo-native --cache-root "$CACHE_ROOT"
 ```
 
-**Compare two TabArena-Lite runs against a fixed snapshot.** Paired scoring replaces each model's default errors in the snapshot. Single-run scoring adds a new entry. Set `PAGES_SQLITE` and `LEADERBOARD_CSV` to the files linked in [TabArena-Lite results](#tabarena-lite-results).
+**Compare two TabArena-Lite runs against a fixed snapshot.** Paired scoring replaces each model's default results in the snapshot. EXAONE-Tabular-1.5 and [RefineICL-2](../../docs/model-cards/refineicl-2.md#tabarena-lite) postdate this snapshot, so each is scored against all 117 original methods. Single-run scoring adds a new entry. Set `PAGES_SQLITE` and `LEADERBOARD_CSV` to the files linked in [TabArena-Lite results](#tabarena-lite-results).
 
 ```bash
 python -m benchmarks.tabarena.compare results/kumo-native results/kumo-upstream \
@@ -342,13 +344,15 @@ Keep test rows out of warmup. Record `compile_config` in `run.json` and `compila
 
 ### Default refit caches
 
-Validation retains support rows or fitted preprocessing. Full refit builds reusable context. For movable caches, TabKit stages member groups from pinned CPU memory during timed prediction. Check `refit_context_kind` and the transfer counters to see what each model reused.
+Validation retains support rows or fitted preprocessing. Full refit builds reusable context. For movable caches, TabKit stages member groups from CPU memory during timed prediction, using pinned memory when available. Check `refit_context_kind` and the transfer counters to see what each model reused.
 
 | Variant | Members | Row attention | Default refit state |
 |---|---|---|---|
 | TabICLv2 | Usually 8, one at ≥700k rows per fit | MHA | Layer inputs and column inducing points. Hierarchical classification retains support rows. |
 | Kumo-Small | 8 | MHA | Layer inputs |
 | Kumo-Medium / Large | 8 / 16 | GQA | K/V used by the query heads |
+| RefineICLV2 | 8 | GQA, 8 Q and 2 KV heads | Column K/V and query K/V for support rows and eight task registers |
+| FirePFN | 2 | Four-head cross-attention | Column K/V, final support representations and regression targets where applicable |
 | Seldon-Mini | 4 | MHA | Layer inputs and column summaries |
 | Seldon | 8 classification, 4 regression | GQA, 16 Q and 2 KV heads | Query K/V and column summaries |
 | TabPFN-3.5 / Fast | 8 / 4 in the released checkpoints | MQA, 16 Q and 1 KV head | Query K/V and member processing state |
@@ -383,9 +387,10 @@ done
 ### Batching and timing
 
 - `--context-selector '{"kind":"random","size":4096,"seed":7}'` limits the support rows for each fold and refit. The selector sees only training rows and skips synthetic warmup. Omit it for [family defaults](../../docs/inference.md#choose-the-context).
-- Above [200,000 training rows](../../docs/runtime.md#large-training-tables), Kumo and Seldon distribute consecutive slices of random permutations across members. Seldon repairs missing classes when needed. Causilo-1.5 samples independently. TabSil-1.5 draws one subset per fit, stratified for classification and uniform for regression. These defaults apply to validation and refit. Test queries remain complete. Override a supported strategy with `--member-options '{"context_sampling":"independent"}'`.
+- Above [200,000 training rows](../../docs/runtime.md#large-training-tables), Kumo, RefineICL-2 and Seldon distribute consecutive slices of random permutations across members. Seldon repairs missing classes when needed. Causilo-1.5 samples independently. TabSil-1.5 draws one subset per fit, stratified for classification and uniform for regression. These defaults apply to validation and refit. Test queries remain complete. Override a supported strategy with `--member-options '{"context_sampling":"independent"}'`.
 - [Batch sizing](../../src/tabkit/batching.py) considers architecture, table shape and available memory, then accounts for staging buffers after fitting. Transfer group size, parallel members and query batch size can differ. Joint decoders, distinct feature views and hierarchical classifiers constrain batching.
 - `refit_transfer_group_size` in `scores.csv` is the fitted upper bound on members per CPU-to-GPU transfer group. For Lattice and Lattice-tiny, inspect `staged_group_sizes` in `batch_sizes.jsonl` for the actual slices used by each prediction batch.
+- `test_member_h2d_pinned_bytes` counts the portion of `test_member_h2d_bytes` copied from pinned CPU memory during timed test prediction. Reusing a group already on the GPU adds no bytes to either counter.
 - `--member-options '{"feature_shuffle":"random"}'` changes the [member schedule](../../docs/processing.md#member-options) in validation and refit. The recipe still determines the count.
 - With `member_first`, a staged group can serve multiple batches within one request. The [window budget](../../docs/runtime.md#reusing-a-member-group) limits how many batches share a transfer. Compare schedules with `--cache-traversal query_first` or `--cache-traversal member_first`. Set separate limits with `--member-batch-size`, `--query-batch-size` and `--validation-query-batch-size`. Report overrides and fallback reasons.
 - [CUDA query retries](../../docs/runtime.md#cuda-memory-recovery) run inside the original timer. In `scores.csv`, `query_oom_retries` counts shared retries across all phases and `test_query_oom_retries` counts only timed test prediction. Check `batch_sizes.jsonl` for reduced limits. The original row count excludes repeated work.

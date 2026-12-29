@@ -63,15 +63,18 @@ PyTorch 2.13 uses `pinned_max_cached_size_mb:1` to allocate blocks larger
 than 1 MiB at their requested size and release them after use. This avoids
 reusing an undersized block on that version. PyTorch 2.14+ uses
 `pinned_max_round_threshold_mb:1` so large blocks can still be reused.
-Both policies keep the fitted cache pinned for its lifetime.
+Pinned tensors stay pinned for the lifetime of the fitted cache.
 
 If a TabArena reload exceeds the pinning budget, TabKit asks PyTorch to
 release unused pinned blocks and checks the budget once more when the host
 allocator supports it. This accounts for completed transfers from refit.
 
-If the budget or host allocator rejects a group, TabKit keeps it in ordinary
-CPU memory. Transfers can take longer, but the cache contents and predictions
-are unchanged. Errors during copying or synchronization still propagate.
+If a group exceeds the budget, its unpinned tensors stay in ordinary CPU memory.
+If an individual allocation fails, TabKit keeps the successful allocations,
+releases idle pinned blocks when supported and retries the failed tensors once
+within budget. The group can then contain both pinned and ordinary tensors.
+Only pinned tensors use asynchronous transfers. Predictions reuse this placement.
+Copy and synchronization errors still propagate.
 
 When the first member group is known, TabKit starts its transfer inside the prediction request so it can overlap query preprocessing. Later groups use the same two staging slots. A model that chooses cache slices from the query starts copying after that choice.
 
@@ -104,7 +107,7 @@ model.fit(X, y)
 print(model.inference_info()["largest_fit_buffer_bytes"])
 ```
 
-Kumo, Seldon, TabFM, TabICL, TabICLv2, Lattice and EXAONE-Tabular-1.5 support this option during cached fits. To enable it for a single table, use `model.fit(X, y, offload="cpu")`. Uncached validation folds keep their usual execution. The default `offload=None` leaves each family's workspace policy unchanged. `cache_content` and `cache_device` still control what prediction reuses and where it lives.
+FirePFN, Kumo, RefineICL-2, Seldon, TabFM, TabICL, TabICLv2, Lattice and EXAONE-Tabular-1.5 support this option during cached fits. To enable it for a single table, use `model.fit(X, y, offload="cpu")`. Uncached validation folds keep their usual execution. The default `offload=None` leaves each family's workspace policy unchanged. `cache_content` and `cache_device` still control what prediction reuses and where it lives.
 
 The reported size covers the largest single host workspace. Allow extra RAM for the input, staging buffers and any CPU cache. Transfers can slow fitting, and changes in batch shape can affect mixed-precision rounding. Leave the default in place when GPU memory is sufficient.
 
@@ -114,13 +117,13 @@ These families use all eligible training rows up to the limit. Above it, benchma
 
 | Models | Rows per member | Everyday inference | Benchmark |
 |---|---:|---|---|
-| Kumo, Seldon | 200,000 | `independent` | `balanced_permutation` |
+| Kumo, RefineICL-2, Seldon | 200,000 | `independent` | `balanced_permutation` |
 | Causilo-1.5 | 200,000 | `independent` | `independent` |
 | TabSil-1.5 | 200,000 | `independent` | `shared` |
 | EXAONE-Tabular-1.5 | 100,000 | `native` | `native` |
 
 - **Independent** draws rows without replacement for each member and restores input order. Different members may overlap. Classification keeps at least one row per class.
-- **Balanced permutation** concatenates seeded random permutations and gives each member a consecutive slice. This spreads visits evenly over the ensemble. A slice crossing a permutation boundary can contain duplicates. Kumo follows the upstream row order even if a member misses a rare class. Other supported classifiers replace the minimum number of rows needed for class coverage, which can change the visit counts.
+- **Balanced permutation** concatenates seeded random permutations and gives each member a consecutive slice. This spreads visits evenly over the ensemble. A slice crossing a permutation boundary can contain duplicates. Kumo and RefineICL-2 preserve the sampled row order even if a member misses a rare class. Other supported classifiers replace the minimum number of rows needed for class coverage, which can change the visit counts.
 - **Shared** draws one subset per fit before feature and target transforms. All TabSil members use the same rows, stratified by class for classification and sampled uniformly for regression.
 - **Native** keeps EXAONE's group-specific pools, with stratified classification sampling and uniform regression sampling.
 
@@ -227,9 +230,9 @@ The table-level query retry excludes fitting, differentiable prediction, member 
 | Source | Meaning |
 |---|---|
 | `cache.transfer_groups`, `transfer_bytes` | One planned pass through a grouped CPU cache. Can be `None` for query-dependent layouts. `staging_buffer_bytes` includes alignment and prefetch. |
-| `trace.metrics()` | Actual transfers through the shared runtime (`member_h2d_groups`, `member_h2d_bytes`). `member_cache_reads` includes CPU reads. `member_staging_reuses` counts GPU staging hits. |
+| `trace.metrics()` | `member_h2d_groups` and `member_h2d_bytes` count actual transfers. `member_h2d_pinned_bytes` counts the bytes copied from pinned host memory. `member_cache_reads` includes CPU reads. `member_staging_reuses` counts GPU staging hits. |
 | `trace.batches` | Outer batches, thread counts and `internal_query_batch_size`. A resident group can serve several chunks in one read. |
-| [TabArena](../benchmarks/tabarena/README.md#batching-and-timing) | `test_member_h2d_bytes` counts transfers during timed test prediction only. |
+| [TabArena](../benchmarks/tabarena/README.md#batching-and-timing) | Divide `test_member_h2d_pinned_bytes` by `test_member_h2d_bytes` for the pinned share during timed test prediction. The share is undefined when no bytes moved. |
 
 For Lattice and Lattice-tiny, `transfer_group_size` is the largest group allowed by the fitted feature views and the member limit. During CUDA prediction, `staged_group_sizes` in each traced batch lists the widths delivered to the forward pass, including partial groups. For example, a limit of 2 can produce `[2, 1]` or `[1, 1, 1]` depending on query size and available memory.
 
@@ -316,6 +319,7 @@ with tk.record_inference() as trace:
     model.fit(X_train, y_train)
     proba = model.predict_proba(X_val)
 print(trace.triton_ops)
+print(trace.triton_ops_by_phase)
 ```
 
 Inspect `rmsnorm_backends`, `layernorm_backends`, `rotary_backends`, `swiglu_backends` and `fused_backends` under `tk.model_info(name)["native"]`. Empty tuples mean the option is unavailable.
@@ -324,12 +328,46 @@ Inspect `rmsnorm_backends`, `layernorm_backends`, `rotary_backends`, `swiglu_bac
 - TabICL exposes LayerNorm and RoPE. Both TabPFN-3.5 sizes, LightPFN and TabSil-1.5 also expose RMSNorm. Kumo and Seldon tie fused RoPE to RMSNorm. Inpriora exposes RMSNorm, SwiGLU and LayerNorm in its regression label embedding.
 - TabPFN-3.5 RMSNorm and Inpriora residual RMSNorm use a size heuristic in `auto`. They prefer PyTorch below 32,768 independent vectors per call to limit dispatch overhead. Each token and head can contribute a vector, so this threshold counts more than table rows. TabPFN-3.5 accumulates FP16 inputs in FP32.
 - Kumo, Seldon, EXAONE-Tabular-1.5 and Lattice rotate Q/K before per-head RMSNorm (`rotary_rmsnorm`). TabSil-1.5 normalizes first (`rmsnorm_rotary`). Use `tabkit.nn.rotary_rms_norm(..., norm_first=True)` for the latter order. Both orders support token-major heads (`sequence_dim=-3`), head-major layouts (`-2`) and strided projections. LightPFN's released row attention uses RoPE without per-head normalization.
+- During CUDA autocast inference, Kumo, RefineICL-2, FirePFN's table encoder and Seldon's ICL layers can normalize keys in a fresh K/V projection buffer. SDPA reads both views without a separate value copy. Cache policy and precision stay the same.
 - Under CUDA autocast, Kumo, Seldon and EXAONE-Tabular-1.5 can fuse query normalization with log-length scaling (`scaled_query`) and the optional two-layer gate (`gated_query`). This follows `rmsnorm_backend` and requires an enabled rotary backend where RoPE is configured separately. The gate can introduce small rounding differences. Use `rmsnorm_backend="torch"` for the reference computation.
 - The normalization backend can fuse a residual addition with RMSNorm in Kumo, Seldon, EXAONE-Tabular-1.5, Inpriora, LightPFN and TabSil-1.5, or with LayerNorm in TabICL, TabICLv2 and Lattice. Both outputs remain available to the block. Look for `add_rmsnorm` or `add_layernorm` in the trace.
 - Both Lattice sizes, Causilo-1.5, EXAONE-Tabular-1.5 and LightPFN-2 use `fused_backend="torch"` or `"auto"` for family-specific operations. EXAONE can fuse cell features and their projection (`cell_embedding`).
 - Causilo-1.5 and LightPFN-2 also use the shared residual addition and RMSNorm implementation. Causilo uses it for large, dense column updates and can normalize keys in a packed K/V projection (`packed_k_norm`) under CUDA FP16 autocast. LightPFN-2 uses it in the ICL blocks and may stay entirely on PyTorch for small tables.
 
-`trace.triton_ops` lists each observed Triton operation once, including specialized paths such as `lattice.attn_res`, `causilo.cls_readout` and `lightpfn_2.cell_embedding`. The list excludes warmup, kernel self-checks and kernels generated internally by PyTorch. To inspect prediction alone, put only `predict` or `predict_proba` inside the scope. Use `trace.operator_backends` to see which operations used both PyTorch and Triton.
+`trace.triton_ops` lists each observed Triton operation once. Use `trace.triton_ops_by_phase` for individual stages and `trace.operator_backends` for backend choices. Warmup, kernel self-checks and kernels generated internally by PyTorch are excluded.
+
+`trace.metrics()` groups operations by timing stage. `fit_triton_ops` covers fit, validation predictions and refit. `infer_triton_ops` covers prediction. A direct layer call outside these stages appears only in the overall `triton_ops` list and the `unscoped` entry.
+
+### Optional sequence kernels
+
+[FirePFN](model-cards/firepfn.md) uses the shared `tabkit.nn.mamba3_siso` scan for both tasks and `tabkit.nn.gated_delta_rule` for classification. They mix labeled rows during context construction. Predictions that reuse the fitted context skip these scans. The readout still uses the configured attention backend.
+
+| Setting | Explicit CUDA provider | Optional extra | Requirements for the CUDA path |
+|---|---|---|---|
+| `gated_delta_backend` | `"fla"` | `fla` ([fla-core](https://pypi.org/project/fla-core/)) | SM80+, 64 Q/K channels and 64 or 128 V channels per head |
+| `mamba3_backend` | `"mamba_ssm"` | `mamba3` ([mamba-ssm](https://pypi.org/project/mamba-ssm/)) | SM90+, 64 Q/K/V channels per head, SISO without rotation |
+
+Each setting defaults to `"torch"` for everyday use and `"auto"` for benchmarks. With `"auto"`, each scan independently uses its installed provider for supported BF16 CUDA inputs in eager inference. Missing packages, unsupported inputs, gradient tracking and compilation select PyTorch. Explicit provider names require the CUDA path. Kernel execution errors propagate in either mode.
+
+Install either or both extras. Install PyTorch first. Building `mamba-ssm` from source requires a compatible CUDA toolkit and may require [disabling build isolation](https://github.com/state-spaces/mamba#installation).
+
+```bash
+python -m pip install -e '.[firepfn,fla,mamba3]'
+```
+
+Using the Wine split above, inspect the dispatched providers during fit. First use can include compilation and autotuning.
+
+```python
+model = tk.AutoModel.from_name(
+    "FirePFN", task="classification", device="cuda",
+    gated_delta_backend="auto", mamba3_backend="auto",
+)
+with tk.record_inference() as trace:
+    model.fit(X_train, y_train)
+print(trace.operator_backends["gated_delta"], trace.operator_backends["mamba3"])
+```
+
+The benchmark records `gated_delta_backends_used` and `mamba3_backends_used`. The Mamba-3 SISO kernel also appears in `triton_ops`. FLA selects its own implementation internally.
 
 ## Compilation and warmup
 
