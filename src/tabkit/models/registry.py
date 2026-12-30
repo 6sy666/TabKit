@@ -354,6 +354,22 @@ ARCHITECTURES = (
             ),
         ),
     ),
+    Architecture(
+        module="lattice_v1_1",
+        prefix="Lattice11",
+        backbone="Lattice11Backbone",
+        context_kind="kv",
+        attention_site=AttentionSite.context_rows("lattice_v1_1.icl.rows"),
+        variants=(
+            Variant(
+                "Lattice-1.1-Small",
+                "Lattice11Model",
+                aliases=("Lattice-1.1",),
+                defaults={"size": "small"},
+            ),
+            Variant("Lattice-1.1-Tiny", "Lattice11TinyModel", defaults={"size": "tiny"}),
+        ),
+    ),
     Architecture.standard(
         "limix_2", "LimiX2", "LimiX-2-1016",
         context_kind="kv",

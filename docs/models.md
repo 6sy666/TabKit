@@ -1,6 +1,6 @@
 # Model catalog
 
-TabKit supports **39 variants across 33 model families**. Choose a model for your task, install its extra and pass the name to `tk.AutoModel.from_name`. Check [weight requirements](#checkpoint-notes) before your first fit.
+TabKit supports **41 variants across 34 model families**. Choose a model for your task, install its extra and pass the name to `tk.AutoModel.from_name`. Check [weight requirements](#checkpoint-notes) before your first fit.
 
 For Kumo-Small, run `python -m pip install 'tfmkit[kumo]'`. If you [installed from source](installation.md#install-from-source), run `python -m pip install -e '.[kumo]'` from the repository root.
 
@@ -120,6 +120,7 @@ The first stage varies across models. [TabICL](https://proceedings.mlr.press/v26
 | FirePFN | [Source](../src/tabkit/models/firepfn/modeling_firepfn.py) | [FirePFNModel](../src/tabkit/models/firepfn/estimator.py) | Both | firepfn | [FirePFN](https://github.com/LUH-AI/FirePFN) |
 | TabSil-1.5 | [Source](../src/tabkit/models/tabsil_1_5/modeling_tabsil_1_5.py) | [TabSil15Model](../src/tabkit/models/tabsil_1_5/estimator.py) | Both | tabsil | [tabsil](https://github.com/Aiden-Jeon/tabsil) |
 | Causilo-1.5 | [Source](../src/tabkit/models/causilo_1_5/modeling_causilo_1_5.py) | [Causilo15Model](../src/tabkit/models/causilo_1_5/estimator.py) | Both | causilo | [causilo](https://github.com/nums-ai/causilo) |
+| Lattice-1.1-Small, Lattice-1.1-Tiny | [Source](../src/tabkit/models/lattice_v1_1/modeling_lattice_v1_1.py) | [Lattice11Model](../src/tabkit/models/lattice_v1_1/estimator.py), [Lattice11TinyModel](../src/tabkit/models/lattice_v1_1/estimator.py) | Both | lattice | [Model card and weights](model-cards/lattice-1.1.md) |
 | Lattice, Lattice-tiny | [Source](../src/tabkit/models/lattice/modeling_lattice.py) | [LatticeModel](../src/tabkit/models/lattice/estimator.py), [LatticeTinyModel](../src/tabkit/models/lattice/estimator.py) | Both | lattice | [Lattice](https://github.com/hachure-ai/Lattice) |
 | Inpriora | [Source](../src/tabkit/models/inpriora/modeling_inpriora.py) | [InprioraModel](../src/tabkit/models/inpriora/estimator.py) | Both | inpriora | [inpriora](https://github.com/ai-for-data/inpriora) |
 | Seldon, Seldon-Mini | [Source](../src/tabkit/models/seldon/modeling_seldon.py) | [SeldonModel](../src/tabkit/models/seldon/estimator.py), [SeldonMiniModel](../src/tabkit/models/seldon/estimator.py) | Both | seldon | [neuralk_oss](https://github.com/Neuralk-AI/neuralk_oss) |
@@ -151,6 +152,7 @@ See [weights and inputs](inference.md#weights-and-inputs) for local files and Hu
 - **Causilo** uses the `classifier/` or `regressor/` directory of a release snapshot.
 - **[FirePFN](model-cards/firepfn.md)** loads a task-specific checkpoint from `LUHAI/FirePFN`. Each checkpoint includes its frozen Kumo encoder.
 - **Kumo** uses the base package with local files. Install `tfmkit[kumo]` for automatic downloads. The short names `Kumo-Small`, `Kumo-Medium` and `Kumo-Large` select `Kumo-Tabular-Small`, `Kumo-Tabular-Medium` and `Kumo-Tabular`, respectively. `Kumo-Tabular-Large` also selects the large model.
+- **Lattice-1.1-Small** and **Lattice-1.1-Tiny** download [pinned 1.1 weights](model-cards/lattice-1.1.md). `Lattice-1.1` is an alias for Small. Small defaults to eight members and Tiny to four.
 - **Lattice** and **Lattice-tiny** share Fourier cell encoding, interleaved column and row attention, and the AttnRes ICL stack.
 - **[RefineICL-2](model-cards/refineicl-2.md)** selects the eight-member native model (`thinking=False` upstream). Use `RefineICLV2`, `RefineICL-2` or the full Hub ID. TabKit downloads a separate checkpoint for each task.
 - **Seldon** and **Seldon-Mini** share category codes, count features and error-correcting output codes (ECOC) with Kumo. The Seldon recipe sets the permutation order and pooling. Customize via `recipe={...}` or `SeldonRecipe.numerical_view`.

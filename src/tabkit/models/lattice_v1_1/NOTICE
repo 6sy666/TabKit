@@ -1,0 +1,11 @@
+Lattice 1.1
+Developed by Hachure-AI & Nanjing University.
+Copyright 2026 Hachure-AI
+
+Source: https://github.com/hachure-ai/Lattice/tree/f0717cd7f2176b77b328da5759d20b114b2a1fc7
+The lattice_v1_1 package adapts the ensemble schedule, ranked cells,
+hierarchical classifier, attention residuals and memory estimates for TabKit.
+It uses the shared Lattice and Kumo components. Portions of the attention
+and cell embedding implementation derive from NVIDIA structured-data-models
+and TabFM (Copyright 2026 Google LLC, Apache License 2.0).
+See also the upstream notices in ../lattice/NOTICE and ../kumo/LICENSE-Kumo.txt.

@@ -6,7 +6,7 @@ TabArena v0.1 covers 51 datasets. Lite evaluates the first split of each dataset
 
 ## TabArena-Lite results
 
-**TabArena v0.1 · Updated 27 December 2026 · 51 splits per model.** Each pair shows **upstream → TabKit** on the same RTX PRO 6000. Bold marks the lower time. The first 14 rows follow the [published default Elo](https://huggingface.co/spaces/TabArena/leaderboard/resolve/7b402dbd9e32a23e3f1cf463e7aef5a350469bf1/data/entrants_models/imputation_yes/splits_lite/tasks_all/datasets_all/website_leaderboard.csv).
+**TabArena v0.1 · Updated 30 December 2026 · 51 splits per model.** Each pair shows **upstream → TabKit** on the same RTX PRO 6000. Bold marks the lower time. The first 14 rows follow the [published default Elo](https://huggingface.co/spaces/TabArena/leaderboard/resolve/7b402dbd9e32a23e3f1cf463e7aef5a350469bf1/data/entrants_models/imputation_yes/splits_lite/tasks_all/datasets_all/website_leaderboard.csv).
 
 | Variant | Elo ↑ | Fit s/1k ↓ | Fit total (s) ↓ | Infer s/1k ↓ | Infer total (s) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -15,21 +15,23 @@ TabArena v0.1 covers 51 datasets. Lite evaluates the first split of each dataset
 | Seldon | 1943.34 → 1942.32 | 1.5511 → **1.0064** | 1406.25 → **1262.69** | 0.11464 → **0.06393** | 160.14 → **64.74** |
 | Kumo-Medium | 1916.52 → 1915.52 | 1.3818 → **0.8936** | 1030.33 → **888.41** | 0.12978 → **0.06729** | 59.05 → **47.44** |
 | TabPFN-3.5 | 1867.61 → 1866.76 | **1.0222** → 1.1183 | 1305.08 → **1216.03** | 0.27638 → **0.08017** | 230.94 → **65.87** |
-| Lattice | 1834.25 → 1834.25 | 0.8915 → **0.7508** | 674.56 → **566.55** | 0.07741 → **0.06013** | 36.14 → **26.31** |
+| Lattice | 1834.25 → — | 0.8915 → — | 674.56 → — | 0.07741 → — | 36.14 → — |
 | Seldon-Mini | 1824.46 → 1822.57 | 0.4950 → **0.3397** | 300.84 → **235.74** | 0.03594 → **0.02499** | 13.23 → **10.68** |
 | Inpriora | 1815.98 → 1816.73 | 0.9823 → **0.8748** | 966.42 → **772.12** | **0.05694** → 0.07599 | **37.53** → 45.49 |
 | Kumo-Small | 1801.60 → 1801.95 | 0.8278 → **0.5531** | 540.18 → **395.58** | 0.08783 → **0.03891** | 32.21 → **21.65** |
 | TabPFN-3.5-Fast | 1795.69 → 1797.17 | 0.4923 → **0.4768** | 432.56 → **360.45** | 0.09254 → **0.03465** | 66.12 → **16.73** |
-| Lattice-tiny | 1687.88 → 1687.61 | 0.4477 → **0.4124** | 251.04 → **231.15** | 0.03209 → **0.02598** | 10.86 → **8.72** |
+| Lattice-tiny | 1687.88 → — | 0.4477 → — | 251.04 → — | 0.03209 → — | 10.86 → — |
 | LightPFN-2 | 1608.41 → 1608.41 | **0.2373** → 0.3638 | **159.05** → 167.40 | **0.02229** → 0.02791 | **8.55** → 9.31 |
 | TabICLv2 | 1562.36 → 1563.23 | 0.8454 → **0.6765** | 857.49 → **506.13** | 0.12642 → **0.05042** | 89.08 → **24.79** |
 | LightPFN | 1411.38 → 1411.55 | **0.2244** → 0.2559 | 104.14 → **102.96** | **0.01714** → 0.02107 | 6.75 → **6.41** |
 | EXAONE-Tabular-1.5 | 2002.86 → 1998.08 | 4.5693 → **4.1516** | **5326.14** → 5951.38 | **0.34999** → 0.40433 | 727.88 → **671.58** |
 | [RefineICL-2](../../docs/model-cards/refineicl-2.md#tabarena-lite) | 2045.40 → 2047.50 | 2.6457 → **1.0733** | 1703.91 → **1277.45** | 0.32281 → **0.09364** | 149.59 → **70.07** |
 | [FirePFN](../../docs/model-cards/firepfn.md#tabarena-lite) | — → 1518.54 | — → 0.4199 | — → 175.32 | — → 0.02785 | — → 6.78 |
-| **16 matched models** | — | — | 19015.49 → **17849.46** | — | 1995.97 → **1300.93** |
+| [Lattice-1.1-Small](../../docs/model-cards/lattice-1.1.md#evaluation) | — → 1896.00 | — → 0.4909 | — → 461.85 | — → 0.04654 | — → 25.16 |
+| [Lattice-1.1-Tiny](../../docs/model-cards/lattice-1.1.md#evaluation) | — → 1715.68 | — → 0.2481 | — → 147.53 | — → 0.01939 | — → 7.38 |
+| **14 matched models** | — | — | 18089.90 → **17051.76** | — | 1948.98 → **1265.89** |
 
-The median absolute Elo difference was **0.80** across the 16 matched models. FirePFN's upstream adapter covers the 38 classification splits. Its [classification comparison](../../docs/model-cards/firepfn.md#tabarena-lite) is separate from the 51-split totals.
+The upstream charts show the 14 models with matching TabKit versions. Their median absolute Elo difference was **0.86**. The table retains the upstream Lattice 1.0 results for reference. FirePFN's upstream adapter covers the 38 classification splits. Its [classification comparison](../../docs/model-cards/firepfn.md#tabarena-lite) is separate from the 51-split totals.
 
 <details>
 <summary><strong>Published TabArena-Lite reference · 14 models</strong></summary>
@@ -61,7 +63,7 @@ The [pinned snapshot](https://huggingface.co/spaces/TabArena/leaderboard/resolve
 - **Fit s/1k and Infer s/1k** report the median across splits. For each split, multiply seconds by 1,000 and divide by the dataset's mean training or test row count. **End-to-end s/1k** (`total_s_1k`) is the median of the per-split sums.
 - **Environment** — TabKit ran on an RTX PRO 6000 with 32 CPUs, PyTorch 2.13.0+cu130 and Triton 3.7.1. Each split ran in a fresh process. Each model started with an empty compilation cache and reused it across splits.
 
-**TabArena-Lite protocol.** Each `r0f0` split includes eight validation folds and a full refit. TabKit includes [cache transfers](#default-refit-caches) in inference time. For models in the leaderboard snapshot, we replaced their default errors and recomputed Elo and Improvability against the other 116 methods. We scored EXAONE-Tabular-1.5 and RefineICL-2 separately against all 117 methods. RandomForest (default) anchors Elo at 1,000.
+**TabArena-Lite protocol.** Each `r0f0` split includes eight validation folds and a full refit. TabKit includes [cache transfers](#default-refit-caches) in inference time. For models in the leaderboard snapshot, we replaced their default errors and recomputed Elo and Improvability against the other 116 methods. We scored EXAONE-Tabular-1.5, RefineICL-2 and each Lattice 1.1 variant separately against all 117 methods. RandomForest (default) anchors Elo at 1,000.
 
 ### Quality versus time
 
@@ -69,9 +71,9 @@ The [TabArena time view](https://huggingface.co/spaces/TabArena/leaderboard?__th
 
 | Pareto front | Published by TabArena | Upstream (RTX PRO 6000) | TabKit (RTX PRO 6000) |
 |---|---:|---:|---:|
-| [Fit](results/tabarena-lite/fit-comparison.svg) | [6 of 14](results/tabarena-lite/published-fit.svg) | [6 of 16](results/tabarena-lite/upstream-fit.svg) | [7 of 17](results/tabarena-lite/tabkit-fit.svg) |
-| [Inference](results/tabarena-lite/inference-comparison.svg) | [7 of 14](results/tabarena-lite/published-inference.svg) | [7 of 16](results/tabarena-lite/upstream-inference.svg) | [5 of 17](results/tabarena-lite/tabkit-inference.svg) |
-| [End-to-end](results/tabarena-lite/end-to-end-comparison.svg) | [6 of 14](results/tabarena-lite/published-end-to-end.svg) | [6 of 16](results/tabarena-lite/upstream-end-to-end.svg) | [6 of 17](results/tabarena-lite/tabkit-end-to-end.svg) |
+| [Fit](results/tabarena-lite/fit-comparison.svg) | [6 of 14](results/tabarena-lite/published-fit.svg) | [5 of 14](results/tabarena-lite/upstream-fit.svg) | [7 of 17](results/tabarena-lite/tabkit-fit.svg) |
+| [Inference](results/tabarena-lite/inference-comparison.svg) | [7 of 14](results/tabarena-lite/published-inference.svg) | [6 of 14](results/tabarena-lite/upstream-inference.svg) | [6 of 17](results/tabarena-lite/tabkit-inference.svg) |
+| [End-to-end](results/tabarena-lite/end-to-end-comparison.svg) | [6 of 14](results/tabarena-lite/published-end-to-end.svg) | [5 of 14](results/tabarena-lite/upstream-end-to-end.svg) | [7 of 17](results/tabarena-lite/tabkit-end-to-end.svg) |
 
 ![TabArena-Lite fit time on RTX PRO 6000. Upstream implementations on the left and TabKit on the right share the same axes.](results/tabarena-lite/fit-comparison.svg)
 
@@ -79,7 +81,7 @@ The [TabArena time view](https://huggingface.co/spaces/TabArena/leaderboard?__th
 
 Compare [Improvability](results/tabarena-lite/parameters-comparison.svg) or [inference time](results/tabarena-lite/parameters-inference.svg) against model size. Both figures use [parameter counts](results/tabarena-lite/parameters.csv) from the released weights loaded in TabKit. We count shared weights once per network and average over 38 classification and 13 regression datasets.
 
-The [ensemble comparison](results/tabarena-lite/parameters-ensemble-inference.svg) plots median inference time against parameter count × configured ensemble size. We multiply within each task type before averaging across the same 51 datasets. Both panels use the same configured member counts for the 16 matched models. Inpriora used 5–7 of its 8 configured members on four TabKit regression splits.
+The [ensemble comparison](results/tabarena-lite/parameters-ensemble-inference.svg) plots median inference time against parameter count × configured ensemble size. We multiply within each task type before averaging across the same 51 datasets. Both panels use the same configured member counts for the 14 matched models. Inpriora used 5–7 of its 8 configured members on four TabKit regression splits.
 
 Run the [plotting script](results/plot_pareto.py) from the repository root to regenerate the comparisons and individual plots from the [plot data](results/tabarena-lite/points.csv).
 

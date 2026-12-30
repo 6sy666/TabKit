@@ -175,6 +175,24 @@ def test_table_batch_sdpa_keeps_broadcast_keys_masks_and_complete_context():
     torch.testing.assert_close(actual, expected)
 
 
+def test_packed_gate_up_tracks_weights_and_respects_hooks():
+    from tabkit.nn.swiglu import PackedGateUp
+
+    pack = PackedGateUp()
+    gate, up = torch.nn.Linear(4, 8), torch.nn.Linear(4, 8)
+    first = pack.weights(gate, up, torch.float32)
+    assert pack.weights(gate, up, torch.float32) is first
+    with torch.no_grad():
+        up.bias.add_(1)
+    second = pack.weights(gate, up, torch.float32)
+    assert second is not first
+    x = torch.randn(5, 4)
+    torch.testing.assert_close(F.linear(x, *second), torch.cat((gate(x), up(x)), dim=-1))
+    assert pack.weights(gate, up, torch.bfloat16)[0].dtype == torch.bfloat16
+    with gate.register_forward_hook(lambda *args: None):
+        assert pack.weights(gate, up, torch.float32) is None
+
+
 @pytest.mark.parametrize("gate_first", [True, False])
 def test_packed_swiglu_respects_projection_order(gate_first):
     gate, value = torch.randn(2, 3, 5)
@@ -381,6 +399,13 @@ def test_shared_cuda_norm_and_gate_numerics():
         assert product.data_ptr() == value.data_ptr() and torch.equal(product, expected)
     assert trace.operator_backends["rotary"] == {"torch", "triton"}
     assert all(trace.operator_backends[op] == {"triton"} for op in ("rmsnorm", "layernorm", "swiglu"))
+
+    empty = torch.empty(2, 0, 128, device="cuda", dtype=torch.bfloat16)
+    with record_inference() as trace:
+        assert silu_mul(empty, empty, backend="triton").shape == empty.shape
+        result = packed_swiglu(empty, gate_first=True, backend="triton")
+        assert result.shape == (2, 0, 64)
+    assert not trace.triton_ops
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")

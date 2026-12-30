@@ -181,12 +181,14 @@ L 817 69
     </g>
    </g>
    <g id="line2d_25">
-    <path d="M 174.600143 69
-L 174.600143 69
-L 174.600143 102.841253
-L 207.172744 102.841253
+    <path d="M 158.716963 69
+L 158.716963 69
+L 158.716963 215.082536
+L 207.172744 215.082536
 L 207.172744 252.644701
-L 386.434115 252.644701
+L 325.857379 252.644701
+L 325.857379 269.98301
+L 386.434115 269.98301
 L 386.434115 324.004345
 L 459.293282 324.004345
 L 459.293282 336.477552
@@ -231,15 +233,10 @@ z
 " style="stroke: #6a4a90; stroke-width: 0.95"/>
     </defs>
     <g clip-path="url(#p519c9cc2f4)">
-     <use xlink:href="#m178abc7796" x="174.600143" y="102.841253" style="fill: #b07cf0; stroke: #6a4a90; stroke-width: 0.95"/>
+     <use xlink:href="#m178abc7796" x="158.716963" y="215.082536" style="fill: #b07cf0; stroke: #6a4a90; stroke-width: 0.95"/>
     </g>
    </g>
    <g id="line2d_27">
-    <g clip-path="url(#p519c9cc2f4)">
-     <use xlink:href="#m178abc7796" x="207.172744" y="252.644701" style="fill: #b07cf0; stroke: #6a4a90; stroke-width: 0.95"/>
-    </g>
-   </g>
-   <g id="line2d_28">
     <defs>
      <path id="m38503317c5" d="M 0 3.6
 C 0.954731 3.6 1.870488 3.220681 2.545584 2.545584
@@ -254,7 +251,12 @@ z
 " style="stroke: #000000; stroke-opacity: 0; stroke-width: 0.95"/>
     </defs>
     <g clip-path="url(#p519c9cc2f4)">
-     <use xlink:href="#m38503317c5" x="214.545353" y="216.959933" style="fill: #acb1b8; stroke: #000000; stroke-opacity: 0; stroke-width: 0.95"/>
+     <use xlink:href="#m38503317c5" x="174.600143" y="102.841253" style="fill: #acb1b8; stroke: #000000; stroke-opacity: 0; stroke-width: 0.95"/>
+    </g>
+   </g>
+   <g id="line2d_28">
+    <g clip-path="url(#p519c9cc2f4)">
+     <use xlink:href="#m178abc7796" x="207.172744" y="252.644701" style="fill: #b07cf0; stroke: #6a4a90; stroke-width: 0.95"/>
     </g>
    </g>
    <g id="line2d_29">
@@ -279,12 +281,12 @@ z
    </g>
    <g id="line2d_33">
     <g clip-path="url(#p519c9cc2f4)">
-     <use xlink:href="#m38503317c5" x="341.109523" y="163.023663" style="fill: #acb1b8; stroke: #000000; stroke-opacity: 0; stroke-width: 0.95"/>
+     <use xlink:href="#m178abc7796" x="325.857379" y="269.98301" style="fill: #b07cf0; stroke: #6a4a90; stroke-width: 0.95"/>
     </g>
    </g>
    <g id="line2d_34">
     <g clip-path="url(#p519c9cc2f4)">
-     <use xlink:href="#m38503317c5" x="374.735404" y="252.180041" style="fill: #acb1b8; stroke: #000000; stroke-opacity: 0; stroke-width: 0.95"/>
+     <use xlink:href="#m38503317c5" x="341.109523" y="163.023663" style="fill: #acb1b8; stroke: #000000; stroke-opacity: 0; stroke-width: 0.95"/>
     </g>
    </g>
    <g id="line2d_35">
@@ -344,36 +346,36 @@ z
    </g>
    <g id="text_16">
     <g id="patch_8">
-     <path d="M 182.148143 98.943253
-L 230.355002 98.943253
-L 230.355002 86.739253
-L 182.148143 86.739253
+     <path d="M 165.264963 212.184536
+L 245.286619 212.184536
+L 245.286619 199.980536
+L 165.264963 199.980536
 z
 " style="fill: #ffffff"/>
     </g>
-    <text style="font-weight: 700; font-size: 11.3px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #7035ad" x="182.600143" y="96.287753" transform="rotate(-0 182.600143 96.287753)">LightPFN</text>
+    <text style="font-weight: 700; font-size: 11.3px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #7035ad" x="165.716963" y="209.529036" transform="rotate(-0 165.716963 209.529036)">Lattice-1.1-Tiny</text>
    </g>
    <g id="text_17">
     <g id="patch_9">
-     <path d="M 152.105689 273.746701
-L 214.239799 273.746701
-L 214.239799 261.542701
-L 152.105689 261.542701
+     <path d="M 181.060143 107.881253
+L 219.31858 107.881253
+L 219.31858 97.801253
+L 181.060143 97.801253
 z
 " style="fill: #ffffff"/>
     </g>
-    <text style="font-weight: 700; font-size: 11.3px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: middle; fill: #7035ad" x="183.172744" y="271.091201" transform="rotate(-0 183.172744 271.091201)">Seldon-Mini</text>
+    <text style="font-weight: 500; font-size: 9px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #555c64" x="181.600143" y="105.586253" transform="rotate(-0 181.600143 105.586253)">LightPFN</text>
    </g>
    <g id="text_18">
     <g id="patch_10">
-     <path d="M 221.005353 216.999933
-L 267.143009 216.999933
-L 267.143009 206.919933
-L 221.005353 206.919933
+     <path d="M 137.490634 268.746701
+L 199.624744 268.746701
+L 199.624744 256.542701
+L 137.490634 256.542701
 z
 " style="fill: #ffffff"/>
     </g>
-    <text style="font-weight: 500; font-size: 9px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #555c64" x="221.545353" y="214.704933" transform="rotate(-0 221.545353 214.704933)">Lattice-tiny</text>
+    <text style="font-weight: 700; font-size: 11.3px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: end; fill: #7035ad" x="199.172744" y="266.091201" transform="rotate(-0 199.172744 266.091201)">Seldon-Mini</text>
    </g>
    <g id="text_19">
     <g id="patch_11">
@@ -410,17 +412,28 @@ z
    </g>
    <g id="text_22">
     <g id="patch_14">
-     <path d="M 267.236633 266.417527
-L 316.084133 266.417527
-L 316.084133 256.337527
-L 267.236633 256.337527
+     <path d="M 298.120383 251.417527
+L 346.967883 251.417527
+L 346.967883 241.337527
+L 298.120383 241.337527
 z
 " style="fill: #ffffff"/>
     </g>
-    <text style="font-weight: 500; font-size: 9px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: middle; fill: #555c64" x="291.660383" y="264.122527" transform="rotate(-0 291.660383 264.122527)">Kumo-Small</text>
+    <text style="font-weight: 500; font-size: 9px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #555c64" x="298.660383" y="249.122527" transform="rotate(-0 298.660383 249.122527)">Kumo-Small</text>
    </g>
    <g id="text_23">
     <g id="patch_15">
+     <path d="M 232.471754 288.08501
+L 318.309379 288.08501
+L 318.309379 275.88101
+L 232.471754 275.88101
+z
+" style="fill: #ffffff"/>
+    </g>
+    <text style="font-weight: 700; font-size: 11.3px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: end; fill: #7035ad" x="317.857379" y="285.42951" transform="rotate(-0 317.857379 285.42951)">Lattice-1.1-Small</text>
+   </g>
+   <g id="text_24">
+    <g id="patch_16">
      <path d="M 347.569523 168.063663
 L 384.656554 168.063663
 L 384.656554 157.983663
@@ -429,17 +442,6 @@ z
 " style="fill: #ffffff"/>
     </g>
     <text style="font-weight: 500; font-size: 9px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #555c64" x="348.109523" y="165.768663" transform="rotate(-0 348.109523 165.768663)">TabICLv2</text>
-   </g>
-   <g id="text_24">
-    <g id="patch_16">
-     <path d="M 381.195404 248.220041
-L 408.788842 248.220041
-L 408.788842 238.140041
-L 381.195404 238.140041
-z
-" style="fill: #ffffff"/>
-    </g>
-    <text style="font-weight: 500; font-size: 9px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #555c64" x="381.735404" y="245.925041" transform="rotate(-0 381.735404 245.925041)">Lattice</text>
    </g>
    <g id="text_25">
     <g id="patch_17">
@@ -465,14 +467,14 @@ z
    </g>
    <g id="text_27">
     <g id="patch_19">
-     <path d="M 425.875404 268.479762
-L 457.877435 268.479762
-L 457.877435 258.399762
-L 425.875404 258.399762
+     <path d="M 425.875404 264.479762
+L 457.877435 264.479762
+L 457.877435 254.399762
+L 425.875404 254.399762
 z
 " style="fill: #ffffff"/>
     </g>
-    <text style="font-weight: 500; font-size: 9px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #555c64" x="426.415404" y="266.184762" transform="rotate(-0 426.415404 266.184762)">Inpriora</text>
+    <text style="font-weight: 500; font-size: 9px; font-family: 'Lato', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #555c64" x="426.415404" y="262.184762" transform="rotate(-0 426.415404 262.184762)">Inpriora</text>
    </g>
    <g id="text_28">
     <g id="patch_20">
