@@ -25,6 +25,7 @@ class Lattice11Config(ICLRowConfigMixin, TabProcessingConfig):
     num_estimators: int | None = None
     member_batch_size: int = 8
     rmsnorm_backend: str = "torch"
+    swiglu_backend: str = "torch"
     fused_backend: str = "torch"
 
     @property

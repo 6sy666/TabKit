@@ -115,7 +115,7 @@ class LatticeBlock(Block):
     def __init__(self, width, heads, scaling=None, rope=None, **options):
         # Reuse Block's residual update with a SwiGLU in place of its GELU MLP.
         AttentionBlock.__init__(self, width, heads, scaling, rope, **options)
-        self.mlp = nn.Sequential(AutocastRMSNorm(width), SwiGLU(width, 2 * width))
+        self.mlp = nn.Sequential(AutocastRMSNorm(width), SwiGLU(width, 2 * width, pack_gate_up=True))
 
     def query_projection(self, rows, length):
         # The fused gate changes BF16 rounding. Keep the checkpoint's tanh and

@@ -145,14 +145,17 @@ class Block(AttentionBlock):
 
     @compile_region
     def feed_forward(self, rows, *, normalized=False):
-        if normalized:
-            return self.mlp[3](self.mlp[2](self.mlp[1](rows)))
-        return self.mlp(rows)
+        if not normalized:
+            return self.mlp(rows)
+        # The fused residual update already applied the leading RMSNorm.
+        for i in range(1, len(self.mlp)):
+            rows = self.mlp[i](rows)
+        return rows
 
     def _update(self, rows, update, *, out):
         if (
             rows.is_cuda and (out is None or out is rows) and type(self.mlp) is nn.Sequential
-            and len(self.mlp) == 4 and not has_forward_hooks(self.mlp)
+            and len(self.mlp) >= 2 and not has_forward_hooks(self.mlp)
         ):
             fused = try_add_autocast_rms_norm(rows, update, self.mlp[0], inplace=out is rows)
             if fused is not None:

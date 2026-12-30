@@ -12,7 +12,7 @@ from ....nn._backends import suspend_operator_recording
 from ....nn.layernorm import LayerNorm
 from ....nn.rmsnorm import HAS_FUSED_RMS_NORM
 from ....nn.ssmax import QASSMaxMLP, _logn
-from ....nn.swiglu import packed_swiglu, silu_mul, try_silu_mul
+from ....nn.swiglu import PackedGateUp, try_silu_mul
 from ..layers.blocks import MultiheadAttentionBlock, SwiGLU
 from ..layers.norms import QKRMSNorm
 from ._fast_attnres import fast_encoder_forward, fast_encoder_forward_with_cache, write_slot
@@ -73,40 +73,6 @@ def _encoder_selftest(device, width):
         except (TritonError, RuntimeError):
             return False
     return True
-
-
-def _pack_projection_pair(first, second, versions, placement, dtype):
-    """Pack immutable inference weights once for the active GEMM precision."""
-    return torch.cat((first, second), dim=0).to(dtype=dtype)
-
-
-def _packed_projections(module, dtype):
-    gate, up = module.w_gate, module.w_up
-    params = (gate.weight, up.weight, gate.bias, up.bias)
-    if any(p is None or p.is_inference() or p.dtype == torch.float64 for p in params):
-        return None
-
-    def pair(a, b):
-        # load_state_dict, parameter replacement and device/dtype moves can
-        # each invalidate the packed copy during the lifetime of a shared model.
-        return module._pack_gate_up(a, b, (a._version, b._version), (a.device, a.dtype), dtype)
-
-    return pair(gate.weight, up.weight), pair(gate.bias, up.bias)
-
-
-def _swiglu_forward(self, x):
-    projections = None
-    if (
-        hasattr(self, "_pack_gate_up") and not self.training and not torch.is_grad_enabled()
-        and x.is_cuda and x.numel() and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
-    ):
-        dtype = torch.get_autocast_dtype("cuda") if torch.is_autocast_enabled("cuda") else self.w_gate.weight.dtype
-        projections = _packed_projections(self, dtype)
-    if projections is None:
-        out = silu_mul(self.w_gate(x), self.w_up(x), backend="auto")
-    else:
-        out = packed_swiglu(F.linear(x, *projections), gate_first=True, backend="auto", round_silu=True)
-    return self.w_down(self.dropout(out))
 
 
 def _supports_fused_qk(row):
@@ -217,10 +183,11 @@ def install(model, *, use_amp: bool, allow_kv_cache: bool = False, unpadded_colu
                             if cast:
                                 replace(norm, "autocast_output", True)
                 elif isinstance(block, SwiGLU):
+                    replace(block, "swiglu_backend", "auto")
                     if allow_kv_cache:
-                        replace(block, "_pack_gate_up", lru_cache(maxsize=2)(_pack_projection_pair))
-                        _packed_projections(block, torch.float16 if use_amp else block.w_gate.weight.dtype)
-                    replace(block, "forward", MethodType(_swiglu_forward, block))
+                        replace(block, "_gate_up", PackedGateUp())
+                        precision = torch.float16 if use_amp else block.w_gate.weight.dtype
+                        block._gate_up.weights(block.w_gate, block.w_up, precision)
             if use_amp and fuse_qk:
                 for norm in encoder.modules():
                     if isinstance(norm, QKRMSNorm):

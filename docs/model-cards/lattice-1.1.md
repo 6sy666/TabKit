@@ -68,6 +68,12 @@ Small uses four encoder stages and a
 Both mix residuals over two-layer blocks. More than ten classes use a
 hierarchical prediction over fitted support, without KV reuse.
 
+Both sizes use PyTorch by default. The benchmark selects `swiglu_backend="auto"`
+and `rmsnorm_backend="auto"`. On supported CUDA inputs, the feed-forward
+layers combine the gate and up projections in one matrix multiplication
+and use Triton for SwiGLU. Row and column blocks can also fuse residual
+addition with RMSNorm. The ICL stack keeps its attention residual mixing order.
+
 Use `cache_device="cpu_members"` to keep fitted KV on the CPU and
 transfer member groups to the GPU at prediction time.
 Set `num_estimators` from 1 to 8 to select a prefix of the eight-member
@@ -86,8 +92,12 @@ not include either 1.1 model.
 
 | TabKit native | Members | Elo ↑ | Fit s/1k ↓ | Infer s/1k ↓ | Fit total (s) ↓ | Infer total (s) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Lattice-1.1-Small | 8 | 1896.00 | 0.6244 | 0.05487 | 556.93 | 33.01 |
-| Lattice-1.1-Tiny | 4 | 1715.68 | 0.2601 | 0.02366 | 192.28 | 10.06 |
+| Lattice-1.1-Small | 8 | 1896.00 | 0.4909 | 0.04654 | 461.85 | 25.16 |
+| Lattice-1.1-Tiny | 4 | 1715.68 | 0.2481 | 0.01939 | 147.53 | 7.38 |
+
+At the same ensemble sizes, median inference time per 1,000 rows fell
+from 0.06013 s for Lattice 1.0 to 0.04654 s for 1.1 Small (22.6%) and
+from 0.02598 s for 1.0 Tiny to 0.01939 s for 1.1 Tiny (25.4%).
 
 The runs used an RTX PRO 6000, 32 CPUs, BF16, PyTorch 2.13.0+cu130 and
 Triton 3.7.1. Times per 1,000 rows are medians across splits. Prediction

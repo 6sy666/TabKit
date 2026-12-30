@@ -15,7 +15,7 @@ from ....nn.layernorm import LayerNorm
 from ....nn.residual import add_layer_norm
 from ....nn.rotary import RotaryEmbedding
 from ....nn.set_transformer import CachedInducedSelfAttentionBlock
-from ....nn.swiglu import silu_mul
+from ....nn.swiglu import PackedGateUp, packed_swiglu, silu_mul
 from ....nn.transformer import zero_residual_projections
 from .attention import MultiheadAttention
 
@@ -28,16 +28,34 @@ class SwiGLU(nn.Module):
     1.5x the parameters of the two-layer MLP with the same ``dim_feedforward``.
     """
 
-    def __init__(self, d_model: int, dim_feedforward: int, dropout: float = 0.0) -> None:
+    swiglu_backend = "torch"
+
+    def __init__(
+        self, d_model: int, dim_feedforward: int, dropout: float = 0.0, *, pack_gate_up: bool = False,
+    ) -> None:
         super().__init__()
         self.w_gate = nn.Linear(d_model, dim_feedforward)
         self.w_up = nn.Linear(d_model, dim_feedforward)
         self.w_down = nn.Linear(dim_feedforward, d_model)
         self.dropout = nn.Dropout(dropout)
+        self._gate_up = PackedGateUp() if pack_gate_up else None
+
+    def _apply(self, fn, recurse=True):
+        if self._gate_up is not None:
+            self._gate_up.clear()
+        return super()._apply(fn, recurse=recurse)
 
     @compile_region
     def forward(self, x: Tensor) -> Tensor:
-        return self.w_down(self.dropout(silu_mul(self.w_gate(x), self.w_up(x))))
+        backend = self.swiglu_backend
+        packed = None
+        if backend != "torch" and not self.training and self._gate_up is not None:
+            packed = self._gate_up.project(x, self.w_gate, self.w_up)
+        if packed is None:
+            hidden = silu_mul(self.w_gate(x), self.w_up(x), backend=backend)
+        else:
+            hidden = packed_swiglu(packed, gate_first=True, backend=backend, round_silu=True)
+        return self.w_down(self.dropout(hidden))
 
 
 class MultiheadAttentionBlock(nn.TransformerEncoderLayer):

@@ -24,7 +24,8 @@ QUICKSTART_SOURCES = {
 }
 LITE_TASKS = {"classification": 38, "regression": 13}
 LITE_ADDITIONAL_PAIRS = {"EXAONE-Tabular-1.5", "RefineICL-2"}
-LITE_TABKIT_ONLY = {"FirePFN"}
+LITE_UPSTREAM_ONLY = {"Lattice", "Lattice-tiny"}
+LITE_TABKIT_ONLY = {"FirePFN", "Lattice-1.1-Small", "Lattice-1.1-Tiny"}
 QUICKSTART_TABKIT_ONLY = ("LightPFN", "Lattice-tiny", "Lattice", "Inpriora")
 INK, MUTED, GRID = "#14161a", "#555c64", "#e6e8eb"
 PURPLE, EDGE, GRAY = "#b07cf0", "#6a4a90", "#acb1b8"
@@ -102,11 +103,19 @@ def read_points(path, *, quickstart=False):
     if quickstart:
         expected = {"tabkit": published | set(QUICKSTART_TABKIT_ONLY)}
     else:
-        paired = published | LITE_ADDITIONAL_PAIRS
-        expected = {"upstream": paired, "tabkit": paired | LITE_TABKIT_ONLY}
+        upstream = published | LITE_ADDITIONAL_PAIRS
+        expected = {
+            "upstream": upstream,
+            "tabkit": (upstream - LITE_UPSTREAM_ONLY) | LITE_TABKIT_ONLY,
+        }
     for source, models in expected.items():
         if groups[source].keys() != models:
             raise ValueError(f"Unexpected model coverage for {source} in {path}")
+    if not quickstart:
+        # Keep all runs in the CSV, but plot upstream results only for matching TabKit versions.
+        groups["upstream"] = {
+            model: row for model, row in groups["upstream"].items() if model in groups["tabkit"]
+        }
     return groups
 
 
@@ -130,7 +139,7 @@ def parameter_groups(groups, path):
                 PARAMETERS.x_metric: parameters / denominator,
                 ENSEMBLE_INFERENCE.x_metric: ensemble / denominator,
             }
-    missing = groups["tabkit"].keys() - counts.keys()
+    missing = (groups["upstream"].keys() | groups["tabkit"].keys()) - counts.keys()
     if missing:
         raise ValueError(f"Missing parameter counts in {path} for {', '.join(sorted(missing))}")
     return {
@@ -170,8 +179,8 @@ def lite_offsets(view, source, *, paired=False):
             "Inpriora": (-8, 0),
             "Kumo-Medium": (8, 4) if source == "upstream" else (-8, 5),
             "Kumo-Small": (-8, 0),
-            "Lattice": (8, -3) if source == "upstream" else (8, -4),
-            "Lattice-tiny": (-8, 0),
+            "Lattice-1.1-Small": (8, -4),
+            "Lattice-1.1-Tiny": (8, -5),
             "RefineICL-2": (-8, 1) if source == "upstream" else (-8, 5),
             "Seldon-Mini": (0, -14),
             "TabICLv2": (-8, 0),
@@ -185,8 +194,8 @@ def lite_offsets(view, source, *, paired=False):
             "Kumo-Large": (-8, 0),
             "Kumo-Medium": (8, -3) if source == "upstream" else (8, -6),
             "Kumo-Small": (-8, 0),
-            "Lattice": (7, -3) if source == "upstream" else (-8, 2),
-            "Lattice-tiny": (0, 13) if source == "upstream" else (-8, 4),
+            "Lattice-1.1-Small": (8, 0),
+            "Lattice-1.1-Tiny": (8, -2),
             "LightPFN-2": (8, 0) if source == "upstream" else (-8, 3),
             "RefineICL-2": (-8, -2) if source == "upstream" else (-8, 4),
             "Seldon-Mini": (8, -3),
@@ -201,8 +210,8 @@ def lite_offsets(view, source, *, paired=False):
             "Kumo-Large": (-8, -7),
             "Kumo-Medium": (-8, -8),
             "Kumo-Small": (-7, 5),
-            "Lattice": (6, 9),
-            "Lattice-tiny": (8, 11),
+            "Lattice-1.1-Small": (-8, -12),
+            "Lattice-1.1-Tiny": (8, 11),
             "LightPFN": (8, 10),
             "LightPFN-2": (-7, -2),
             "RefineICL-2": (-8, 6),
@@ -238,15 +247,13 @@ def lite_offsets(view, source, *, paired=False):
                 "Inpriora": (-8, -10),
                 "Kumo-Medium": (7, -6),
                 "Kumo-Small": (-6, 6),
-                "Lattice": (6, -6),
                 "RefineICL-2": (7, 5),
                 "TabPFN-3.5-Fast": (7, 4),
             }
         offsets = {
             **offsets,
             "Inpriora": (7, 7) if view == FIT else (-8, -10),
-            "Kumo-Small": (-7, 1) if view == FIT else (5, 13),
-            "Lattice": (-6, -9),
+            "Kumo-Small": (8, 4) if view == FIT else (5, 13),
             "RefineICL-2": (7, 6),
             "Seldon": (8, -10),
             "TabPFN-3.5": (7, -5),
@@ -254,28 +261,28 @@ def lite_offsets(view, source, *, paired=False):
         if paired:
             offsets.update({
                 "Kumo-Medium": (7, 6),
-                "Kumo-Small": (-7, 2) if view == FIT else (8, 7),
+                "Kumo-Small": (8, 4) if view == FIT else (8, 7),
                 "TabPFN-3.5-Fast": (7, 15),
             })
         return offsets
-    offsets.update({"EXAONE-Tabular-1.5": (-7, 7), "RefineICL-2": (8, 11), "Lattice": (7, 9)})
+    offsets.update({
+        "EXAONE-Tabular-1.5": (-7, 7),
+        "Inpriora": (7, 9),
+        "Kumo-Small": (7, 0),
+        "Lattice-1.1-Small": (-8, -12),
+        "Lattice-1.1-Tiny": (7, 9),
+        "RefineICL-2": (8, 11),
+    })
     if inference:
         return {
             **offsets,
-            "Inpriora": (7, 5),
             "Kumo-Medium": (7, 2),
-            "Kumo-Small": (0, -15),
-            "Lattice-tiny": (7, 5),
-            "Seldon-Mini": (-24, -15, "center"),
             "TabPFN-3.5": (7, -5),
             "TabPFN-3.5-Fast": (5, 13, "center"),
         }
     return {
         **offsets,
-        "Inpriora": (-8, -7),
         "Kumo-Medium": (-8, -10),
-        "Kumo-Small": (-12, -15, "center") if paired and view == FIT else (0, -14),
-        "Lattice-tiny": (7, 6),
         "Seldon": (-8, -13) if paired else (-8, -10),
         "TabPFN-3.5-Fast": (0, 13),
     }
@@ -364,8 +371,9 @@ def draw_panel(ax, source, rows, view, *, quickstart=False, side=None):
         ylabel = "Improvability (%) — lower is better"
     points = coordinates(rows, view, limits, ylim)
     paired = side is not None
+    lite_pair = paired and not quickstart
     offsets = quickstart_offsets(view, source) if quickstart else lite_offsets(view, source, paired=paired)
-    front_size, other_size = (12.6, 9.6) if paired and not quickstart else (11.3, 9.0)
+    front_size, other_size = (12.6, 9.6) if lite_pair else (11.3, 9.0)
     ax.set_xscale("log")
     ax.set_xlim(limits)
     ax.set_ylim(ylim)
@@ -384,8 +392,8 @@ def draw_panel(ax, source, rows, view, *, quickstart=False, side=None):
     if not paired:
         ax.set_xlabel(view.xlabel, labelpad=9)
     if side != "right":
-        ax.set_ylabel(ylabel, labelpad=10)
-    ax.tick_params(length=0, pad=6, colors=MUTED, labelsize=10.8)
+        ax.set_ylabel(ylabel, labelpad=6 if view.inference_on_y else 10, size=13 if lite_pair else 12)
+    ax.tick_params(length=0, pad=6, colors=MUTED, labelsize=11.8 if lite_pair else 10.8)
     ax.grid(color=GRID, lw=0.75)
     ax.set_axisbelow(True)
 
@@ -476,15 +484,16 @@ def draw_comparison(groups, view, output, *, quickstart=False):
         subtitle += "   ·   Median seconds per 1,000 test rows   ·   Lower is faster"
     if view == PARAMETERS:
         subtitle = "TabArena-Lite   ·   38 classification and 13 regression datasets   ·   Shared weights counted once"
-    width, height = 1080, 516 if quickstart else 538
-    bottom = 76
+    width, height = 1080, 516
+    left_margin = 69 if view.inference_on_y else 59
+    bottom = 76 if quickstart else 54
     fig = Figure(figsize=(width / 72, height / 72))
-    fig.text(59 / width, 1 - 26 / height, view.title, size=21, weight="heavy", va="center")
+    fig.text(left_margin / width, 1 - 26 / height, view.title, size=21, weight="heavy", va="center")
     fig.text(
-        59 / width, 1 - 49 / height, subtitle, size=12, weight="semibold", color=MUTED, va="center"
+        left_margin / width, 1 - 49 / height, subtitle, size=12, weight="semibold", color=MUTED, va="center"
     )
     for (side, left), (source, title) in zip(
-        (("left", 59), ("right", 587)), sources.items(), strict=True
+        (("left", left_margin), ("right", 587)), sources.items(), strict=True
     ):
         ax = fig.add_axes((left / width, bottom / height, 470 / width, (height - 102 - bottom) / height))
         rows = groups[source]
@@ -496,13 +505,13 @@ def draw_comparison(groups, view, output, *, quickstart=False):
             ax.set_title(
                 f"{count} of {len(rows)} on the front", loc="right", size=11, color=MUTED, pad=10
             )
-    fig.text(0.5, (bottom - 38) / height, view.xlabel, ha="center", size=12, weight="bold")
+    fig.text(
+        0.5, (bottom - 38) / height, view.xlabel, ha="center", size=12 if quickstart else 13, weight="bold"
+    )
     if quickstart:
         *missing, last = QUICKSTART_TABKIT_ONLY
         note = f"The BeyondArena snapshot has no results for {', '.join(missing)}, or {last}."
-    else:
-        note = "FirePFN appears only in the TabKit panel because its upstream adapter covers 38 of 51 datasets."
-    fig.text(0.5, 14 / height, note, ha="center", size=10.5, color=MUTED)
+        fig.text(0.5, 14 / height, note, ha="center", size=10.5, color=MUTED)
     save_svg(fig, f"{subtitle} · {view.title} · {' and '.join(sources.values())}", output)
 
 

@@ -215,6 +215,48 @@ def test_prefix_uses_the_same_member_draws(tmp_path, seed, classes):
         np.testing.assert_allclose(full.values[:count], part.values, rtol=2e-5, atol=2e-6)
 
 
+def test_swiglu_policy_and_eager_gradients():
+    from tabkit.models.lattice.layers.blocks import SwiGLU
+
+    for name in ("Lattice-1.1-Tiny", "Lattice-1.1-Small"):
+        assert tk.resolve_inference_profile(name)["swiglu_backend"] == "torch"
+        assert tk.resolve_inference_profile(name, benchmark=True)["swiglu_backend"] == "auto"
+    head = _head("classification", swiglu_backend="auto")
+    ffn = next(m for m in head.modules() if isinstance(m, SwiGLU))
+    assert ffn.swiglu_backend == "auto"
+    x = torch.randn(7, ffn.w_gate.in_features, requires_grad=True)
+    with tk.record_inference() as trace:
+        out = ffn(x)
+    assert trace.operator_backends["swiglu"] == {"torch"}
+    out.sum().backward()
+    assert all(t.grad is not None for t in (x, ffn.w_gate.weight, ffn.w_up.weight))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA fastpath")
+@pytest.mark.parametrize("inplace", [True, False])
+@torch.no_grad()
+def test_encoder_fuses_residual_and_swiglu(inplace):
+    pytest.importorskip("triton")
+    if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("requires NVIDIA compute capability 8.0+")
+    from tabkit.models.lattice_v1_1.layers import LatticeBlock
+    from tabkit.nn._backends import configure_operators
+
+    torch.manual_seed(37)
+    block = LatticeBlock(128, 4).eval().cuda()
+    rows = torch.randn(2, 17, 128, device="cuda")
+    update = torch.randn_like(rows, dtype=torch.bfloat16)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        residual = rows + update
+        expected = residual + block.mlp(residual)
+        configure_operators(block, swiglu_backend="auto", rmsnorm_backend="auto")
+        with tk.record_inference() as trace:
+            actual = block._update(rows, update, out=rows if inplace else None)
+    assert (actual is rows) == inplace
+    assert {"swiglu", "add_rmsnorm"} <= set(trace.triton_ops)
+    torch.testing.assert_close(actual, expected, atol=4e-3, rtol=4e-3)
+
+
 @pytest.mark.parametrize("width", [256, 512])
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA fastpath")
 @torch.inference_mode()
