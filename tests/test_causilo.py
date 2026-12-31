@@ -1,11 +1,69 @@
 """Causilo checkpoints, grouped inference and cached contexts."""
 
 import pickle
+import weakref
 
 import numpy as np
 import pandas as pd
 import pytest
 import torch
+
+
+@torch.inference_mode()
+def test_column_attention_releases_update_before_feedforward():
+    from tabkit.models.causilo_v1_5.nn.column import ColumnAttention
+
+    layer = ColumnAttention(32, 4, 2, scale_query=False).eval()
+    rows, context = torch.randn(2, 13, 32), torch.randn(2, 5, 32)
+    updates = []
+
+    def track(_, inputs, output):
+        updates.append(weakref.ref(output))
+
+    def check(_, inputs):
+        assert updates[-1]() is None
+
+    with layer.attention.output.register_forward_hook(track), layer.feedforward.register_forward_pre_hook(check):
+        direct = layer(rows, context)
+        encoded, kv = layer.prefill(rows, context)
+        replayed = layer.query(rows, kv)
+    assert len(updates) == 3
+    torch.testing.assert_close(encoded, direct)
+    torch.testing.assert_close(replayed, direct)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@torch.inference_mode()
+def test_large_attention_grid_packs_latents_and_preserves_hooks():
+    pytest.importorskip("triton")
+    if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("requires NVIDIA compute capability 8.0+")
+    from tabkit.models.causilo_v1_5.nn.layers.normalization import attention_input
+    from tabkit.nn._backends import fused_kernels
+    from tabkit.nn.rmsnorm import record_rmsnorm_backends
+
+    norm = torch.nn.RMSNorm(256, eps=1e-5, device="cuda").eval()
+    features = torch.randn(2, 1024, 36, 256, device="cuda")[:, :, 4:]
+    columns = features.transpose(1, 2)
+    prefix = torch.randn(2, 1024, 4, 256, device="cuda")
+    with record_rmsnorm_backends() as seen:
+        expected = attention_input(norm, features, prefix=prefix)
+        with fused_kernels("auto"):
+            assert not seen
+            attention_input(norm, columns[..., :-1, :])
+            assert not seen
+            actual = attention_input(norm, features, prefix=prefix)
+            assert seen == {"triton"}
+            torch.testing.assert_close(actual, expected)
+            seen.clear()
+            torch.testing.assert_close(attention_input(norm, columns), norm(columns))
+            assert seen == {"triton"}
+            seen.clear()
+            with norm.register_forward_hook(lambda m, args, out: out.zero_()):
+                hooked = attention_input(norm, features, prefix=prefix)
+            assert not seen
+            assert torch.equal(hooked[..., :4, :], prefix)
+            assert not hooked[..., 4:, :].count_nonzero()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
@@ -15,7 +73,7 @@ def test_packed_key_normalization_keeps_values_and_replay_layout():
     if torch.version.cuda is None or torch.cuda.get_device_capability() < (8, 0):
         pytest.skip("requires NVIDIA compute capability 8.0+")
     from tabkit import record_inference
-    from tabkit.models.causilo_1_5.nn.layers.attention import Attention
+    from tabkit.models.causilo_v1_5.nn.layers.attention import Attention
     from tabkit.nn._backends import fused_kernels
 
     with torch.autocast("cuda"), record_inference() as trace:
@@ -39,12 +97,12 @@ def test_packed_key_normalization_keeps_values_and_replay_layout():
 @pytest.mark.parametrize("representation", [True, False])
 def test_ordered_layer_replay_shares_slots_and_counts_bytes(monkeypatch, representation):
     from tabkit.member_cache import record_member_transfers
-    from tabkit.models._causilo.cache import KVPair, LayerInput
-    from tabkit.models.causilo_1_5.execution.chunks import CacheRunner
-    from tabkit.models.causilo_1_5.execution.memory import Stage, Workload
-    from tabkit.models.causilo_1_5.nn.cache import BlockCache
+    from tabkit.models._causilo_shared.cache import KVPair, LayerInput
+    from tabkit.models.causilo_v1_5.execution.chunks import CacheRunner
+    from tabkit.models.causilo_v1_5.execution.memory import Stage, Workload
+    from tabkit.models.causilo_v1_5.nn.cache import BlockCache
 
-    monkeypatch.setattr("tabkit.models.causilo_1_5.execution.transfers._MIN_LAYER_BYTES", 1)
+    monkeypatch.setattr("tabkit.models.causilo_v1_5.execution.transfers._MIN_LAYER_BYTES", 1)
     rows = torch.zeros(1, 3, 16, device="cuda")
     workload = Workload(Stage.PREDICTION, 3, 16, 7)
     cache = BlockCache()
@@ -81,7 +139,7 @@ def test_ordered_layer_replay_shares_slots_and_counts_bytes(monkeypatch, represe
 
 
 def test_recompute_retries_only_the_failed_tile(monkeypatch):
-    from tabkit.models.causilo_1_5.execution.recompute import RecomputeRunner
+    from tabkit.models.causilo_v1_5.execution.recompute import RecomputeRunner
 
     runner = RecomputeRunner(torch.nn.Linear(1, 1))
     monkeypatch.setattr(runner, "_limit", lambda total, per_item, pending: 4)
@@ -100,7 +158,7 @@ def test_recompute_retries_only_the_failed_tile(monkeypatch):
 
 
 def test_bf16_output_projections_rebuild_when_unpickled():
-    from tabkit.models.causilo_1_5.nn.layers.feedforward import FeedForward
+    from tabkit.models.causilo_v1_5.nn.layers.feedforward import FeedForward
 
     layer = FeedForward(32, 2).eval()
     assert pickle.loads(pickle.dumps(layer))._output_weight_bf16 is None
@@ -257,7 +315,7 @@ def _check_tiled_support_calibration(network, version, monkeypatch):
         monkeypatch.setattr(runner, "_limit", lambda *a, **kw: 5)
         actual = [runner._context(block, support)]
     else:
-        from tabkit.models.causilo_1_5.execution.recompute import RecomputeRunner
+        from tabkit.models.causilo_v1_5.execution.recompute import RecomputeRunner
 
         runner = RecomputeRunner(network)
         runner.context_rows = support.size(1)

@@ -60,6 +60,9 @@ def test_query_windows_use_current_cuda_device_unless_indexed(monkeypatch):
     assert batching.cuda_available_bytes("cuda") == 384  # Free plus reusable allocator blocks.
     assert batching.cuda_available_bytes("cuda", ceiling=200) == 40
     assert batching.cuda_available_bytes("cuda", ceiling=100) == 0
+    assert batching.workspace_budget("cuda", None) == 192
+    assert batching.workspace_budget("cuda", None, retained_bytes=256) == 128
+    assert batching.workspace_budget("cuda", 96, retained_bytes=256) == 96
 
 
 def test_serving_budget_respects_joint_members_and_prefetch(monkeypatch):
@@ -140,6 +143,7 @@ def test_registered_recipe_capabilities(name):
     assert daily.keys() & FUSION_OPTIONS.keys() == operators
     automatic = dict.fromkeys(operators, "auto")
     benchmark = tk.resolve_inference_profile(name, benchmark=True)
+    assert daily["num_estimators"] == benchmark["num_estimators"] == profile["num_estimators"]
     assert benchmark["cache_device"] == profile["benchmark_cache_device"] == "cpu_members"
     assert benchmark.get("cache_traversal") == profile.get("benchmark_cache_traversal")
     if native["cache_traversals"] and preset.independent_queries:
@@ -272,9 +276,18 @@ def test_kumo_estimate_counts_retained_kv_heads(size, retained_width):
     )
 
 
-def test_tabiclv2_member_limits_and_local_weights(tmp_path):
+def test_default_member_counts_follow_the_model_profile():
+    from tabkit.auto import native_family
+    from tabkit.inference.profiles import default_member_count
+
+    family = native_family("TabICLv2")
+    assert [default_member_count(family, "classification", n) for n in (699_999, 700_000)] == [8, 1]
+    for name in ("TabFM", "LimiX-2-1016"):
+        assert default_member_count(native_family(name), "regression", 100) == 32
+
+
+def test_tabiclv2_member_batches_and_local_weights(tmp_path):
     preset = tk.inference_preset("TabICLv2")
-    assert [preset.num_estimators_for_rows(n) for n in (699_999, 700_000)] == [8, 1]
     cells = (4_000_000, 4_000_001, 6_000_001, 500_000_001)
     assert [preset.member_batch_for_shape(n, 1, 8) for n in cells] == [8, 4, 2, 1]
     assert preset.member_batch_for_shape(10, 5, 1) == 1
@@ -362,12 +375,9 @@ def test_hub_weights_use_size_task_revision_and_offline_cache(tmp_path):
         "Kumo-Medium", interface="estimator", weights=source
     )
     config.save_pretrained(tmp_path)
-    assert (
-        preset.resolve_weights(
-            "regression", tk.AutoConfig.from_pretrained(tmp_path).options["weights"]
-        )
-        == file
-    )
+    restored = tk.AutoConfig.from_pretrained(tmp_path)
+    assert restored == config
+    assert preset.resolve_weights("regression", restored.options["weights"]) == file
     with pytest.raises(FileNotFoundError):
         preset.resolve_weights("regression", tmp_path / "absent")
 

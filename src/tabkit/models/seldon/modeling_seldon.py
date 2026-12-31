@@ -17,11 +17,13 @@ from torch import Tensor, nn
 from ...batching import batch_capacity, chunk_memory_limit, cuda_available_bytes, transformer_workspace_per_token
 from ...fit_offload import FitBuffer, offloading_fit
 from ...context import PreparedContext, icl_cache_content
+from ...kernels.triton import can_fuse
 from ...modeling_outputs import FeatureSite
 from ...modeling_utils import TabModel, categorical_mask_for
 from ...nn.attention import configure_attention_layer
 from ...nn._backends import configure_operators
 from ...nn.fourier import fourier_chunk_rows
+from ...nn.rotary import reuse_rotary_tables
 from .._tabicl_shared import TABICL_COMPONENTS
 from .configuration_seldon import SeldonConfig
 from .inference import REVISIONS, checkpoint_spec
@@ -64,6 +66,7 @@ class SeldonNetwork(nn.Module):
     """
 
     VERSION = "0.2"
+    rmsnorm_backend = "torch"
     # Keep the default stage imports lazy for installations without Seldon extras.
     column_encoder_class = None
     row_encoder_class = None
@@ -112,6 +115,7 @@ class SeldonNetwork(nn.Module):
     def num_quantiles(self) -> int:
         return self.config.num_quantiles
 
+    @reuse_rotary_tables
     def encode_context(
         self,
         X: Tensor,
@@ -175,13 +179,11 @@ class SeldonNetwork(nn.Module):
             next_state = state.clone() if keep_inputs else state
             target = self._cells(next_state)
             for h in range(0, max(H, 1), col_step):
-                column = cells[:, h : h + col_step]
-                # One copy of the transposed view, where each norm would make its own.
-                dense = column.to(X.device).contiguous()
-                summaries.append(block.induce(dense))
-                target[:, h : h + col_step] = block.expand(dense, summaries[-1])
+                column = self._column_input(cells[:, h : h + col_step].to(X.device))
+                summaries.append(block.induce(column))
+                target[:, h : h + col_step] = block.expand(column, summaries[-1])
             state = next_state
-            induced.append(torch.cat(summaries, dim=1))
+            induced.append(summaries[0] if len(summaries) == 1 else torch.cat(summaries, dim=1))
             if i < len(blocks) - 1:
                 next_state = torch.empty_like(state) if keep_inputs else state
                 for t in range(0, max(T, 1), row_step):
@@ -189,10 +191,8 @@ class SeldonNetwork(nn.Module):
                         i, state[:, t : t + row_step].to(X.device)
                     )
                 state = next_state
-        R = torch.cat(
-            [row(state[:, t : t + row_step].to(X.device)) for t in range(0, max(T, 1), row_step)],
-            dim=1,
-        )
+        parts = [row(part.to(X.device)) for part in state.split(row_step, dim=1)]
+        R = parts[0] if len(parts) == 1 else torch.cat(parts, dim=1)
         return Context(
             mean=mean,
             induced=induced,
@@ -240,6 +240,7 @@ class SeldonNetwork(nn.Module):
         rows = self._query_rows(X, context, categorical_mask, chunk_size)
         return self.icl_predictor(rows, context["icl"], chunk_size)
 
+    @reuse_rotary_tables
     def _query_rows(self, x, context, categorical_mask, chunk_size=None):
         mask = categorical_mask_for(x, categorical_mask)
         limit = self._embedding_step(x)
@@ -262,10 +263,10 @@ class SeldonNetwork(nn.Module):
             zip(blocks, context["induced"], strict=True)
         ):
             # In place, as encode_context: the column block's output keeps the state's dtype.
-            cells = self._cells(state)
+            cells = self._column_input(self._cells(state))
             if torch.is_grad_enabled():
                 state = state.clone()
-            self._cells(state)[:] = block.expand(cells.contiguous(), summary)
+            self._cells(state)[:] = block.expand(cells, summary)
             if i < len(blocks) - 1:
                 state = row.block(i, state)
         return row(state)
@@ -281,14 +282,23 @@ class SeldonNetwork(nn.Module):
         rows = self._query_rows(query, context, categorical_mask)
         return self.icl_predictor.represent(rows, context["icl"], chunk_size)
 
-    def forward(self, x: Tensor, y: Tensor, categorical_mask: Tensor | None = None) -> Tensor:
+    def forward(self, x: Tensor, y_context: Tensor, categorical_mask: Tensor | None = None) -> Tensor:
         """Score the query rows following the labeled support prefix."""
-        query, context = self._split_table(x, y, categorical_mask)
+        query, context = self._split_table(x, y_context, categorical_mask)
         return self.predict_query(query, context, categorical_mask)
 
     def _cells(self, state: Tensor) -> Tensor:
         """The cells of the state ``(B, T, K+H, E)``, per column: ``(B, H, T, E)``."""
         return state[:, :, self.row_interactor.num_cls :].transpose(1, 2)
+
+    def _column_input(self, cells):
+        # Fused norms read the view directly. Both eager projections share one dense copy.
+        if (
+            self.config.use_rmsnorm and self.rmsnorm_backend in ("auto", "triton")
+            and can_fuse(cells) and torch.is_autocast_enabled("cuda")
+        ):
+            return cells
+        return cells.contiguous()
 
 
 class SeldonBackbone(TabModel):
@@ -334,10 +344,10 @@ class SeldonBackbone(TabModel):
         )
         return cls._from_network_state(config, load_file(str(path)), assign=True)
 
-    def forward(self, x, y, categorical_mask=None):
+    def forward(self, x, y_context, categorical_mask=None):
         """Normalized query representations before the task decoder."""
         return self.network.query_embeddings(
-            x, y, categorical_mask, chunk_size=self.config.max_query_rows
+            x, y_context, categorical_mask, chunk_size=self.config.max_query_rows
         )
 
 
@@ -357,8 +367,8 @@ class _SeldonHead(SeldonBackbone):
     supports_member_cache = True
     tensor_query_requires = {}
 
-    def forward(self, x, y, categorical_mask=None):
-        return self.network(x, y, categorical_mask=categorical_mask)
+    def forward(self, x, y_context, categorical_mask=None):
+        return self.network(x, y_context, categorical_mask=categorical_mask)
 
     def _cache_content(self, requested):
         icl = self.network.icl_predictor

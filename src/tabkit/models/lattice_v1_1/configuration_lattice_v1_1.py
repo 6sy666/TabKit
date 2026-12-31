@@ -9,7 +9,7 @@ NATIVE_CLASSES = 10
 
 
 @dataclass(frozen=True, kw_only=True)
-class Lattice11Config(ICLRowConfigMixin, TabProcessingConfig):
+class LatticeV11Config(ICLRowConfigMixin, TabProcessingConfig):
     model_type = "lattice_v1_1"
     architecture_fields = ("size", "cell_channels", "num_icl_layers", "num_inducing_points")
     attention_groups = ROW_ICL_ATTENTION_GROUPS
@@ -36,6 +36,10 @@ class Lattice11Config(ICLRowConfigMixin, TabProcessingConfig):
     def num_embedding_layers(self):
         return 2 if self.size == "tiny" else 4
 
+    @property
+    def max_features(self):
+        return 500 if self.task == "classification" else 1000
+
     def processing_defaults(self, context):
         if self.preprocessing is not None:
             return {}
@@ -48,7 +52,7 @@ class Lattice11Config(ICLRowConfigMixin, TabProcessingConfig):
         return {
             "features": {
                 "transforms": (("standardize", "signed_cube_root") * 4)[:self.num_estimators],
-                "max_features": 500 if self.task == "classification" else 1000,
+                "max_features": self.max_features,
             },
             "member_target": target,
         }

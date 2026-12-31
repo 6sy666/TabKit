@@ -100,7 +100,7 @@ For both tasks, follow [`register()`](../examples/templates/deepnw/tabkit_deepnw
 
 | Model behavior | Base class | Implement |
 |---|---|---|
-| Joint support and query forward | `NumericalICLModel` | `forward(x, y)` with support rows first |
+| Joint support and query forward | `NumericalICLModel` | `forward(x, y_context)` with support rows first |
 | Reusable support state | `CachedNumericalICLModel` | `encode_support(x, y)` and `decode_query(query, state)` |
 | Retrieval, dependent queries or specialized outputs | [Reusable context](architecture.md#choose-a-reusable-context) | Family-specific state, estimator and inference preset as needed |
 
@@ -122,9 +122,11 @@ Discover installed entries with `tk.list_plugins()`. Call `tk.load_plugin("my-ku
 
 ## Add a built-in family
 
-Use `src/tabkit/models/<family>/`, where `<family>` equals `model_type`. Group sizes of one generation together, as in [Kumo](../src/tabkit/models/kumo). Use separate directories for distinct generations.
+Use `src/tabkit/models/<family>/`. The directory name, registry module, `model_type` and file suffixes must match. Group sizes of one generation together, as in [Kumo](../src/tabkit/models/kumo). Give distinct generations separate directories.
 
-Pick one Python class prefix per family. For example, the registry uses `Kumo` to resolve `KumoConfig`, `KumoForTabClassification` and `KumoForTabRegression`. Both tasks are enabled by default. For a single task, set `tasks=("classification",)` or `tasks=("regression",)` in the registry.
+Use `_v<major>` or `_v<major>_<minor>` for version numbers. For example, `LightPFN-2` uses `lightpfn_v2` and `Causilo-1.5` uses `causilo_v1_5`. Keep the public catalog names. Unversioned models such as `lightpfn` keep their base directory. Place code shared across generations in `_<family>_shared/`, as in [Causilo](../src/tabkit/models/_causilo_shared).
+
+Use one class prefix per generation. For `Causilo-1.5`, the registry derives `CausiloV15Config`, `CausiloV15Backbone`, `CausiloV15ForTabClassification` and `CausiloV15ForTabRegression` from `CausiloV15`. The table estimator is `CausiloV15Model`. Both tasks are enabled by default. For a single task, set `tasks=("classification",)` or `tasks=("regression",)` in the registry.
 
 | File | Responsibility |
 |---|---|
@@ -135,9 +137,10 @@ Pick one Python class prefix per family. For example, the registry uses `Kumo` t
 | `estimator.py` | A `NativeTabEstimator` subclass declares names, tasks and special arguments. Inherit loading, `fit` and `predict`. |
 | `__init__.py` | Lazy exports through `family_exports`. See [Kumo](../src/tabkit/models/kumo/__init__.py). |
 
-1. Add the prefix, tasks and aliases to the [registry](../src/tabkit/models/registry.py). For a single size with both tasks, see `Architecture.standard` and [LightPFN-2](../src/tabkit/models/lightpfn_2).
-2. Declare defaults in [profiles.json](../src/tabkit/inference/profiles.json). Add dependencies and data files to [pyproject.toml](../pyproject.toml). Verify resources in an installed package.
-3. Keep the forward pass independent of upstream SDKs. Closely related generations can reuse [a family module](../src/tabkit/models/_lightpfn_shared/modeling.py) when their computation matches. Follow the [attribution checklist](../CONTRIBUTING.md#licensing-and-attribution).
+1. Add the prefix, tasks and aliases to the [registry](../src/tabkit/models/registry.py). For a single size with both tasks, see `Architecture.standard` and [LightPFN-2](../src/tabkit/models/lightpfn_v2).
+2. Set `num_estimators` once in [profiles.json](../src/tabkit/inference/profiles.json). Use an integer, a task or row schedule, or a dynamic policy. For `"auto"`, provide `num_estimators_for_features` in the preset. For `"checkpoint"`, provide `checkpoint_num_estimators`.
+3. Share an [installation extra](../pyproject.toml) across sizes and generations with the same requirements. Use a version suffix such as `tabpfn-v3-5` for a separate dependency set. Verify the resources in an installed package.
+4. Keep the forward pass independent of upstream SDKs. Closely related generations can reuse [a family module](../src/tabkit/models/_lightpfn_shared/modeling.py) when their computation matches. Follow the [attribution checklist](../CONTRIBUTING.md#licensing-and-attribution).
 
 ## Forward contract
 
@@ -145,8 +148,8 @@ The public tensor interface is [`forward_tables`](pytorch.md#run-a-single-member
 
 | Area | Contract |
 |---|---|
-| Forward pass | Use `model(x, y_context)`. Set `uses_categorical_mask = True` for a third mask argument. Call `self(...)` to preserve PyTorch hooks. |
-| Layout | Override `_forward_tables` to adapt batch-first inputs, as in [TabPFN](../src/tabkit/models/_tabpfn_shared/modeling.py) or [FTFM](../src/tabkit/models/ftfm/modeling_ftfm.py). Set `supports_dense_tables = False` for named tables only. |
+| Forward pass | Use `forward(x, y_context)` on the backbone and task heads. For a third argument named `categorical_mask`, set `uses_categorical_mask = True`. Call `self(...)` to preserve PyTorch hooks. |
+| Layout | Split support and query rows at the context length inside the network. Override `_forward_tables` for row-first tensors as in [TabPFN](../src/tabkit/models/_tabpfn_shared/modeling.py) or tokenized inputs as in [SAP-RPT-OSS](../src/tabkit/models/sap_rpt_oss/modeling_sap_rpt_oss.py). |
 | Outputs | Declare `classification_output` and `regression_output`. Use `output_levels` for nondefault quantiles and `output_borders` for bucket edges. See [readouts](../src/tabkit/nn/readout.py). |
 | [Components](pytorch.md#model-components) | Map each available role in `component_paths` to a PyTorch submodule path. Use a task-to-path mapping for separate heads. `icl_layer_path` supplies the `icl_layers` role automatically. |
 | Representations | Set `row_embedding_site`, `icl_layer_path` and optional `icl_row_path` and `feature_embedding_site`. Exclude support rows, targets and prefixes. Record reassembled chunks with `record_query_features` and skipped blocks with `record_query_layer`. Use `embedding_networks()` for network copies. |
@@ -168,6 +171,7 @@ Choose the smallest component that matches the computation. A variant can reuse 
 | Pooling | Set `output_defaults()`, `fixed_native_outputs` and `reducer_requires_views`. Pass `member_reducer` to [postprocessing](../src/tabkit/postprocessing.py). Test output changes independently. |
 | Context | Choose a [context mode and mixin](architecture.md#choose-a-reusable-context). Implement one builder for cached and uncached queries when they share a recipe. Cache only query-independent state. |
 | Scheduling | Enable `independent_queries` only when safe. Declare `serving_batch_sizing` and reuse [batch planning](../src/tabkit/batching.py), [member transfers](../src/tabkit/member_cache.py) and [CPU scheduling](../src/tabkit/inference/threads.py). |
+| Wide tables | Use `tk.MemberBatchBudget` for row and cell limits. If encoding changes the feature count, call `MemberBatchContext.plan_member_batches` with updated costs before building the cache. See [Lattice-1.1](../src/tabkit/models/lattice_v1_1/processing_lattice_v1_1.py). |
 
 ### Reusable query inputs
 
