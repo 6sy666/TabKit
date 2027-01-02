@@ -114,15 +114,36 @@ def _check_levels(levels):
     return tuple(values)
 
 
+def _is_law(value):
+    return all(callable(getattr(value, name, None)) for name in ("quantile", "cdf"))
+
+
+def _own_distribution(predictions):
+    """Return the predictive law carried by a RegressionPrediction, if complete."""
+    if not isinstance(predictions, RegressionPrediction):
+        return None
+    if predictions.distribution is not None:
+        return predictions.distribution
+    # PredictiveDistribution.from_quantiles needs at least two distinct levels.
+    if len(predictions.levels) >= 2:
+        return predictions.as_distribution()
+    return None
+
+
 def _distribution_law(predictions, distribution, rows):
-    if isinstance(predictions, RegressionPrediction):
+    own = _own_distribution(predictions)
+    if own is not None:
         if distribution is not None:
             raise ValueError(
                 "Pass either a distribution-bearing prediction or distribution=, not both."
             )
-        if predictions.distribution_kind is None:
-            return None
-        law = predictions.as_distribution()
+        law = own
+    elif not isinstance(predictions, RegressionPrediction) and _is_law(predictions):
+        if distribution is not None:
+            raise ValueError(
+                "Pass either a distribution-bearing prediction or distribution=, not both."
+            )
+        law = predictions
     else:
         law = distribution
     if law is None:
@@ -131,7 +152,7 @@ def _distribution_law(predictions, distribution, rows):
         if law.distribution_kind is None:
             raise ValueError("The distribution must provide a predictive law.")
         law = law.as_distribution()
-    if not all(callable(getattr(law, name, None)) for name in ("quantile", "cdf")):
+    if not _is_law(law):
         raise TypeError("distribution must provide quantile() and cdf().")
     try:
         size = len(law)
@@ -195,7 +216,7 @@ def _distribution_metrics(law, y, levels):
             pinball_loss=per_level,
         )
     )
-    metrics = dict(pinball_loss=float(np.mean(per_level)), pit_ks=ks)
+    metrics = dict(pinball_loss=float(_safe_mean(per_level)), pit_ks=ks)
     return metrics, table
 
 
@@ -229,14 +250,23 @@ def uncertainty_report(
     n_bins = int(n_bins)
     checked_levels = _check_levels(levels) if levels is not None else None
     _index(y_true, predictions, prediction_sets, intervals)
-    y, values, labels, ids = _outputs(y_true, predictions, classes)
+    law = None
+    if not isinstance(predictions, RegressionPrediction) and _is_law(predictions):
+        if classes is not None:
+            raise ValueError("Regression predictions do not have classes.")
+        if distribution is not None:
+            raise ValueError(
+                "Pass either a distribution-bearing prediction or distribution=, not both."
+            )
+        points = predictions.mean()
+        y, values, labels, ids = _outputs(y_true, points, None)
+        law = predictions
+    else:
+        y, values, labels, ids = _outputs(y_true, predictions, classes)
     coverage = None
     quantiles = None
     if labels is not None:
-        if distribution is not None or (
-            isinstance(predictions, RegressionPrediction)
-            and predictions.distribution_kind is not None
-        ):
+        if distribution is not None or _own_distribution(predictions) is not None:
             raise ValueError("Distribution metrics require regression predictions.")
         if levels is not None:
             raise ValueError("levels requires a regression distribution.")
@@ -259,7 +289,8 @@ def uncertainty_report(
     else:
         if prediction_sets is not None:
             raise ValueError("Prediction sets require classification probabilities.")
-        law = _distribution_law(predictions, distribution, len(y))
+        if law is None:
+            law = _distribution_law(predictions, distribution, len(y))
         if law is None and levels is not None:
             raise ValueError("levels requires a regression distribution.")
         reliability = None
