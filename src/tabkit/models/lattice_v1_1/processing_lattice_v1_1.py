@@ -187,14 +187,14 @@ class LatticeV11Context(MemberBatchContext):
         scores.mul_(labels[:, None, None])
         scores.mul_(float(self.scaler.scale_[0])).add_(float(self.scaler.mean_[0]))
         policy = self.config.output_policy
-        # Preserve the single reduction over members and quantiles for point prediction.
-        default = not policy.member_reducer and not policy.trim_fraction
-        if default:
+        # Preserve the original reduction order for an explicit untrimmed mean.
+        plain_mean = not policy.member_reducer and not policy.trim_fraction
+        if plain_mean:
             mean = scores.mean((0, 2)).cpu().numpy()
             if levels is None:
                 return mean
         grid = pool_member_scores(scores.sort(dim=-1).values, policy, classes=None)
-        if not default:
+        if not plain_mean:
             mean = grid.mean(-1).cpu().numpy()
             if levels is None:
                 return mean
