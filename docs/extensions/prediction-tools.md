@@ -118,6 +118,44 @@ rounding precision form a single group. Group coverage describes observed rows
 and carries no guarantee for future subgroups. Use disjoint rows for fitting,
 calibration and final evaluation.
 
+When held-out predictions include a
+[regression distribution](../predictions.md#regression-distributions), the
+report also evaluates quantile calibration. `RegressionPrediction` objects
+with a distribution, `PredictiveDistribution` laws and
+[mixtures](../predictions.md#sampling-and-mixtures) are accepted through
+`predictions` or `distribution=`. A law passed as `predictions` supplies its
+`mean()` for MAE/RMSE, falling back to `quantile(0.5)` when `mean()` is absent.
+Requested `levels` default to
+`(0.1, 0.25, 0.5, 0.75, 0.9)` and must be distinct values strictly between
+zero and one. Each level reports `pinball_loss` and empirical `coverage`
+(the share of targets at or below that predicted quantile, which should
+match the level), plus the row `count`. `metrics` adds the average pinball
+loss over levels and the Kolmogorov-Smirnov distance `pit_ks` of the
+probability integral transform `F(y)` from Uniform(0, 1). Lower pinball loss
+and `pit_ks` are better, but both are only descriptive on the supplied rows;
+they do not establish calibration under a future distribution or replace
+proper scores on an independent test set.
+
+```python
+import numpy as np
+
+import tabkit as tk
+
+y = np.array([-0.5, 1.5, 2.5])
+values = np.array([[-2.0, 0.0, 2.0], [-1.0, 1.0, 3.0], [0.0, 2.0, 4.0]])
+law = tk.PredictiveDistribution.from_quantiles((0.1, 0.5, 0.9), values)
+report = tk.uncertainty_report(y, y, distribution=law)
+print(report.metrics["pinball_loss"], report.metrics["pit_ks"])
+print(report.quantiles)
+```
+
+With a fitted regressor, pass `model.predict_distribution(X_test)` directly.
+Pass `levels=` to choose the quantile levels in `report.quantiles`. Distributions
+from bucket or quantile-grid heads are evaluated through their full
+predictive law, including tails and point masses; mixtures evaluate their
+pooled CDF. `UncertaintyReport.quantiles` is `None` when no distribution is
+supplied. Use the same rows for comparisons across models.
+
 ## Supply cached predictions
 
 All three functions accept a complete `OOFResult`, a one-dimensional array
@@ -142,6 +180,10 @@ outputs to review the same targets.
   motivates self-confidence and normalized margin.
   [Cleanlab regression](https://github.com/cleanlab/cleanlab/blob/750625747de1b26d8530954f51f0530bd0b51d3c/cleanlab/regression/rank.py#L90) motivates ranking by absolute residual.
   TabKit uses its own median-based scaling and leaves review decisions to the caller.
+- [TabPFN regression metrics](https://github.com/PriorLabs/TabPFN/blob/711dba400013ee4e4a8f5e850c4399f7191882e8/src/tabpfn/regression_metrics.py#L29-L50)
+  and [TabTune's interval and quantile scores](https://github.com/Lexsi-Labs/TabTune/blob/99dd3c1f5c02672d826c0c1359d0b4e47b089c5c/tabtune/uncertainty/metrics.py)
+  motivate pinball, PIT and interval evaluation. TabKit computes them on
+  supplied predictive distributions and adds per-level coverage rows.
 - [TabTune calibration metrics](https://github.com/Lexsi-Labs/TabTune/blob/b784028c95f66d8d6ba28986a67854f527d1559a/tabtune/evaluation/metrics.py#L245) and the
   [TabTune uncertainty report](https://github.com/Lexsi-Labs/TabTune/blob/b784028c95f66d8d6ba28986a67854f527d1559a/tabtune/uncertainty/report.py#L30)
   motivate calibration errors and coverage by prediction set size. TabKit

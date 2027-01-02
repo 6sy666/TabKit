@@ -1,7 +1,8 @@
 """Probability calibration from independent predictions or cross-fitted classifiers."""
 
-# Inspired by temperature tuning in TabPFN and binary Platt scaling in TabFM.
-# Both methods accept held-out probabilities from different model families.
+# Inspired by temperature tuning in TabPFN, binary Platt scaling in TabFM,
+# per-class isotonic recalibration in TabTune, and vector scaling from Guo et al.
+# All methods accept held-out probabilities from different model families.
 # See docs/extensions/oof.md#references for upstream revisions.
 
 import numpy as np
@@ -9,6 +10,7 @@ import pandas as pd
 from scipy.optimize import minimize
 from scipy.special import logsumexp, softmax
 from sklearn.base import ClassifierMixin, TransformerMixin
+from sklearn.isotonic import IsotonicRegression
 from sklearn.utils.validation import check_is_fitted
 
 from ..task import class_probabilities
@@ -23,17 +25,85 @@ from .oof import (
 )
 
 
-def _log_probs(probabilities, classes):
+_METHODS = ("temperature", "platt", "isotonic", "vector")
+
+
+def _aligned_probabilities(probabilities, classes, *, normalize=False):
     if isinstance(probabilities, pd.DataFrame):
         order = _probability_order(probabilities.columns, classes)
         probabilities = probabilities.iloc[:, order]
-    p = class_probabilities(probabilities, len(classes))
+    p = class_probabilities(probabilities, len(classes)).astype(float, copy=False)
+    if normalize:
+        p = p / p.sum(axis=1, keepdims=True)
+    return p
+
+
+def _log_probs(probabilities, classes):
+    p = _aligned_probabilities(probabilities, classes)
     return np.log(np.maximum(p, np.finfo(float).eps))
 
 
-class ProbabilityCalibrator(TransformerMixin, _CrossFitted):
-    """Learn a positive temperature or binary Platt scaling on held-out probabilities.
+def _isotonic_maps(probabilities, ids, n_classes):
+    calibrators = []
+    for k in range(n_classes):
+        iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip")
+        calibrators.append(iso.fit(probabilities[:, k], (ids == k).astype(float)))
+    return tuple(calibrators)
 
+
+def _vector_scale(logits, ids, rows, n_classes):
+    """Fit softmax(w * log p + b), anchoring the first class bias at zero."""
+    if n_classes < 2:
+        raise ValueError("Vector scaling requires at least two classes.")
+    size = 2 * n_classes - 1
+    start = np.r_[np.ones(n_classes), np.zeros(n_classes - 1)]
+    lower = np.r_[np.full(n_classes, 0.05), np.full(n_classes - 1, -30.0)]
+    upper = np.r_[np.full(n_classes, 20.0), np.full(n_classes - 1, 30.0)]
+
+    def objective(theta):
+        weights = theta[:n_classes]
+        biases = np.r_[0.0, theta[n_classes:]]
+        scores = logits * weights + biases
+        loss = (logsumexp(scores, axis=1) - scores[rows, ids]).mean()
+        residual = softmax(scores, axis=1)
+        residual[rows, ids] -= 1
+        grad = np.r_[
+            (residual * logits).sum(axis=0) / len(rows),
+            residual[:, 1:].sum(axis=0) / len(rows),
+        ]
+        return loss, grad
+
+    fit = minimize(
+        objective,
+        start,
+        jac=True,
+        method="L-BFGS-B",
+        bounds=list(zip(lower, upper, strict=True)),
+        options={"gtol": 1e-10, "ftol": 1e-14, "maxiter": 500, "maxls": 50},
+    )
+    if (
+        not fit.success
+        or np.shape(fit.x) != (size,)
+        or not np.isfinite(fit.x).all()
+        or not np.isfinite(fit.fun)
+        or np.any(fit.x < lower)
+        or np.any(fit.x > upper)
+    ):
+        raise RuntimeError(f"Calibration failed: {fit.message}")
+    _, gradient = objective(fit.x)
+    step = np.clip(fit.x - gradient, lower, upper) - fit.x
+    if not np.isfinite(step).all() or np.max(np.abs(step)) > 1e-5:
+        raise RuntimeError("Calibration did not converge.")
+    return fit.x[:n_classes].copy(), np.r_[0.0, fit.x[n_classes:]]
+
+
+class ProbabilityCalibrator(TransformerMixin, _CrossFitted):
+    """Learn a calibrated mapping on held-out class probabilities.
+
+    ``temperature`` multiplies log probabilities by a positive scalar and
+    applies softmax. ``platt`` adds a binary log-odds intercept. ``isotonic``
+    fits one monotone one-vs-rest map per class and renormalizes rows.
+    ``vector`` learns a positive scale and bias per class in log space.
     Fit with the class order of the input columns. For a DataFrame the column
     labels provide the order. Transformed arrays follow classes_.
     """
@@ -44,8 +114,10 @@ class ProbabilityCalibrator(TransformerMixin, _CrossFitted):
     def fit(self, probabilities, y, *, classes=None):
         self._reset()
         _check_rows(probabilities, y)
-        if self.method not in ("temperature", "platt"):
-            raise ValueError("method must be 'temperature' or 'platt'.")
+        if self.method not in _METHODS:
+            raise ValueError(
+                "method must be 'temperature', 'platt', 'isotonic' or 'vector'."
+            )
         labels = _targets(probabilities, y, True)
         if classes is None:
             classes = (
@@ -72,59 +144,82 @@ class ProbabilityCalibrator(TransformerMixin, _CrossFitted):
             raise ValueError("Platt scaling requires binary probabilities.")
         logits = _log_probs(probabilities, classes)
         rows = np.arange(len(labels))
+        if self.method == "isotonic":
+            aligned = _aligned_probabilities(probabilities, classes, normalize=True)
+            calibrators = _isotonic_maps(aligned, ids, len(classes))
+        elif self.method == "vector":
+            weights, biases = _vector_scale(logits, ids, rows, len(classes))
 
-        def objective(x):
-            scores = x[0] * logits
-            if len(x) == 2:
-                scores[:, 1] += x[1]
-            loss = (logsumexp(scores, axis=1) - scores[rows, ids]).mean()
-            residual = softmax(scores, axis=1)
-            residual[rows, ids] -= 1
-            grad = [np.sum(residual * logits) / len(rows)]
-            if len(x) == 2:
-                grad.append(residual[:, 1].mean())
-            return loss, np.array(grad)
+        if self.method == "isotonic":
+            self.calibrators_ = calibrators
+        elif self.method == "vector":
+            self.weights_, self.biases_ = weights, biases
+        else:
+            def objective(x):
+                scores = x[0] * logits
+                if len(x) == 2:
+                    scores[:, 1] += x[1]
+                loss = (logsumexp(scores, axis=1) - scores[rows, ids]).mean()
+                residual = softmax(scores, axis=1)
+                residual[rows, ids] -= 1
+                grad = [np.sum(residual * logits) / len(rows)]
+                if len(x) == 2:
+                    grad.append(residual[:, 1].mean())
+                return loss, np.array(grad)
 
-        # Constrain separation on small or perfectly predicted calibration sets.
-        start = [1.0] if self.method == "temperature" else [1.0, 0.0]
-        bounds = [(0.05, 20.0)] if len(start) == 1 else [(0.05, 20.0), (-30.0, 30.0)]
-        fit = minimize(
-            objective,
-            start,
-            jac=True,
-            method="L-BFGS-B",
-            bounds=bounds,
-            options={"gtol": 1e-10, "ftol": 1e-14, "maxiter": 500, "maxls": 50},
-        )
-        lower, upper = np.asarray(bounds).T
-        if (
-            not fit.success
-            or np.shape(fit.x) != lower.shape
-            or not np.isfinite(fit.x).all()
-            or not np.isfinite(fit.fun)
-            or np.any(fit.x < lower)
-            or np.any(fit.x > upper)
-        ):
-            raise RuntimeError(f"Calibration failed: {fit.message}")
-        # At a constrained optimum a projected gradient step leaves x unchanged.
-        _, gradient = objective(fit.x)
-        step = np.clip(fit.x - gradient, lower, upper) - fit.x
-        if not np.isfinite(step).all() or np.max(np.abs(step)) > 1e-5:
-            raise RuntimeError("Calibration did not converge.")
+            # Constrain separation on small or perfectly predicted calibration sets.
+            start = [1.0] if self.method == "temperature" else [1.0, 0.0]
+            bounds = [(0.05, 20.0)] if len(start) == 1 else [(0.05, 20.0), (-30.0, 30.0)]
+            fit = minimize(
+                objective,
+                start,
+                jac=True,
+                method="L-BFGS-B",
+                bounds=bounds,
+                options={"gtol": 1e-10, "ftol": 1e-14, "maxiter": 500, "maxls": 50},
+            )
+            lower, upper = np.asarray(bounds).T
+            if (
+                not fit.success
+                or np.shape(fit.x) != lower.shape
+                or not np.isfinite(fit.x).all()
+                or not np.isfinite(fit.fun)
+                or np.any(fit.x < lower)
+                or np.any(fit.x > upper)
+            ):
+                raise RuntimeError(f"Calibration failed: {fit.message}")
+            # At a constrained optimum a projected gradient step leaves x unchanged.
+            _, gradient = objective(fit.x)
+            step = np.clip(fit.x - gradient, lower, upper) - fit.x
+            if not np.isfinite(step).all() or np.max(np.abs(step)) > 1e-5:
+                raise RuntimeError("Calibration did not converge.")
+            self.scale_ = float(fit.x[0])
+            self.intercept_ = float(fit.x[1]) if self.method == "platt" else 0.0
+            if self.method == "temperature":
+                self.temperature_ = 1 / self.scale_
         self.classes_ = classes
         self._fit_classes_ = classes.copy()
-        self.scale_ = float(fit.x[0])
-        self.intercept_ = float(fit.x[1]) if self.method == "platt" else 0.0
-        if self.method == "temperature":
-            self.temperature_ = 1 / self.scale_
         return self
 
     def transform(self, probabilities):
-        check_is_fitted(self, "scale_")
+        check_is_fitted(self, "classes_")
         if not np.array_equal(
             self.classes_, getattr(self, "_fit_classes_", self.classes_)
         ):
             raise ValueError("The class order changed. Refit the calibrator.")
+        if self.method == "isotonic":
+            p = _aligned_probabilities(probabilities, self.classes_, normalize=True)
+            calibrated = np.column_stack(
+                [iso.predict(p[:, k]) for k, iso in enumerate(self.calibrators_)]
+            )
+            totals = calibrated.sum(axis=1, keepdims=True)
+            out = p.copy()
+            np.divide(calibrated, totals, out=out, where=totals > 0)
+            return out
+        if self.method == "vector":
+            scores = _log_probs(probabilities, self.classes_) * self.weights_
+            scores += self.biases_
+            return softmax(scores, axis=1)
         scores = self.scale_ * _log_probs(probabilities, self.classes_)
         scores[:, 1] += self.intercept_
         return softmax(scores, axis=1)

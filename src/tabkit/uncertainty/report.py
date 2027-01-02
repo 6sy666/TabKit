@@ -4,23 +4,27 @@
 # See docs/extensions/prediction-tools.md#references for the source revisions.
 
 from dataclasses import dataclass
-from numbers import Integral
+from numbers import Integral, Real
 
 import numpy as np
 import pandas as pd
 
+from ..task import RegressionPrediction
 from ._outputs import _absolute_errors, _index, _outputs
 from ._validation import interval_bounds
 from .metrics import _set_details, interval_metrics
 
+_DEFAULT_LEVELS = (0.1, 0.25, 0.5, 0.75, 0.9)
+
 
 @dataclass(frozen=True)
 class UncertaintyReport:
-    """Overall metrics, confidence bins and optional empirical coverage by group."""
+    """Overall metrics, optional confidence, coverage and quantile tables."""
 
     metrics: dict[str, float]
     reliability: pd.DataFrame | None
     coverage: pd.DataFrame | None
+    quantiles: pd.DataFrame | None = None
 
 
 def _classification(p, ids, bins):
@@ -87,6 +91,135 @@ def _interval_groups(actual, bounds, bins):
     )
 
 
+def _check_levels(levels):
+    if levels is None:
+        return _DEFAULT_LEVELS
+    raw = np.asarray(levels, dtype=object)
+    if raw.ndim != 1 or not raw.size:
+        raise ValueError("levels must be a nonempty one-dimensional array.")
+    values = []
+    for value in raw:
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+            raise ValueError(
+                "levels must contain real numbers strictly between 0 and 1."
+            )
+        value = float(value)
+        if not np.isfinite(value) or not 0 < value < 1:
+            raise ValueError(
+                "levels must contain real numbers strictly between 0 and 1."
+            )
+        values.append(value)
+    if len(set(values)) != len(values):
+        raise ValueError("levels must be distinct.")
+    return tuple(values)
+
+
+def _is_law(value):
+    return all(callable(getattr(value, name, None)) for name in ("quantile", "cdf"))
+
+
+def _own_distribution(predictions):
+    """Return the predictive law carried by a RegressionPrediction, if complete."""
+    if not isinstance(predictions, RegressionPrediction):
+        return None
+    if predictions.distribution is not None:
+        return predictions.distribution
+    # PredictiveDistribution.from_quantiles needs at least two distinct levels.
+    if len(predictions.levels) >= 2:
+        return predictions.as_distribution()
+    return None
+
+
+def _distribution_law(predictions, distribution, rows):
+    own = _own_distribution(predictions)
+    if own is not None:
+        if distribution is not None:
+            raise ValueError(
+                "Pass either a distribution-bearing prediction or distribution=, not both."
+            )
+        law = own
+    elif not isinstance(predictions, RegressionPrediction) and _is_law(predictions):
+        if distribution is not None:
+            raise ValueError(
+                "Pass either a distribution-bearing prediction or distribution=, not both."
+            )
+        law = predictions
+    else:
+        law = distribution
+    if law is None:
+        return None
+    if isinstance(law, RegressionPrediction):
+        if law.distribution_kind is None:
+            raise ValueError("The distribution must provide a predictive law.")
+        law = law.as_distribution()
+    if not _is_law(law):
+        raise TypeError("distribution must provide quantile() and cdf().")
+    try:
+        size = len(law)
+    except TypeError as error:
+        raise TypeError("distribution must provide one law per row.") from error
+    if size != rows:
+        raise ValueError("Expected one distribution per row.")
+    return law
+
+
+def _safe_mean(values):
+    values = np.asarray(values, dtype=float)
+    scale = float(values.max()) if values.size else 0.0
+    return scale * float((values / scale).mean()) if scale else 0.0
+
+
+def _distribution_metrics(law, y, levels):
+    try:
+        quantiles = np.asarray(
+            law.quantile(np.asarray(levels, dtype=float)), dtype=float
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError("Distribution quantiles must be finite real numbers.") from error
+    if quantiles.ndim == 1 and len(levels) == 1:
+        quantiles = quantiles[:, None]
+    if quantiles.shape != (len(y), len(levels)):
+        raise ValueError(
+            "Distribution quantiles must have one value per row and level."
+        )
+    if not np.isfinite(quantiles).all():
+        raise ValueError("Distribution quantiles must be finite.")
+    with np.errstate(over="ignore", invalid="ignore"):
+        diff = y[:, None] - quantiles
+        losses = np.maximum(
+            np.asarray(levels, dtype=float)[None, :] * diff,
+            (np.asarray(levels, dtype=float)[None, :] - 1) * diff,
+        )
+    if not np.isfinite(losses).all():
+        raise ValueError("Quantile losses must fit in float64.")
+    per_level = np.array([_safe_mean(losses[:, j]) for j in range(len(levels))])
+    coverage = (y[:, None] <= quantiles).mean(axis=0)
+    pit = np.asarray(law.cdf(y), dtype=float)
+    if pit.shape != (len(y),):
+        raise ValueError("Distribution cdf must return one value per row.")
+    if not np.isfinite(pit).all():
+        raise ValueError("Distribution cdf must return finite probabilities.")
+    if np.any((pit < -1e-12) | (pit > 1 + 1e-12)):
+        raise ValueError("Distribution cdf must return probabilities in [0, 1].")
+    pit = np.clip(pit, 0.0, 1.0)
+    ordered = np.sort(pit)
+    ranks = np.arange(1, len(ordered) + 1) / len(ordered)
+    ks = max(
+        float(np.max(ranks - ordered)),
+        float(np.max(ordered - (np.arange(len(ordered)) / len(ordered)))),
+    )
+    table = pd.DataFrame(
+        dict(
+            level=np.asarray(levels, dtype=float),
+            count=np.full(len(levels), len(y), dtype=int),
+            coverage=coverage,
+            pinball_loss=per_level,
+        )
+    )
+    metrics = dict(pinball_loss=float(_safe_mean(per_level)), pit_ks=ks)
+    return metrics, table
+
+
 def uncertainty_report(
     y_true,
     predictions,
@@ -95,13 +228,18 @@ def uncertainty_report(
     n_bins=10,
     prediction_sets=None,
     intervals=None,
+    distribution=None,
+    levels=None,
 ):
     """Summarize independent predictions in the original class order and target units.
 
     Probability columns require class names. Reliability bins use maximum class
     confidence. Brier scores sum squared errors over classes. Optional coverage
     groups use exact set sizes or quantiles of interval width. Empty confidence
-    bins have count zero and undefined averages. No parameters are fitted.
+    bins have count zero and undefined averages. A regression distribution
+    (``RegressionPrediction``, ``PredictiveDistribution`` or a mixture) adds
+    per-level pinball loss, empirical quantile coverage and a PIT KS distance.
+    No parameters are fitted.
     """
     if (
         isinstance(n_bins, bool)
@@ -110,10 +248,29 @@ def uncertainty_report(
     ):
         raise ValueError("n_bins must be an integer from 1 to 1000.")
     n_bins = int(n_bins)
+    checked_levels = _check_levels(levels) if levels is not None else None
     _index(y_true, predictions, prediction_sets, intervals)
-    y, values, labels, ids = _outputs(y_true, predictions, classes)
+    law = None
+    if not isinstance(predictions, RegressionPrediction) and _is_law(predictions):
+        if classes is not None:
+            raise ValueError("Regression predictions do not have classes.")
+        if distribution is not None:
+            raise ValueError(
+                "Pass either a distribution-bearing prediction or distribution=, not both."
+            )
+        mean = getattr(predictions, "mean", None)
+        points = mean() if callable(mean) else predictions.quantile(0.5)
+        y, values, labels, ids = _outputs(y_true, points, None)
+        law = predictions
+    else:
+        y, values, labels, ids = _outputs(y_true, predictions, classes)
     coverage = None
+    quantiles = None
     if labels is not None:
+        if distribution is not None or _own_distribution(predictions) is not None:
+            raise ValueError("Distribution metrics require regression predictions.")
+        if levels is not None:
+            raise ValueError("levels requires a regression distribution.")
         if intervals is not None:
             raise ValueError("Intervals require regression predictions.")
         metrics, reliability = _classification(values, ids, n_bins)
@@ -133,6 +290,10 @@ def uncertainty_report(
     else:
         if prediction_sets is not None:
             raise ValueError("Prediction sets require classification probabilities.")
+        if law is None:
+            law = _distribution_law(predictions, distribution, len(y))
+        if law is None and levels is not None:
+            raise ValueError("levels requires a regression distribution.")
         reliability = None
         error = _absolute_errors(y, values)
         scale = float(error.max()) or 1.0
@@ -146,4 +307,9 @@ def uncertainty_report(
             overall = interval_metrics(y, bounds)
             metrics.update(coverage=overall.coverage, mean_width=overall.mean_width)
             coverage = _interval_groups(y, bounds, n_bins)
-    return UncertaintyReport(metrics, reliability, coverage)
+        if law is not None:
+            extra, quantiles = _distribution_metrics(
+                law, y, _DEFAULT_LEVELS if checked_levels is None else checked_levels
+            )
+            metrics.update(extra)
+    return UncertaintyReport(metrics, reliability, coverage, quantiles)
