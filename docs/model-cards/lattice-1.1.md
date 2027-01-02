@@ -56,8 +56,14 @@ member independently permutes labels. The row encoder uses within-group
 IDs while the hierarchical classifier retains the full class labels.
 Binary classification, regression and tasks with more than 100 classes
 keep their original schedules. Classification aligns
-and averages logits before softmax. Regression reverses each target sign and
-scale and averages over members and the 999 outputs in original units.
+and averages logits before softmax. Regression follows
+[Lattice 1.1.0](https://github.com/hachure-ai/Lattice/blob/v1.1.0/src/lattice/_sklearn/regression_inference.py).
+It restores the original target units and sorts each member's 999 outputs.
+At each quantile it drops the lowest and highest `floor(0.2 * num_estimators)`
+values and averages the rest. This retains six of eight values for Small
+and all four for Tiny by default. The point prediction is the mean of the
+pooled grid. Pass `postprocessing={"trim_fraction": 0.0}` to
+`tk.AutoModel.from_name` to reproduce the previous untrimmed mean.
 
 The [native network](../../src/tabkit/models/lattice_v1_1/modeling_lattice_v1_1.py)
 subclasses TabKit's Kumo row and column encoders to reuse their attention,

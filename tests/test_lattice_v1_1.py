@@ -189,11 +189,45 @@ def test_checkpoint_key_conversion_and_strict_loading(tmp_path, task):
 def test_default_members(tmp_path, name, count, task):
     head = task_factory(task).from_name(name, interface="native", **small_config(name))
     assert head.config.num_estimators == count
+    assert head.config.output_policy.trim_fraction == (0.2 if task == "regression" else 0.0)
     head.save_pretrained(tmp_path)
     x, _ = _table()
     y = np.arange(len(x)) % 3 if task == "classification" else np.arange(len(x), dtype=float)
     model = tk.AutoModel.from_name(name, task=task, device="cpu", pretrained_dir=tmp_path)
     assert model.fit(x, y).inference_info()["effective_members"] == count
+
+
+@pytest.mark.parametrize("count, policy, cut", [
+    (4, None, 0),
+    (8, None, 1),
+    (8, {"quantile_tails": "clip"}, 1),
+    (8, {"trim_fraction": 0.0}, 0),
+])
+def test_regression_pools_each_restored_quantile(monkeypatch, count, policy, cut):
+    from tabkit.models.lattice_v1_1.processing_lattice_v1_1 import LatticeV11Context
+
+    # Different members supply the extremes at different ranks.
+    values = torch.tensor([
+        [30, -20, 0], [100, 2, 1], [4, 2, -1], [5, 3, -2],
+        [6, 4, -3], [7, 5, -4], [8, 6, -5], [9, 7, -6],
+    ], dtype=torch.float32)[:count]
+
+    def scores(state, frame):
+        signs = state.recipe.labels[:count, None, None]
+        return (values[:, None, :] * signs).expand(-1, len(frame), -1).clone()
+
+    monkeypatch.setattr(LatticeV11Context, "_scores", scores)
+    head = _head("regression", num_estimators=count, postprocessing=policy)
+    x, query = _table()
+    # Support targets have mean 10 and standard deviation 2.
+    restored = np.sort(values.numpy(), axis=1) * 2 + 10
+    grid = np.sort(restored, axis=0)[cut:count - cut].mean(axis=0)
+    with head.prepare_support(x, np.tile([8., 12.], len(x) // 2)) as context:
+        point = context.predict_point(query)
+        result = context.predict(query, levels=[0.25, 0.5, 0.75])
+    np.testing.assert_allclose(point, grid.mean(), rtol=1e-6)
+    np.testing.assert_array_equal(result.mean, point)
+    np.testing.assert_allclose(result.quantiles, np.tile(grid, (len(query), 1)), rtol=1e-6)
 
 
 def test_group_and_query_limits_use_encoded_width(tmp_path, monkeypatch):

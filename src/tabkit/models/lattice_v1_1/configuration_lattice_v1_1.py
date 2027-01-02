@@ -40,6 +40,9 @@ class LatticeV11Config(ICLRowConfigMixin, TabProcessingConfig):
     def max_features(self):
         return 500 if self.task == "classification" else 1000
 
+    def output_defaults(self):
+        return {"trim_fraction": 0.2} if self.task == "regression" else {}
+
     def processing_defaults(self, context):
         if self.preprocessing is not None:
             return {}
