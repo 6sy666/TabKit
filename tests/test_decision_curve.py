@@ -55,6 +55,31 @@ def test_exact_fixed_harm_and_threshold_equivalent_cost():
     np.testing.assert_allclose(standard.treat_all, [0.375, 0.0, -1.5])
 
 
+def test_default_thresholds_work_with_both_harm_modes():
+    y = np.array([0, 1, 1, 0, 1, 0])
+    p = np.array([0.1, 0.8, 0.6, 0.2, 0.9, 0.4])
+
+    standard = decision_curve(y, p)
+    assert standard.thresholds[0] == 0.0
+    assert standard.thresholds[-1] == pytest.approx(0.95)
+    assert len(standard.thresholds) == 20
+    np.testing.assert_allclose(
+        standard.harm, standard.thresholds / (1 - standard.thresholds)
+    )
+    for i, row in enumerate(_brute(y, p, standard.thresholds, None)):
+        assert standard.net_benefit[i] == pytest.approx(row[1])
+        assert standard.treat_all[i] == pytest.approx(row[2])
+
+    fixed = decision_curve(y, p, harm=1.0)
+    assert fixed.thresholds[0] == 0.0
+    assert fixed.thresholds[-1] == 1.0
+    assert len(fixed.thresholds) == 21
+    for i, row in enumerate(_brute(y, p, fixed.thresholds, 1.0)):
+        assert fixed.net_benefit[i] == pytest.approx(row[1])
+    with pytest.raises(ValueError, match="strictly below 1"):
+        decision_curve(y, p, thresholds=(0.5, 1.0))
+
+
 @pytest.mark.parametrize("seed", range(12))
 def test_random_inputs_match_brute_force(seed):
     rng = np.random.default_rng(700 + seed)

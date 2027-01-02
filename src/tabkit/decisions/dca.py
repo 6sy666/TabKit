@@ -12,6 +12,10 @@ import pandas as pd
 from ..uncertainty._validation import label_vector
 from .abstention import _check_indices, _threshold_grid
 
+# Threshold-equivalent cost t/(1-t) is unbounded at t=1, so the default grid
+# for that mode stops at 0.95. A fixed harm allows the full [0, 1] grid.
+_DEFAULT_THRESHOLDS = tuple(np.linspace(0.0, 1.0, 21)[:-1])
+
 
 @dataclass(frozen=True)
 class DecisionCurve:
@@ -83,8 +87,10 @@ def decision_curve(
     scores = scores.astype(float)
     if not np.isfinite(scores).all() or np.any((scores < 0) | (scores > 1)):
         raise ValueError("probabilities must be one finite real score per row.")
-    grid = _threshold_grid(thresholds)
     cost = _harm_value(harm)
+    grid = _threshold_grid(
+        _DEFAULT_THRESHOLDS if thresholds is None and cost is None else thresholds
+    )
     if cost is None and grid[-1] >= 1.0:
         raise ValueError(
             "thresholds must be strictly below 1 when harm is derived from the cutoff."

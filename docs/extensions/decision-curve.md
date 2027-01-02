@@ -24,7 +24,10 @@ a curve below `treat_none` at a cutoff should not be used for intervention.
 With `harm=None` (the default), the standard threshold-equivalent cost
 `harm = t / (1 - t)` is used, so `thresholds` must lie strictly below 1. In that
 mode `harm` varies with each cutoff and `treat_all` is an array aligned to
-`thresholds`. In both modes `DecisionCurve` exposes `thresholds`, `net_benefit`,
+`thresholds`. When `thresholds` is omitted, the default grid is
+`0.00, 0.05, ..., 0.95` for `harm=None` and `0.00, 0.05, ..., 1.00` for a fixed
+`harm`. Explicitly passing `1.0` with `harm=None` still raises `ValueError`.
+In both modes `DecisionCurve` exposes `thresholds`, `net_benefit`,
 `treat_all`, `treat_none`, `true_positives`, `false_positives`, `interventions`,
 `harm`, `sample_count`, `prevalence` and `positive_label` as aligned arrays or
 scalars. `positive_label` defaults to `1` and must match one of exactly two
