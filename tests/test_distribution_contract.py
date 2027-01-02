@@ -65,6 +65,15 @@ def test_law_and_mixture_accepted_directly_as_predictions():
         tk.uncertainty_report(y, law, classes=[0, 1])
 
 
+def test_custom_law_without_mean_uses_median_point_prediction():
+    y = np.array([0.1, 0.4, 0.9])
+    law = UniformLaw(3)
+    direct = tk.uncertainty_report(y, law)
+    expected = tk.uncertainty_report(y, law.quantile(0.5), distribution=law)
+    assert direct.metrics == expected.metrics
+    pd.testing.assert_frame_equal(direct.quantiles, expected.quantiles)
+
+
 def test_single_level_regression_prediction_keeps_point_report():
     y = np.array([0.2, 0.8])
     pred = RegressionPrediction(

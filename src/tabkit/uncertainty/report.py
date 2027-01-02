@@ -258,7 +258,8 @@ def uncertainty_report(
             raise ValueError(
                 "Pass either a distribution-bearing prediction or distribution=, not both."
             )
-        points = predictions.mean()
+        mean = getattr(predictions, "mean", None)
+        points = mean() if callable(mean) else predictions.quantile(0.5)
         y, values, labels, ids = _outputs(y_true, points, None)
         law = predictions
     else:

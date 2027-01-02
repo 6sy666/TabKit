@@ -123,7 +123,9 @@ When held-out predictions include a
 report also evaluates quantile calibration. `RegressionPrediction` objects
 with a distribution, `PredictiveDistribution` laws and
 [mixtures](../predictions.md#sampling-and-mixtures) are accepted through
-`predictions` or `distribution=`. Requested `levels` default to
+`predictions` or `distribution=`. A law passed as `predictions` supplies its
+`mean()` for MAE/RMSE, falling back to `quantile(0.5)` when `mean()` is absent.
+Requested `levels` default to
 `(0.1, 0.25, 0.5, 0.75, 0.9)` and must be distinct values strictly between
 zero and one. Each level reports `pinball_loss` and empirical `coverage`
 (the share of targets at or below that predicted quantile, which should
