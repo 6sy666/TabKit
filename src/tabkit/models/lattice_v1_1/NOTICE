@@ -9,3 +9,6 @@ It uses the shared Lattice and Kumo components. Portions of the attention
 and cell embedding implementation derive from NVIDIA structured-data-models
 and TabFM (Copyright 2026 Google LLC, Apache License 2.0).
 See also the upstream notices in ../lattice/NOTICE and ../kumo/LICENSE-Kumo.txt.
+
+Wide-table classification preprocessing adapted from Hachure-AI Lattice 1.1.1.
+https://github.com/hachure-ai/Lattice/tree/v1.1.1

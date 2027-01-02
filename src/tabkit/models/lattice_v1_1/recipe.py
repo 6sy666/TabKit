@@ -1,10 +1,15 @@
-"""Train-only member transforms for the two Lattice 1.1 checkpoints."""
+"""Train-only member transforms for the two Lattice 1.1 checkpoints.
+
+Adapted from Hachure-AI Lattice 1.1.1 for TabKit's member prefixes,
+workspace budget and serialized numeric views. See NOTICE.
+"""
 
 from __future__ import annotations
 
 import numpy as np
 import torch
 
+from ...batching import workspace_budget
 from ...preprocessing.ensemble import class_shift_offsets, column_permutations, draw_signs
 from ..lattice.official_recipe.lattice_preprocessing.ensemble import LatticeEncoder
 from ..lattice.official_recipe.lattice_preprocessing.numerical import LatticeNumericView
@@ -12,6 +17,30 @@ from ..lattice.official_recipe.lattice_preprocessing.support_mean import support
 from .configuration_lattice_v1_1 import NATIVE_CLASSES
 
 MEMBERS = 8
+
+
+def _gather_columns(encoded, columns):
+    # np.take processes C-order rows directly, but would first copy the
+    # entire table for strided inputs. In that case copy just this block.
+    if encoded.flags.c_contiguous:
+        return np.take(encoded, columns, axis=1)
+    return np.ascontiguousarray(encoded[:, columns])
+
+
+def _retained(encoded, route):
+    """Reproduce LatticeNumericView.fit_standardization before allocating any device views."""
+    different = np.zeros(encoded.shape[1], dtype=bool)
+    observed = different.copy()
+    for start in range(0, len(encoded), 512):
+        block = encoded[start : start + 512]
+        different |= (block != encoded[:1]).any(axis=0)
+        observed |= (~np.isnan(block)).any(axis=0)
+    keep = different & observed
+    return np.concatenate((np.flatnonzero(keep & ~route), np.flatnonzero(keep & route)))
+
+
+def _cbrt(x):
+    return x.sign() * x.abs().pow(1 / 3)
 
 
 class _RegressionView(LatticeNumericView):
@@ -31,6 +60,7 @@ class Ensemble:
         self.device = device
         self.seed = config.seed
         self.max_features = config.max_features
+        self.members = config.num_estimators
         self.encoder = LatticeEncoder(
             categorical_indices=categorical_indices,
             onehot_width=0,
@@ -170,8 +200,60 @@ class Ensemble:
                     view.to(x.device)
                 yield view.transform_standardized(view.standardize(block))
 
+    def _plan_retained(self, encoded, y, kept):
+        route = self.encoder.category_route_
+        self.positions = {col: i for i, col in enumerate(kept)}
+        mask = route[kept] if len(kept) else np.array([False])
+        return self._plan(
+            encoded, y, mask, ~mask if len(kept) else np.array([False])
+        )
+
+    def _wide_budget(self, rows, width):
+        if not self.classification or self.device.type != "cuda" or width <= self.max_features:
+            return None
+        # Estimate coverage before scanning the full table or consuming any RNG.
+        coverage = 1 - (1 - self.max_features / width) ** self.members
+        budget = workspace_budget(self.device, None)
+        if coverage >= 0.9 and rows * width * 192 <= budget:
+            return None
+        return budget
+
+    def _encode(self, frame, *, fit=False):
+        # TabSchema already aligned the columns. For plain floating frames avoid
+        # boxing all cells as Python objects and casting the entire table.
+        if (
+            self.classification and self.device.type == "cuda"
+            and frame.shape[1] > self.max_features
+            and self.encoder.categorical_indices == []
+        ):
+            data = frame.to_numpy(copy=False) if hasattr(frame, "to_numpy") else frame
+            if (
+                isinstance(data, np.ndarray) and data.dtype in (np.float32, np.float64)
+                and min(data.strides) >= 0
+            ):
+                if fit:
+                    self.encoder.fit(data)
+                if data.shape[1] == self.encoder.n_features_in_:
+                    return data
+        if fit:
+            return self.encoder.fit_transform(frame)
+        return self.encoder.transform(frame)
+
     def fit_transform(self, X, y):
-        encoded = self.encoder.fit_transform(X)
+        encoded = self._encode(X, fit=True)
+        self.wide_blocks = None
+        budget = self._wide_budget(*encoded.shape) if len(encoded) > 1 else None
+        if budget is not None:
+            kept = _retained(encoded, self.encoder.category_route_)
+            if len(kept) > self.max_features:
+                targets = self._plan_retained(encoded, y, kept)
+                # Always draw eight members first to preserve the prefix RNG.
+                for name in ("indices", "mask", "signs", "labels"):
+                    setattr(self, name, getattr(self, name)[:self.members])
+                self.wide_blocks = []
+                self._wide_plan(kept, len(encoded), budget)
+                return self._wide_transform(encoded, fit=True), targets[:self.members]
+
         x = torch.as_tensor(encoded, device=self.device, dtype=torch.float64)
         route = self.encoder.category_route_
         view = LatticeNumericView if self.classification else _RegressionView
@@ -183,15 +265,91 @@ class Ensemble:
                 np.flatnonzero(route)[self.views[2].keep_],
             ]
         )
-        self.positions = {col: i for i, col in enumerate(kept)}
-        mask = route[kept] if len(kept) else np.array([False])
-        targets = self._plan(
-            encoded, y, mask, ~mask if len(kept) else np.array([False])
-        )
+        targets = self._plan_retained(encoded, y, kept)
         return self._assemble(x, blocks, fit=True), targets
 
+    def _wide_plan(self, kept, rows, budget):
+        """Map selected numeric columns to member slots, separately for each view."""
+        self.views, self.fill = [], []
+        cols = self.indices.cpu().numpy()
+        categorical = self.mask.cpu().numpy()
+        # Reserve space for the member outputs and ~16 temporary float64 tensors.
+        width = max(2, min(1 << 30, budget // 2) // (128 * rows))
+        for parity in (0, 1):
+            used = np.unique(cols[parity::2][~categorical[parity::2]])
+            for start in range(0, len(used), width):
+                block = used[start : start + width]
+                slots = []
+                for member in range(parity, len(cols), 2):
+                    dest = np.flatnonzero(np.isin(cols[member], block))
+                    if len(dest):
+                        source = np.searchsorted(block, cols[member, dest])
+                        slots.append((member, source, dest))
+                self.wide_blocks.append((parity, kept[block], slots))
+
+        # Every retained ordinal column is replaced by its member-specific code
+        # in _assemble. Count features stay on the numeric route above.
+        self.wide_codes = []
+        used = np.unique(cols[categorical])
+        self.code_columns = kept[used]
+        if len(used):
+            positions = self.lookup[1].cpu().numpy()
+            for member, mask in enumerate(categorical):
+                dest = np.flatnonzero(mask)
+                if len(dest):
+                    source = np.searchsorted(positions, cols[member, dest])
+                    gather = np.searchsorted(used, cols[member, dest])
+                    self.wide_codes.append((member, gather, source, dest))
+
+    def _wide_transform(self, encoded, *, fit):
+        out = torch.empty(
+            (len(self.indices), len(encoded), self.indices.size(1)),
+            dtype=torch.float32,
+            device=self.device,
+        )
+        for i, (cube, columns, slots) in enumerate(self.wide_blocks):
+            x = torch.as_tensor(
+                _gather_columns(encoded, columns),
+                device=self.device,
+                dtype=torch.float64,
+            )
+            if cube:
+                x = _cbrt(x)
+            if fit:
+                view = LatticeNumericView("none", self.device)
+                values = view.fit_standardized(view.fit_standardization(x))
+                if not view.keep_.all():
+                    raise ValueError("A selected feature became constant after transformation")
+                self.views.append(view)
+                self.fill.append(support_mean(values, use_cpu=False))
+            else:
+                view = self.views[i]
+                if view.device_ != x.device:
+                    view.to(x.device)
+                values = view.transform_standardized(view.standardize(x))
+            filled = torch.where(values.isfinite(), values, self.fill[i])
+            for member, source, dest in slots:
+                block = values if member < 4 else filled
+                selected = block[:, source] * self.signs[member, dest]
+                out[member, :, dest] = selected.float()
+
+        if self.wide_codes:
+            # Transfer each selected ordinal column once, then gather on device.
+            _, _, shifts, table = self.lookup
+            codes = torch.as_tensor(
+                _gather_columns(encoded, self.code_columns),
+                device=self.device,
+                dtype=torch.long,
+            )
+            for member, gather, source, dest in self.wide_codes:
+                indices = codes[:, gather] + shifts[source]
+                out[member, :, dest] = table[member, indices].float()
+        return out
+
     def transform(self, frame):
-        encoded = self.encoder.transform(frame)
+        encoded = self._encode(frame)
+        if getattr(self, "wide_blocks", None) is not None:
+            return self._wide_transform(encoded, fit=False)
         x = torch.as_tensor(encoded, device=self.device, dtype=torch.float64)
         return self._assemble(x, list(self._blocks(x, fit=False)), fit=False)
 
