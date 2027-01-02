@@ -10,7 +10,7 @@ from .metrics import (
 )
 from .quality import label_quality
 from .randomization import ConditionalRandomizationResult, conditional_randomization_test
-from .report import UncertaintyReport, uncertainty_report
+from .report import UncertaintyReport, crps_score, uncertainty_report
 
 __all__ = [
     "ConditionalRandomizationResult",
@@ -21,6 +21,7 @@ __all__ = [
     "PredictionSetMetrics",
     "UncertaintyReport",
     "conditional_randomization_test",
+    "crps_score",
     "interval_metrics",
     "label_quality",
     "paired_comparison",
