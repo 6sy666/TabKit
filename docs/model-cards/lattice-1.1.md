@@ -49,6 +49,12 @@ views and fills them with support means in the last four. Regression uses
 support means in all views. Transforms, category mappings and empirical
 ranks use support rows only.
 
+On CUDA, the default classification recipe follows [Lattice 1.1.1](https://github.com/hachure-ai/Lattice/releases/tag/v1.1.1)
+for wide tables. Each member uses at most 500 features. When the estimated
+coverage is below 90% or the full transform may exceed available workspace,
+TabKit selects features before fitting numeric views. It transfers selected
+categorical codes once per batch and reuses them across members.
+
 Seed zero preserves the original member schedule. With a nonzero seed,
 both sizes pair reversed feature orders with opposite numeric signs and
 use randomized Latin squares for 3–10 classes. For 11–100 classes each

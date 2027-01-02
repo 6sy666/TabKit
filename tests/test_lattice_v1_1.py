@@ -388,3 +388,62 @@ def test_ranked_cells_use_full_support_for_offloaded_cache(task):
     assert state[2]["reference"].shape == (2, 5, 17)
     actual = head.decode_query(x[:, 17:], state)
     torch.testing.assert_close(actual, expected, rtol=2e-5, atol=2e-6)
+
+
+@pytest.mark.parametrize("members,seed", [(1, 0), (4, 7), (8, 42)])
+@pytest.mark.parametrize("kind", ["numeric", "mixed", "categorical"])
+def test_wide_member_inputs(monkeypatch, members, seed, kind):
+    from tabkit.models.lattice_v1_1.configuration_lattice_v1_1 import LatticeV11Config
+    from tabkit.models.lattice_v1_1.recipe import Ensemble
+
+    rng = np.random.default_rng(23)
+    x = pd.DataFrame(rng.normal(size=(87, 1117)))
+    cats = []
+    if kind == "categorical":
+        x = pd.DataFrame(rng.integers(0, 4, size=x.shape), dtype=float)
+        x.iloc[80:] = 7
+        cats = list(range(x.shape[1]))
+    elif kind == "mixed":
+        x["group"] = [str(i % 53) for i in range(len(x))]
+        x.loc[80:, "group"] = "unseen"
+        cats = [1117]
+    x.iloc[::3, ::7] = np.nan
+    x.iloc[:, 1] = np.nan
+    x.iloc[:, 2] = 1
+    y = np.arange(80) % 3
+    config = LatticeV11Config(task="classification", seed=seed, num_estimators=members)
+    ref = Ensemble(config, cats, torch.device("cpu"))
+    support, target = ref.fit_transform(x[:80], y)
+    expected = ref.transform(x[80:])
+    # Exercise small blocks on CPU-only CI without changing the public recipe.
+    monkeypatch.setattr(Ensemble, "_wide_budget", lambda self, rows, width: 1 << 21)
+    plan = Ensemble(config, cats, torch.device("cpu"))
+    values, labels = plan.fit_transform(x[:80], y)
+    assert plan.wide_blocks is not None
+    assert len(plan.code_columns) == plan.indices[plan.mask].unique().numel()
+    assert torch.equal(labels, target[:members])
+    for attr in ("indices", "signs", "labels", "mask"):
+        assert torch.equal(getattr(plan, attr), getattr(ref, attr)[:members])
+    restored = pickle.loads(pickle.dumps(plan))
+    restored.to(torch.device("cpu"))
+    for actual, full in ((values, support), (restored.transform(x[80:]), expected)):
+        torch.testing.assert_close(actual, full[:members], rtol=0, atol=1e-14, equal_nan=True)
+
+
+@pytest.mark.parametrize("cache", [False, True])
+def test_wide_classification_replay(monkeypatch, cache):
+    from tabkit.models.lattice_v1_1.recipe import Ensemble
+
+    x = pd.DataFrame(np.random.default_rng(5).normal(size=(29, 1051)))
+    x.iloc[::4, ::11] = np.nan
+    x["group"] = ["a", "b", None] * 9 + ["new", "a"]
+    y = np.arange(24) % 3
+    head = _head("classification", member_batch_size=3)
+    prepare = head.prepare_context if cache else head.prepare_support
+    with prepare(x[:24], y) as context:
+        expected = context.predict(x[24:]).probabilities
+    monkeypatch.setattr(Ensemble, "_wide_budget", lambda self, rows, width: 1 << 24)
+    with prepare(x[:24], y) as context:
+        np.testing.assert_array_equal(context.predict(x[24:]).probabilities, expected)
+        with pickle.loads(pickle.dumps(context)) as restored:
+            np.testing.assert_array_equal(restored.predict(x[24:]).probabilities, expected)
