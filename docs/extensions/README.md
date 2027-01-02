@@ -17,6 +17,7 @@ Choose an application below. Each guide includes a runnable example and explains
 | Adjust a binary decision threshold | [Binary classification](binary-decision-threshold.md) | A fitted classifier and a fixed cutoff or validation labels |
 | Tune per-class decisions for macro F1 | [Multiclass classification](multiclass-decision-threshold.md) | A fitted probability classifier and validation rows or out-of-fold predictions |
 | Abstain on uncertain predictions and report coverage-risk | [Selective classification](selective-classification.md) | A fitted probability classifier and separate labeled calibration rows |
+| Choose a binary cutoff by net benefit | [Decision curve analysis](decision-curve.md) | Held-out binary probabilities and a harm-to-benefit ratio |
 | Predict more classes than a model supports | [Many-class classification](many-class.md) | A cloneable classifier with `predict_proba` |
 | Predict multiple labels or numerical targets | [Multi-output classification and regression](multioutput.md) | A classifier or TabKit regressor and a two-dimensional target table |
 | Predict one column given others | [Conditional prediction](conditional-prediction.md) | A reference table and the names of the observed columns |

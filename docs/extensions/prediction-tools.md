@@ -131,10 +131,12 @@ zero and one. Each level reports `pinball_loss` and empirical `coverage`
 (the share of targets at or below that predicted quantile, which should
 match the level), plus the row `count`. `metrics` adds the average pinball
 loss over levels and the Kolmogorov-Smirnov distance `pit_ks` of the
-probability integral transform `F(y)` from Uniform(0, 1). Lower pinball loss
-and `pit_ks` are better, but both are only descriptive on the supplied rows;
-they do not establish calibration under a future distribution or replace
-proper scores on an independent test set.
+probability integral transform `F(y)` from Uniform(0, 1). Set `crps=True` to
+add `metrics["crps"]`, the mean continuous ranked probability score integrated
+as `2 * pinball_tau(y, Q(tau))` over a fixed 25-level midpoint grid. Lower
+pinball loss, `pit_ks` and CRPS are better, but all three are descriptive on
+the supplied rows; they do not establish calibration under a future
+distribution or replace proper scores on an independent test set.
 
 ```python
 import numpy as np
@@ -144,10 +146,15 @@ import tabkit as tk
 y = np.array([-0.5, 1.5, 2.5])
 values = np.array([[-2.0, 0.0, 2.0], [-1.0, 1.0, 3.0], [0.0, 2.0, 4.0]])
 law = tk.PredictiveDistribution.from_quantiles((0.1, 0.5, 0.9), values)
-report = tk.uncertainty_report(y, y, distribution=law)
-print(report.metrics["pinball_loss"], report.metrics["pit_ks"])
+report = tk.uncertainty_report(y, y, distribution=law, crps=True)
+print(report.metrics["pinball_loss"], report.metrics["pit_ks"], report.metrics["crps"])
 print(report.quantiles)
 ```
+
+`tabkit.uncertainty.crps_score(y, law, levels=...)` evaluates the same score
+with a caller-chosen integration grid. CRPS is a strictly proper score for
+continuous laws, so it rewards both calibration and sharpness; a coarse
+`levels=` grid gives only a rough approximation.
 
 With a fitted regressor, pass `model.predict_distribution(X_test)` directly.
 Pass `levels=` to choose the quantile levels in `report.quantiles`. Distributions

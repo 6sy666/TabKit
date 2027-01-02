@@ -11,10 +11,11 @@ import pandas as pd
 
 from ..task import RegressionPrediction
 from ._outputs import _absolute_errors, _index, _outputs
-from ._validation import interval_bounds
+from ._validation import interval_bounds, targets
 from .metrics import _set_details, interval_metrics
 
 _DEFAULT_LEVELS = (0.1, 0.25, 0.5, 0.75, 0.9)
+_DEFAULT_CRPS_LEVELS = tuple((i + 0.5) / 25 for i in range(25))
 
 
 @dataclass(frozen=True)
@@ -220,6 +221,57 @@ def _distribution_metrics(law, y, levels):
     return metrics, table
 
 
+def _crps_from_law(law, y, levels):
+    """CRPS via 2 * integral pinball_tau(y, Q(tau)) d tau on a level grid."""
+    grid = np.asarray(levels, dtype=float)
+    try:
+        quantiles = np.asarray(law.quantile(grid), dtype=float)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Distribution quantiles must be finite real numbers.") from error
+    if quantiles.ndim == 1 and len(grid) == 1:
+        quantiles = quantiles[:, None]
+    if quantiles.shape != (len(y), len(grid)):
+        raise ValueError("Distribution quantiles must have one value per row and level.")
+    if not np.isfinite(quantiles).all():
+        raise ValueError("Distribution quantiles must be finite.")
+    with np.errstate(over="ignore", invalid="ignore"):
+        diff = y[:, None] - quantiles
+        pinball = np.maximum(grid[None, :] * diff, (grid[None, :] - 1) * diff)
+    if not np.isfinite(pinball).all():
+        raise ValueError("Quantile losses must fit in float64.")
+    per_row = np.array([_safe_mean(pinball[i]) for i in range(len(y))])
+    with np.errstate(over="ignore"):
+        crps = 2.0 * per_row
+    if not np.isfinite(crps).all():
+        raise ValueError("CRPS must fit in float64.")
+    return float(_safe_mean(crps))
+
+
+def crps_score(y_true, predictions, *, distribution=None, levels=None):
+    """Mean continuous ranked probability score on a quantile level grid.
+
+    ``CRPS(F, y) = 2 * integral_0^1 pinball_tau(y, Q(tau)) d tau`` is evaluated
+    by an equal-weight midpoint rule on ``levels`` (25 levels by default).
+    A predictive law with ``quantile()`` and ``cdf()`` is required; sparse
+    quantile grids give coarse approximations.
+    """
+    _index(y_true, predictions, distribution)
+    y = targets(y_true)
+    grid = _DEFAULT_CRPS_LEVELS if levels is None else _check_levels(levels)
+    law = None
+    if not isinstance(predictions, RegressionPrediction) and _is_law(predictions):
+        if distribution is not None:
+            raise ValueError(
+                "Pass either a distribution-bearing prediction or distribution=, not both."
+            )
+        law = predictions
+    else:
+        law = _distribution_law(predictions, distribution, len(y))
+    if law is None:
+        raise ValueError("CRPS requires a regression predictive distribution.")
+    return _crps_from_law(law, y, grid)
+
+
 def uncertainty_report(
     y_true,
     predictions,
@@ -230,6 +282,7 @@ def uncertainty_report(
     intervals=None,
     distribution=None,
     levels=None,
+    crps=False,
 ):
     """Summarize independent predictions in the original class order and target units.
 
@@ -239,6 +292,7 @@ def uncertainty_report(
     bins have count zero and undefined averages. A regression distribution
     (``RegressionPrediction``, ``PredictiveDistribution`` or a mixture) adds
     per-level pinball loss, empirical quantile coverage and a PIT KS distance.
+    Set ``crps=True`` to add the mean CRPS on a fixed 25-level midpoint grid.
     No parameters are fitted.
     """
     if (
@@ -247,7 +301,10 @@ def uncertainty_report(
         or not 1 <= n_bins <= 1000
     ):
         raise ValueError("n_bins must be an integer from 1 to 1000.")
+    if not isinstance(crps, (bool, np.bool_)):
+        raise ValueError("crps must be a boolean.")
     n_bins = int(n_bins)
+    crps = bool(crps)
     checked_levels = _check_levels(levels) if levels is not None else None
     _index(y_true, predictions, prediction_sets, intervals)
     law = None
@@ -267,6 +324,8 @@ def uncertainty_report(
     coverage = None
     quantiles = None
     if labels is not None:
+        if crps:
+            raise ValueError("CRPS requires a regression predictive distribution.")
         if distribution is not None or _own_distribution(predictions) is not None:
             raise ValueError("Distribution metrics require regression predictions.")
         if levels is not None:
@@ -312,4 +371,8 @@ def uncertainty_report(
                 law, y, _DEFAULT_LEVELS if checked_levels is None else checked_levels
             )
             metrics.update(extra)
+            if crps:
+                metrics["crps"] = _crps_from_law(law, y, _DEFAULT_CRPS_LEVELS)
+        elif crps:
+            raise ValueError("CRPS requires a regression predictive distribution.")
     return UncertaintyReport(metrics, reliability, coverage, quantiles)
