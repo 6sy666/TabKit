@@ -71,13 +71,22 @@ Arrays must follow the same class order at fit and transform. Specify `classes`
 explicitly for arrays unless columns follow sorted labels. DataFrame column
 labels are aligned automatically. The output follows `classes_`.
 
-Temperature scaling multiplies log probabilities by a positive scalar and
-applies softmax. It preserves the largest class up to ties and rounding. For
-binary problems, `method="platt"` also learns an intercept on the log odds of
-the second class. Both minimize log loss with scale bounded to [0.05, 20]
-and intercept to [−30, 30]. Probabilities are floored at float64 epsilon
-before taking logs. Compare log loss and Brier score on independent data.
-Recalibrate after changing the estimator or the fitting protocol.
+Four methods are available. `temperature` multiplies log probabilities by a
+positive scalar and applies softmax. It preserves the largest class up to ties
+and rounding. For binary problems, `method="platt"` also learns an intercept on
+the log odds of the second class. Both minimize log loss with scale bounded to
+[0.05, 20] and intercept to [−30, 30]. `method="isotonic"` fits one increasing
+one-vs-rest isotonic regression per class on the calibration probabilities and
+renormalizes each row; a row whose calibrated scores all vanish keeps its input
+probabilities. `method="vector"` learns a positive log-probability scale and a
+bias per class in `softmax(w * log p + b)`, with the first class bias fixed at
+zero, scales bounded to [0.05, 20] and biases to [−30, 30]. The wrapper
+`CalibratedClassifier` accepts every method. Isotonic and vector calibration
+add more parameters, may change the largest class and need more calibration
+rows; compare all methods on independent data by log loss and Brier score
+rather than assuming a more flexible map is better. Probabilities are floored
+at float64 epsilon before taking logs. Recalibrate after changing the estimator
+or the fitting protocol.
 
 ## Learn ensemble weights
 
@@ -148,8 +157,10 @@ For indexed inputs, `index` records the original row order.
   operations through one interface for cloneable estimators.
 - **Probability calibration.** [TabPFN](https://github.com/PriorLabs/TabPFN/blob/711dba400013ee4e4a8f5e850c4399f7191882e8/src/tabpfn/inference_tuning.py#L469)
   tunes temperature on logits. [TabFM](https://github.com/google-research/tabfm/blob/e546c6c5305ca589091d3836947e2a8508b4b0ee/tabfm/src/classifier_and_regressor.py#L3172-L3217)
-  supports binary Platt scaling. TabKit fits both methods from probabilities,
-  so callers can reuse saved predictions without access to model logits.
+  supports binary Platt scaling. [TabTune](https://github.com/Lexsi-Labs/TabTune/blob/99dd3c1f5c02672d826c0c1359d0b4e47b089c5c/tabtune/uncertainty/recalibration.py)
+  adds per-class isotonic recalibration and [Guo et al. (2017)](https://arxiv.org/abs/1706.04599)-style
+  vector scaling. TabKit fits all four methods from probabilities, so callers
+  can reuse saved predictions without access to model logits.
 - **Ensemble weighting.** [TabFM](https://github.com/google-research/tabfm/blob/e546c6c5305ca589091d3836947e2a8508b4b0ee/tabfm/src/classifier_and_regressor.py#L2650-L2684)
   learns weights for its members from out-of-fold predictions using nonnegative
   least squares. TabKit shares folds across models and reuses its existing
